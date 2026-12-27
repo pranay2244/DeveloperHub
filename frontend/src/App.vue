@@ -1,10 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import DashboardView from './modules/codeacademy/views/DashboardView.vue'
+import TopicsView from './modules/codeacademy/views/TopicsView.vue'
+import ContentView from './modules/codeacademy/views/ContentView.vue'
+import ProductionView from './modules/codeacademy/views/ProductionView.vue'
 
 type ModuleId = 'gamecut' | 'codeacademy'
 type ServiceState = 'checking' | 'online' | 'offline'
 
 const activeModule = ref<ModuleId | null>(null)
+const currentPath = ref(window.location.pathname)
 const gameCutState = ref<ServiceState>('checking')
 const codeAcademyState = ref<ServiceState>('checking')
 const lastChecked = ref<Date | null>(null)
@@ -31,6 +36,13 @@ const moduleDetails = {
 } as const
 
 const currentModule = computed(() => activeModule.value ? moduleDetails[activeModule.value] : null)
+const codeAcademyView = computed(() => {
+  const path = currentPath.value
+  if (path.endsWith('/topics')) return TopicsView
+  if (path.endsWith('/content')) return ContentView
+  if (path.endsWith('/production')) return ProductionView
+  return DashboardView
+})
 
 let refreshTimer: ReturnType<typeof setInterval> | undefined
 
@@ -54,17 +66,23 @@ async function refreshServices() {
 }
 
 function openModule(module: ModuleId) {
-  activeModule.value = module
   window.history.pushState({ module }, '', `/${module}`)
+  handlePopState()
+}
+
+function navigateCodeAcademy(path: string) {
+  window.history.pushState({}, '', path)
+  handlePopState()
 }
 
 function goHome() {
-  activeModule.value = null
   window.history.pushState({}, '', '/')
+  handlePopState()
 }
 
 function handlePopState() {
-  const segment = window.location.pathname.split('/').filter(Boolean)[0]
+  currentPath.value = window.location.pathname
+  const segment = currentPath.value.split('/').filter(Boolean)[0]
   activeModule.value = segment === 'gamecut' || segment === 'codeacademy' ? segment : null
 }
 
@@ -217,18 +235,14 @@ onUnmounted(() => {
             <p>{{ currentModule.description }}</p>
           </div>
         </div>
-        <section v-if="activeModule === 'codeacademy'" class="codeacademy-embed">
-          <div class="embed-toolbar">
-            <span>CODEACADEMY STUDIO</span>
-            <a href="http://127.0.0.1:5174" target="_blank" rel="noreferrer">Open standalone ↗</a>
-          </div>
-          <iframe
-            class="codeacademy-frame"
-            src="http://127.0.0.1:5174"
-            title="CodeAcademy Studio"
-            loading="lazy"
-          />
-          <p class="embed-note">CodeAcademy runs as its own frontend process and continues to use its existing API and database. Start its Vite server on port 5174 to load this workspace.</p>
+        <section v-if="activeModule === 'codeacademy'" class="codeacademy-workspace">
+          <nav class="codeacademy-nav" aria-label="CodeAcademy navigation">
+            <button :class="{ active: codeAcademyView === DashboardView }" @click="navigateCodeAcademy('/codeacademy')">Overview</button>
+            <button :class="{ active: codeAcademyView === TopicsView }" @click="navigateCodeAcademy('/codeacademy/topics')">Topics</button>
+            <button :class="{ active: codeAcademyView === ContentView }" @click="navigateCodeAcademy('/codeacademy/content')">Content</button>
+            <button :class="{ active: codeAcademyView === ProductionView }" @click="navigateCodeAcademy('/codeacademy/production')">Production</button>
+          </nav>
+          <component :is="codeAcademyView" />
         </section>
         <section v-else class="section-block module-details">
           <div class="section-heading"><div><div class="eyebrow">MODULE OVERVIEW</div><h2>Workspace services</h2></div></div>
@@ -246,9 +260,8 @@ onUnmounted(() => {
 </template>
 
 <style>
-.codeacademy-embed { width: 100%; min-height: calc(100vh - 110px); display: flex; flex-direction: column; gap: 10px; }
-.embed-toolbar { display: flex; align-items: center; justify-content: space-between; color: #929aaa; font-size: 10px; font-weight: 700; letter-spacing: 1.5px; }
-.embed-toolbar a { color: #a5b4fc; text-decoration: none; letter-spacing: 0; font-size: 12px; }
-.codeacademy-frame { width: 100%; min-height: 780px; flex: 1; border: 1px solid #252b37; border-radius: 10px; background: #0c0e13; }
-.embed-note { margin: 0; color: #929aaa; font-size: 11px; }
+.codeacademy-workspace { width: 100%; }
+.codeacademy-nav { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 22px; }
+.codeacademy-nav button { padding: 9px 14px; border: 1px solid #252b37; border-radius: 7px; color: #aeb6c5; background: #151922; cursor: pointer; font: inherit; font-size: 12px; }
+.codeacademy-nav button.active, .codeacademy-nav button:hover { color: #c7d2fe; border-color: #6366f1; background: #242640; }
 </style>

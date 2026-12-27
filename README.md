@@ -38,7 +38,6 @@ Health checks use the real backend routes: GameCut `/health` (exposed as `/api/g
 - Keep each project's domain logic, backend, database and Git history independent.
 - Do not expose backend ports directly to the LAN unless needed; browser requests should use the Vite proxy.
 
-
 ## CodeAcademy workspace
 
-DeveloperHub embeds the existing CodeAcademy Studio frontend at `http://127.0.0.1:5174` when its workspace is opened. Run the CodeAcademy frontend separately on port 5174 (for example, from `CodeAcademy/studio/frontend`, run `npm run dev -- --host 127.0.0.1 --port 5174`). Its existing backend remains on port 8000 and its database remains owned by CodeAcademy. The standalone link is available in the embedded workspace toolbar.
+CodeAcademy screens are served directly inside DeveloperHub. Run only the CodeAcademy backend on port `8000`; its Vue frontend is maintained in this repository under `frontend/src/modules/codeacademy`. The original CodeAcademy repository retains its lesson-authoring project and backend.
