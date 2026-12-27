@@ -750,18 +750,30 @@ code {
   width: 18px;
   height: 18px;
   border-radius: 4px;
-  border: 1px solid var(--border-strong);
+  border: 1.5px solid #607087;
   background: var(--bg);
   color: var(--accent);
   display: grid;
   place-items: center;
   padding: 0;
   flex-shrink: 0;
+  transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
+}
+
+.check-btn:hover {
+  border-color: #93a4bc;
+  background: var(--surface-raised);
 }
 
 .check-btn.checked {
   background: var(--accent-bg);
-  border-color: var(--accent-border);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.check-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* Tables */
@@ -919,6 +931,53 @@ code {
   flex-direction: column;
 }
 
+.run-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding: 10px 14px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.run-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.run-tab:hover {
+  border-color: var(--codeacademy-border);
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+.run-tab.active {
+  border-color: var(--codeacademy-border);
+  background: var(--codeacademy-bg);
+  color: var(--text);
+}
+
+.run-tab-label {
+  font-weight: 600;
+}
+
+.run-tab-count {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
 .run-block {
   border-bottom: 1px solid var(--border);
 }
@@ -931,6 +990,7 @@ code {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   padding: 9px 14px;
   background: var(--surface-raised);
   border-bottom: 1px solid var(--border);
@@ -941,6 +1001,51 @@ code {
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-size: 11px;
+}
+
+.run-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  text-transform: capitalize;
+  color: var(--text-muted);
+}
+
+.run-status-badge::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.run-stage-status {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-transform: capitalize;
+}
+
+.run-status-completed {
+  color: var(--ok);
+}
+
+.run-status-in_progress {
+  color: var(--codeacademy);
+}
+
+.run-status-awaiting_approval {
+  color: var(--warn);
+}
+
+.run-status-failed {
+  color: var(--danger);
+}
+
+.run-status-pending {
+  color: var(--text-muted);
 }
 
 /* Charts & Progress */
@@ -2576,13 +2681,20 @@ code {
 }
 
 .gc-rec-option {
+  width: 100%;
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 7px 10px;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 0;
   border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--bg);
+  color: var(--text);
+  text-align: left;
   cursor: pointer;
-  transition: background 120ms ease;
+  appearance: none;
+  transition: background 120ms ease, box-shadow 120ms ease;
 }
 
 .gc-rec-option:last-child {
@@ -2593,8 +2705,31 @@ code {
   background: var(--surface-hover);
 }
 
+.gc-rec-option:hover .check-btn:not(.checked) {
+  border-color: #93a4bc;
+  background: var(--surface-raised);
+}
+
 .gc-rec-option.selected {
   background: var(--accent-bg);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.gc-rec-option.selected:hover {
+  background: #1b342e;
+}
+
+.gc-rec-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: var(--surface-hover);
+  position: relative;
+  z-index: 1;
+}
+
+.gc-rec-option.selected:focus-visible {
+  background: #1b342e;
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .gc-rec-option input[type='checkbox'] {
@@ -2607,7 +2742,32 @@ code {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
+}
+
+.gc-rec-option-main strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gc-rec-option-main small {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+.gc-rec-option.selected .gc-rec-option-main strong {
+  color: #f3f7fc;
+}
+
+.gc-rec-option.selected .gc-rec-option-main small {
+  color: #b9c9d8;
 }
 
 .gc-checkbox-row {

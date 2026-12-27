@@ -13,6 +13,7 @@ import { OverviewPage } from './pages/OverviewPage'
 import { codeAcademyApi, gameCutApi } from './services/apiClient'
 import {
   calendarRepository,
+  type CalendarMode,
   type CreateCalendarEventInput,
   type UpdateCalendarEventInput,
 } from './services/calendarRepository'
@@ -50,19 +51,13 @@ export default function App() {
     }
     return 'all'
   })
-  const [calendarScope, setCalendarScope] = useState<ScopeFilter>(() => {
-    const initial = readInitialRoute()
-    if (initial.section === 'global' && initial.page === 'calendar' && initial.scope) {
-      return initial.scope
-    }
-    return 'all'
-  })
-
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [openCalendarCreate, setOpenCalendarCreate] = useState(false)
+  const [openNewProjectModal, setOpenNewProjectModal] = useState(false)
 
   const [gameCutState, setGameCutState] = useState<ServiceState>('checking')
   const [isGameCutMockMode, setIsGameCutMockMode] = useState(false)
+  const [isCodeAcademyMockMode, setIsCodeAcademyMockMode] = useState(false)
   const [codeAcademyState, setCodeAcademyState] = useState<ServiceState>('checking')
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [error, setError] = useState('')
@@ -71,9 +66,11 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([])
   const [topics, setTopics] = useState<Topic[]>([])
   const [content, setContent] = useState<ContentPiece[]>([])
-  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>(() =>
-    calendarRepository.list(),
-  )
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([])
+
+  const calendarMode: CalendarMode =
+    isGameCutMockMode || isCodeAcademyMockMode ? 'mock' : 'real'
+  const healthResolved = gameCutState !== 'checking' || codeAcademyState !== 'checking'
 
   const [selectedContentId, setSelectedContentId] = useState<number | null>(null)
   const [runs, setRuns] = useState<ProductionRun[]>([])
@@ -98,8 +95,8 @@ export default function App() {
       setActiveService(next.service)
     } else if (next.page === 'analytics' && next.scope) {
       setAnalyticsScope(next.scope)
-    } else if (next.page === 'calendar' && next.scope) {
-      setCalendarScope(next.scope)
+    } else if (next.page === 'calendar' && (next.scope === 'gamecut' || next.scope === 'codeacademy')) {
+      setActiveService(next.scope)
     }
     if (typeof window !== 'undefined') {
       const targetHash = formatHashRoute(next)
@@ -117,8 +114,8 @@ export default function App() {
         setActiveService(parsed.service)
       } else if (parsed.page === 'analytics' && parsed.scope) {
         setAnalyticsScope(parsed.scope)
-      } else if (parsed.page === 'calendar' && parsed.scope) {
-        setCalendarScope(parsed.scope)
+      } else if (parsed.page === 'calendar' && (parsed.scope === 'gamecut' || parsed.scope === 'codeacademy')) {
+        setActiveService(parsed.scope)
       }
     }
     window.addEventListener('hashchange', onHashChange)
@@ -128,9 +125,7 @@ export default function App() {
   const handleSelectService = useCallback(
     (service: ServiceId) => {
       setActiveService(service)
-      // Automatically filter service-aware global pages while letting users switch back to All Services.
       if (route.section === 'global' && route.page === 'calendar') {
-        setCalendarScope(service)
         navigate({ section: 'global', page: 'calendar', scope: service })
         return
       }
@@ -164,6 +159,9 @@ export default function App() {
         results[0].status === 'fulfilled' && results[0].value.mode === 'mock',
       )
       setCodeAcademyState(results[1].status === 'fulfilled' ? 'online' : 'offline')
+      setIsCodeAcademyMockMode(
+        results[1].status === 'fulfilled' && results[1].value.mode === 'mock',
+      )
 
       if (results[2].status === 'fulfilled') setRecordings(results[2].value.items || [])
       if (results[3].status === 'fulfilled') setProjects(results[3].value)
@@ -181,6 +179,11 @@ export default function App() {
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  useEffect(() => {
+    if (!healthResolved) return
+    setCalendarEvents(calendarRepository.list(calendarMode))
+  }, [healthResolved, calendarMode])
 
   const openNewTopic = () => {
     setEditingTopic(null)
@@ -303,19 +306,19 @@ export default function App() {
   }
 
   const handleCreateEvent = (input: CreateCalendarEventInput): string => {
-    const created = calendarRepository.create(input)
-    setCalendarEvents(calendarRepository.list())
+    const created = calendarRepository.create(input, calendarMode)
+    setCalendarEvents(calendarRepository.list(calendarMode))
     return created.id
   }
 
   const handleUpdateEvent = (id: string, patch: UpdateCalendarEventInput) => {
-    calendarRepository.update(id, patch)
-    setCalendarEvents(calendarRepository.list())
+    calendarRepository.update(id, patch, calendarMode)
+    setCalendarEvents(calendarRepository.list(calendarMode))
   }
 
   const handleDeleteEvent = (id: string) => {
-    calendarRepository.remove(id)
-    setCalendarEvents(calendarRepository.list())
+    calendarRepository.remove(id, calendarMode)
+    setCalendarEvents(calendarRepository.list(calendarMode))
   }
 
   const handleAnalyticsScopeChange = (next: ScopeFilter) => {
@@ -323,18 +326,22 @@ export default function App() {
     navigate({ section: 'global', page: 'analytics', scope: next })
   }
 
-  const handleCalendarScopeChange = (next: ScopeFilter) => {
-    setCalendarScope(next)
-    navigate({ section: 'global', page: 'calendar', scope: next })
-  }
-
   const handleOpenCalendarCreate = () => {
     setOpenCalendarCreate(true)
-    navigate({ section: 'global', page: 'calendar', scope: calendarScope })
+    navigate({ section: 'global', page: 'calendar', scope: activeService })
+  }
+
+  const handleQuickCreateReviewProject = () => {
+    setOpenNewProjectModal(true)
+    navigate({ section: 'service', service: 'gamecut', view: 'projects' })
   }
 
   const consumeInitialCalendarCreate = useCallback(() => {
     setOpenCalendarCreate(false)
+  }, [])
+
+  const consumeInitialNewProject = useCallback(() => {
+    setOpenNewProjectModal(false)
   }, [])
 
   return (
@@ -388,6 +395,7 @@ export default function App() {
           onNavigate={navigate}
           onQuickCreateTopic={openNewTopic}
           onQuickCreateContent={openNewContent}
+          onQuickCreateReviewProject={handleQuickCreateReviewProject}
           onOpenCalendarCreate={handleOpenCalendarCreate}
         />
       ) : null}
@@ -399,9 +407,8 @@ export default function App() {
       {route.section === 'global' && route.page === 'calendar' ? (
         <CalendarPage
           events={calendarEvents}
-          scope={calendarScope}
           activeService={activeService}
-          onScopeChange={handleCalendarScopeChange}
+          isMockMode={calendarMode === 'mock'}
           onCreateEvent={handleCreateEvent}
           onUpdateEvent={handleUpdateEvent}
           onDeleteEvent={handleDeleteEvent}
@@ -419,7 +426,10 @@ export default function App() {
           selectedDeliverableId={route.deliverableId}
           recordings={recordings}
           projects={projects}
+          gameCutState={gameCutState}
           isMockMode={isGameCutMockMode}
+          initialNewProjectOpen={openNewProjectModal}
+          onConsumedInitialNewProject={consumeInitialNewProject}
           onCreateCalendarEvent={handleCreateEvent}
           onNavigate={navigate}
         />

@@ -12,7 +12,9 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+const inFlightGetRequests = new Map<string, Promise<unknown>>()
+
+async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
     headers: { 'Content-Type': 'application/json', ...init?.headers },
@@ -39,6 +41,25 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
   }
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
+}
+
+export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? 'GET').toUpperCase()
+  const canDedupe = method === 'GET' && !init?.signal
+  if (!canDedupe) {
+    return fetchJson<T>(path, init)
+  }
+
+  const existing = inFlightGetRequests.get(path)
+  if (existing) {
+    return existing as Promise<T>
+  }
+
+  const request = fetchJson<T>(path, init).finally(() => {
+    inFlightGetRequests.delete(path)
+  })
+  inFlightGetRequests.set(path, request)
+  return request
 }
 
 export const gameCutPath = (path: string) => `/api/gamecut${path}`

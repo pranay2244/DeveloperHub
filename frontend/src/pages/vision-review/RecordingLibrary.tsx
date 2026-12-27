@@ -99,9 +99,9 @@ export function RecordingLibrary({
       {pendingProjectsBackend ? (
         <div className="inline-notice" role="status">
           <span>
-            Review Projects are awaiting GameCut backend endpoints (
-            <code>/api/review-projects</code>). Individual recording review below remains active via{' '}
-            <code>/api/vision-review/*</code>.
+            Review Projects backend unavailable — GameCut has not implemented{' '}
+            <code>/api/review-projects</code> yet. No mock data is shown in real mode. Individual
+            recording review below remains active via <code>/api/vision-review/*</code>.
           </span>
         </div>
       ) : null}

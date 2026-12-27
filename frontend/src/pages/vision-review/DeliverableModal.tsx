@@ -125,13 +125,19 @@ export function DeliverableModal({
 
         <div className="form-field">
           <span>Source recordings ({selectedRecIds.length} selected)</span>
-          <div className="gc-rec-picker gc-rec-picker-sm">
+          <div
+            className="gc-rec-picker gc-rec-picker-sm"
+            role="group"
+            aria-label="Source recordings"
+          >
             {availableRecordings.map((rec) => {
               const selected = selectedRecIds.includes(rec.id)
               return (
                 <button
                   key={rec.id}
                   type="button"
+                  role="checkbox"
+                  aria-checked={selected}
                   className={`gc-rec-option${selected ? ' selected' : ''}`}
                   onClick={() => toggleRecording(rec.id)}
                 >

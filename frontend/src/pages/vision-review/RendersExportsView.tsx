@@ -56,9 +56,9 @@ export function RendersExportsView({
       {pendingBackend ? (
         <div className="inline-notice" role="status">
           <span>
-            Render job and export endpoints are not yet wired on the connected GameCut backend.
-            Approved edit-plan JSON files can be downloaded from Vision Review. See{' '}
-            <code>docs/gamecut-production-workflow.md</code>.
+            Render job endpoints (<code>GET/POST /api/renders</code>) are not yet implemented on the
+            connected GameCut backend. No mock data is substituted in real mode. Approved edit-plan
+            JSON files can still be downloaded from Vision Review.
           </span>
         </div>
       ) : null}

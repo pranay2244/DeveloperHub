@@ -90,6 +90,7 @@ export function VisionReviewWorkspace({
   const [state, setState] = useState<VisionReviewStateResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
+  const [loadErrorStatus, setLoadErrorStatus] = useState<number | null>(null)
 
   const [newReviewOpen, setNewReviewOpen] = useState(false)
   const [deliverableModalTarget, setDeliverableModalTarget] = useState<{
@@ -134,6 +135,7 @@ export function VisionReviewWorkspace({
   const loadState = useCallback(async (discardDrafts = false) => {
     setLoading(true)
     setLoadError('')
+    setLoadErrorStatus(null)
     try {
       const data = await visionReviewApi.getState()
       setState(data)
@@ -143,6 +145,8 @@ export function VisionReviewWorkspace({
       }
       setSaveFeedback(null)
     } catch (err) {
+      setState(null)
+      setLoadErrorStatus(err instanceof ApiError ? err.status : null)
       setLoadError(err instanceof Error ? err.message : String(err))
     } finally {
       setLoading(false)
@@ -498,20 +502,45 @@ export function VisionReviewWorkspace({
   }
 
   if (loadError) {
+    const isNotImplemented = loadErrorStatus === 404
     return (
       <div className="page-stack">
         <PageHeader
           title="Vision Review"
-          meta="Could not connect to GameCut Vision Review endpoints"
+          meta={
+            isNotImplemented
+              ? 'Backend endpoints not yet implemented'
+              : 'Could not connect to GameCut Vision Review endpoints'
+          }
           actions={
             <button type="button" className="btn btn-secondary" onClick={() => void loadState(false)}>
               Retry
             </button>
           }
         />
-        <div className="inline-notice notice-error" role="alert">
-          <span>{loadError}</span>
-        </div>
+        <Panel>
+          <EmptyState
+            title={
+              isNotImplemented
+                ? 'Vision Review backend unavailable (404)'
+                : 'Vision Review could not load'
+            }
+            description={
+              isNotImplemented
+                ? 'The connected GameCut backend has not implemented /api/vision-review/state yet. No mock data is substituted in real mode; the rest of DeveloperHub remains operational.'
+                : loadError
+            }
+            action={
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => void loadState(false)}
+              >
+                Retry connection
+              </button>
+            }
+          />
+        </Panel>
       </div>
     )
   }
@@ -551,6 +580,7 @@ export function VisionReviewWorkspace({
           <NewReviewModal
             recordings={recordings}
             isMockMode={isMockMode}
+            backendUnavailable={pendingProjectsBackend}
             onClose={() => setNewReviewOpen(false)}
             onCreate={onCreateProject}
           />

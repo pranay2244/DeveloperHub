@@ -1,7 +1,14 @@
-import seedItems from '../data/calendarSeed.json'
+import seedItems from '../data/calendarSeed.json' with { type: 'json' }
 import type { CalendarEvent, CalendarEventType, ScopeFilter, ServiceId } from '../types/domain'
 
-const STORAGE_KEY = 'developerhub.calendar.events.v1'
+export type CalendarMode = 'mock' | 'real'
+
+const MOCK_STORAGE_KEY = 'developerhub.calendar.events.mock.v1'
+const REAL_STORAGE_KEY = 'developerhub.calendar.events.real.v1'
+
+export function getCalendarStorageKey(mode: CalendarMode): string {
+  return mode === 'mock' ? MOCK_STORAGE_KEY : REAL_STORAGE_KEY
+}
 
 export interface CreateCalendarEventInput {
   service: ServiceId
@@ -19,34 +26,39 @@ export interface UpdateCalendarEventInput extends Partial<CreateCalendarEventInp
 
 export interface CalendarRepository {
   /**
-   * TODO(unified-db): Replace localStorage persistence with REST calls to the
-   * shared `calendar_events` table (e.g. GET/POST /api/workspace/calendar-events)
-   * once GameCut and CodeAcademy share a unified database.
+   * Mock mode seeds from calendarSeed.json inside an isolated storage key.
+   * Real mode NEVER loads illustrative seed fixtures and stores only user-created
+   * or backend-confirmed events until a unified backend calendar_events endpoint exists.
    */
-  list(): CalendarEvent[]
-  create(input: CreateCalendarEventInput): CalendarEvent
-  update(id: string, patch: UpdateCalendarEventInput): CalendarEvent | null
-  remove(id: string): void
+  list(mode?: CalendarMode): CalendarEvent[]
+  create(input: CreateCalendarEventInput, mode?: CalendarMode): CalendarEvent
+  update(id: string, patch: UpdateCalendarEventInput, mode?: CalendarMode): CalendarEvent | null
+  remove(id: string, mode?: CalendarMode): void
 }
 
-function readStorage(): CalendarEvent[] {
+function readStorage(mode: CalendarMode): CalendarEvent[] {
+  const storageKey = getCalendarStorageKey(mode)
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
+    const raw = window.localStorage.getItem(storageKey)
     if (!raw) {
-      const seeded = (seedItems as CalendarEvent[]).map((item) => ({ ...item }))
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(seeded))
-      return seeded
+      if (mode === 'mock') {
+        const seeded = (seedItems as CalendarEvent[]).map((item) => ({ ...item }))
+        window.localStorage.setItem(storageKey, JSON.stringify(seeded))
+        return seeded
+      }
+      return []
     }
     const parsed = JSON.parse(raw)
     return Array.isArray(parsed) ? (parsed as CalendarEvent[]) : []
   } catch {
-    return (seedItems as CalendarEvent[]).map((item) => ({ ...item }))
+    return mode === 'mock' ? (seedItems as CalendarEvent[]).map((item) => ({ ...item })) : []
   }
 }
 
-function writeStorage(items: CalendarEvent[]): void {
+function writeStorage(items: CalendarEvent[], mode: CalendarMode): void {
+  const storageKey = getCalendarStorageKey(mode)
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items))
+    window.localStorage.setItem(storageKey, JSON.stringify(items))
   } catch {
     // Ignore storage quota or sandbox errors gracefully
   }
@@ -85,11 +97,11 @@ function generateId(): string {
 }
 
 export const calendarRepository: CalendarRepository = {
-  list(): CalendarEvent[] {
-    return sortCalendarEvents(readStorage())
+  list(mode: CalendarMode = 'real'): CalendarEvent[] {
+    return sortCalendarEvents(readStorage(mode))
   },
-  create(input: CreateCalendarEventInput): CalendarEvent {
-    const items = readStorage()
+  create(input: CreateCalendarEventInput, mode: CalendarMode = 'real'): CalendarEvent {
+    const items = readStorage(mode)
     const created: CalendarEvent = {
       id: generateId(),
       service: input.service,
@@ -103,11 +115,11 @@ export const calendarRepository: CalendarRepository = {
       meta: input.meta,
     }
     const next = sortCalendarEvents([...items, created])
-    writeStorage(next)
+    writeStorage(next, mode)
     return created
   },
-  update(id: string, patch: UpdateCalendarEventInput): CalendarEvent | null {
-    const items = readStorage()
+  update(id: string, patch: UpdateCalendarEventInput, mode: CalendarMode = 'real'): CalendarEvent | null {
+    const items = readStorage(mode)
     const idx = items.findIndex((item) => item.id === id)
     if (idx === -1) return null
     const updated: CalendarEvent = {
@@ -118,11 +130,11 @@ export const calendarRepository: CalendarRepository = {
       notes: patch.notes !== undefined ? patch.notes.trim() || undefined : items[idx].notes,
     }
     items[idx] = updated
-    writeStorage(sortCalendarEvents(items))
+    writeStorage(sortCalendarEvents(items), mode)
     return updated
   },
-  remove(id: string): void {
-    const items = readStorage().filter((item) => item.id !== id)
-    writeStorage(items)
+  remove(id: string, mode: CalendarMode = 'real'): void {
+    const items = readStorage(mode).filter((item) => item.id !== id)
+    writeStorage(items, mode)
   },
 }

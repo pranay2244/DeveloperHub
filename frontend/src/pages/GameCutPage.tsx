@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
-import { ArrowUpRight, Eye, Film, FileJson, History, Upload, Video } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ArrowUpRight, Eye, Film, FileJson, History, Plus, Upload, Video } from 'lucide-react'
 import { PageHeader } from '../components/layout/PageHeader'
 import { EmptyState, MetricCard, Modal, Panel } from '../components/ui/UiPrimitives'
 import { ApiError } from '../services/apiClient'
 import type { CreateCalendarEventInput } from '../services/calendarRepository'
-import { LIFECYCLE_LABELS, productionApi } from '../services/productionApi'
-import type { GameCutView, Project, Recording, RouteState } from '../types/domain'
+import { LIFECYCLE_LABELS, getProjectProgress, productionApi } from '../services/productionApi'
+import type { GameCutView, Project, Recording, RouteState, ServiceState } from '../types/domain'
 import type {
   CreateDeliverableInput,
   CreateReviewProjectInput,
@@ -16,6 +16,7 @@ import type {
   YouTubeVisibility,
 } from '../types/production'
 import type { EditPlanJson } from '../types/visionReview'
+import { NewReviewModal } from './vision-review/NewReviewModal'
 import { PublishingWizardModal } from './vision-review/PublishingWizardModal'
 import { RendersExportsView } from './vision-review/RendersExportsView'
 import { ReviewHistoryView } from './vision-review/ReviewHistoryView'
@@ -38,7 +39,10 @@ export function GameCutPage({
   selectedDeliverableId,
   recordings,
   projects,
+  gameCutState,
   isMockMode,
+  initialNewProjectOpen,
+  onConsumedInitialNewProject,
   onCreateCalendarEvent,
   onNavigate,
 }: {
@@ -48,40 +52,74 @@ export function GameCutPage({
   selectedDeliverableId?: string
   recordings: Recording[]
   projects: Project[]
+  gameCutState: ServiceState
   isMockMode: boolean
+  initialNewProjectOpen?: boolean
+  onConsumedInitialNewProject?: () => void
   onCreateCalendarEvent: (input: CreateCalendarEventInput) => string
   onNavigate: (next: RouteState) => void
 }) {
   const [importModalOpen, setImportModalOpen] = useState(false)
+  const [newProjectModalOpen, setNewProjectModalOpen] = useState(Boolean(initialNewProjectOpen))
   const [reviewProjects, setReviewProjects] = useState<ReviewProject[]>([])
   const [renders, setRenders] = useState<RenderJob[]>([])
-  const [pendingBackend, setPendingBackend] = useState(false)
+  const [projectsPending, setProjectsPending] = useState(false)
+  const [rendersPending, setRendersPending] = useState(false)
+  const [productionError, setProductionError] = useState('')
   const [publishingTarget, setPublishingTarget] = useState<{
     project: ReviewProject
     deliverable: ReviewDeliverable
   } | null>(null)
-
-  const loadProductionData = useCallback(async () => {
-    try {
-      const [loadedProjects, loadedRenders] = await Promise.all([
-        productionApi.listProjects(),
-        productionApi.listRenders(),
-      ])
-      setReviewProjects(loadedProjects)
-      setRenders(loadedRenders)
-      setPendingBackend(false)
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        setPendingBackend(true)
-      } else if (!isMockMode) {
-        setPendingBackend(true)
-      }
-    }
-  }, [isMockMode])
+  const isMockModeRef = useRef(isMockMode)
+  isMockModeRef.current = isMockMode
 
   useEffect(() => {
+    if (!initialNewProjectOpen) return
+    setNewProjectModalOpen(true)
+    onConsumedInitialNewProject?.()
+  }, [initialNewProjectOpen, onConsumedInitialNewProject])
+
+  const loadProductionData = useCallback(async () => {
+    setProductionError('')
+    const [projectsRes, rendersRes] = await Promise.allSettled([
+      productionApi.listProjects(),
+      productionApi.listRenders(),
+    ])
+
+    if (projectsRes.status === 'fulfilled') {
+      setReviewProjects(projectsRes.value)
+      setProjectsPending(false)
+    } else {
+      setReviewProjects([])
+      const err = projectsRes.reason
+      if (err instanceof ApiError && err.status === 404) {
+        setProjectsPending(true)
+      } else {
+        setProjectsPending(!isMockModeRef.current)
+        setProductionError(err instanceof Error ? err.message : String(err))
+      }
+    }
+
+    if (rendersRes.status === 'fulfilled') {
+      setRenders(rendersRes.value)
+      setRendersPending(false)
+    } else {
+      setRenders([])
+      const err = rendersRes.reason
+      if (err instanceof ApiError && err.status === 404) {
+        setRendersPending(true)
+      } else {
+        setRendersPending(!isMockModeRef.current)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (gameCutState !== 'online') return
     void loadProductionData()
-  }, [loadProductionData])
+  }, [gameCutState, loadProductionData])
+
+  const pendingBackend = projectsPending || rendersPending
 
   const hdrCount = recordings.filter((item) => item.hdr?.type).length
 
@@ -316,8 +354,72 @@ export function GameCutPage({
   if (view === 'projects') {
     return (
       <div className="page-stack">
-        <PageHeader title="Projects" meta={`GameCut · ${projects.length} projects`} />
-        <Panel flush>
+        <PageHeader
+          title="Projects"
+          meta={`GameCut · ${projects.length} library projects · ${reviewProjects.length} review ${reviewProjects.length === 1 ? 'project' : 'projects'}${isMockMode ? ' · Mock mode' : ''}`}
+          actions={
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setNewProjectModalOpen(true)}
+            >
+              <Plus size={14} /> New Project
+            </button>
+          }
+        />
+
+        {projectsPending ? (
+          <div className="inline-notice" role="status">
+            <span>
+              Review Project endpoints (<code>GET/POST /api/review-projects</code>) are not yet
+              implemented on the connected GameCut backend. No mock data is shown in real mode. See{' '}
+              <code>docs/gamecut-production-workflow.md</code>.
+            </span>
+          </div>
+        ) : null}
+
+        {productionError ? (
+          <div className="inline-notice notice-error" role="alert">
+            <span>{productionError}</span>
+          </div>
+        ) : null}
+
+        {reviewProjects.length ? (
+          <Panel title="Review projects" meta={`${reviewProjects.length} active`} flush>
+            <div className="list-table">
+              {reviewProjects.map((rp) => {
+                const progress = getProjectProgress(rp)
+                return (
+                  <button
+                    key={rp.id}
+                    type="button"
+                    className="list-row list-row-clickable"
+                    onClick={() =>
+                      onNavigate({
+                        section: 'service',
+                        service: 'gamecut',
+                        view: 'vision-review',
+                      })
+                    }
+                  >
+                    <div className="list-row-main">
+                      <span className="list-row-title">{rp.title}</span>
+                      <span className="list-row-meta tabular">
+                        {rp.source_recording_ids.length} source{' '}
+                        {rp.source_recording_ids.length === 1 ? 'recording' : 'recordings'} ·{' '}
+                        {progress.done}/{progress.total} deliverables done
+                        {rp.description ? ` · ${rp.description}` : ''}
+                      </span>
+                    </div>
+                    <span className="row-meta-right tabular">{progress.pct}%</span>
+                  </button>
+                )
+              })}
+            </div>
+          </Panel>
+        ) : null}
+
+        <Panel title="GameCut library projects" meta={`${projects.length} total`} flush>
           {projects.length ? (
             <div className="table-scroll">
               <table className="data-table">
@@ -344,10 +446,29 @@ export function GameCutPage({
           ) : (
             <EmptyState
               title="No projects found"
-              description="Create projects inside GameCut to organize your recordings."
+              description="Create a Review Project to group recordings for videos and Shorts, or add projects in GameCut."
+              action={
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setNewProjectModalOpen(true)}
+                >
+                  <Plus size={14} /> New Project
+                </button>
+              }
             />
           )}
         </Panel>
+
+        {newProjectModalOpen ? (
+          <NewReviewModal
+            recordings={recordings}
+            isMockMode={isMockMode}
+            backendUnavailable={projectsPending}
+            onClose={() => setNewProjectModalOpen(false)}
+            onCreate={handleCreateProject}
+          />
+        ) : null}
       </div>
     )
   }
@@ -362,7 +483,7 @@ export function GameCutPage({
           recordings={recordings}
           reviewProjects={reviewProjects}
           isMockMode={isMockMode}
-          pendingProjectsBackend={pendingBackend}
+          pendingProjectsBackend={projectsPending}
           onCreateProject={handleCreateProject}
           onAddDeliverable={handleAddDeliverable}
           onToggleDeliverableDone={handleToggleDeliverableDone}
@@ -391,7 +512,7 @@ export function GameCutPage({
         recordings={recordings}
         renders={renders}
         isMockMode={isMockMode}
-        pendingBackend={pendingBackend}
+        pendingBackend={projectsPending}
         onReopenDeliverable={handleReopenDeliverable}
         onOpenDeliverable={openDeliverableInStudio}
       />
@@ -404,7 +525,7 @@ export function GameCutPage({
         projects={reviewProjects}
         renders={renders}
         isMockMode={isMockMode}
-        pendingBackend={pendingBackend}
+        pendingBackend={rendersPending}
         onTriggerRender={handleTriggerRender}
         onRetryRender={handleRetryRender}
       />
@@ -426,8 +547,8 @@ export function GameCutPage({
       step: 2,
       title: 'Review projects & deliverables',
       description: 'Group recordings and plan independent Full Videos and 9:16 Shorts.',
-      statusLabel: pendingBackend ? 'Pending API' : isMockMode ? 'Mock active' : 'Active',
-      statusTone: pendingBackend ? ('pending' as const) : ('ready' as const),
+      statusLabel: projectsPending ? 'Pending API' : isMockMode ? 'Mock active' : 'Active',
+      statusTone: projectsPending ? ('pending' as const) : ('ready' as const),
       actionLabel: 'Open Vision Review',
       onAction: () =>
         onNavigate({ section: 'service', service: 'gamecut', view: 'vision-review' }),
@@ -448,8 +569,8 @@ export function GameCutPage({
       step: 4,
       title: 'Render & export videos',
       description: 'Render approved edit plans, retry failures, and export final outputs.',
-      statusLabel: isMockMode ? 'Mock active' : 'Pending API',
-      statusTone: isMockMode ? ('ready' as const) : ('pending' as const),
+      statusLabel: rendersPending ? 'Pending API' : isMockMode ? 'Mock active' : 'Active',
+      statusTone: rendersPending ? ('pending' as const) : ('ready' as const),
       actionLabel: 'Open Renders',
       onAction: () => onNavigate({ section: 'service', service: 'gamecut', view: 'renders' }),
       icon: Video,

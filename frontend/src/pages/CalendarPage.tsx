@@ -13,7 +13,6 @@ import type {
   CalendarEvent,
   CalendarEventType,
   RouteState,
-  ScopeFilter,
   ServiceId,
 } from '../types/domain'
 
@@ -70,9 +69,8 @@ function buildWeekCells(anchor: Date): Array<{ iso: string; label: string; day: 
 
 export function CalendarPage({
   events,
-  scope,
   activeService,
-  onScopeChange,
+  isMockMode = false,
   onCreateEvent,
   onUpdateEvent,
   onDeleteEvent,
@@ -81,9 +79,8 @@ export function CalendarPage({
   onNavigate,
 }: {
   events: CalendarEvent[]
-  scope: ScopeFilter
   activeService: ServiceId
-  onScopeChange: (next: ScopeFilter) => void
+  isMockMode?: boolean
   onCreateEvent: (input: CreateCalendarEventInput) => void
   onUpdateEvent: (id: string, patch: UpdateCalendarEventInput) => void
   onDeleteEvent: (id: string) => void
@@ -104,7 +101,7 @@ export function CalendarPage({
     notes: string
   }>(() => ({
     title: '',
-    service: scope === 'all' ? activeService : scope,
+    service: activeService,
     date: todayIsoDate(),
     time: '',
     type: 'reminder',
@@ -116,7 +113,7 @@ export function CalendarPage({
     setEditing(null)
     setForm({
       title: '',
-      service: scope === 'all' ? activeService : scope,
+      service: activeService,
       date: todayIsoDate(),
       time: '',
       type: 'reminder',
@@ -124,10 +121,14 @@ export function CalendarPage({
     })
     setModalOpen(true)
     onConsumedInitialCreate?.()
-  }, [initialCreateOpen, scope, activeService, onConsumedInitialCreate])
+  }, [initialCreateOpen, activeService, onConsumedInitialCreate])
 
   const today = todayIsoDate()
-  const filteredEvents = useMemo(() => filterEventsByScope(events, scope), [events, scope])
+  const activeServiceLabel = activeService === 'gamecut' ? 'GameCut' : 'CodeAcademy'
+  const filteredEvents = useMemo(
+    () => filterEventsByScope(events, activeService),
+    [events, activeService],
+  )
 
   const eventsByDate = useMemo(() => {
     const map = new Map<string, CalendarEvent[]>()
@@ -143,7 +144,7 @@ export function CalendarPage({
     setEditing(null)
     setForm({
       title: '',
-      service: scope === 'all' ? activeService : scope,
+      service: activeService,
       date: presetDate || today,
       time: '',
       type: 'reminder',
@@ -213,7 +214,7 @@ export function CalendarPage({
     <div className="page-stack">
       <PageHeader
         title="Calendar"
-        meta={`Shared reminders, deadlines and targets · ${filteredEvents.length} shown`}
+        meta={`${activeServiceLabel} · ${filteredEvents.length} ${filteredEvents.length === 1 ? 'event' : 'events'}${isMockMode ? ' · Mock mode' : ''}`}
         actions={
           <button type="button" className="btn btn-primary" onClick={() => openCreate()}>
             <Plus size={14} /> New event
@@ -221,19 +222,20 @@ export function CalendarPage({
         }
       />
 
+      {!isMockMode && filteredEvents.length === 0 && view !== 'agenda' ? (
+        <div className="inline-notice" role="status">
+          <span>
+            No {activeServiceLabel} calendar events found. Click <strong>+ New event</strong> or any
+            date cell to add one.
+          </span>
+        </div>
+      ) : null}
+
       <div className="toolbar-row">
         <div className="toolbar-left">
-          <SegmentedControl<ScopeFilter>
-            ariaLabel="Filter calendar by service"
-            compact
-            value={scope}
-            onChange={onScopeChange}
-            options={[
-              { value: 'all', label: 'All Services' },
-              { value: 'gamecut', label: 'GameCut' },
-              { value: 'codeacademy', label: 'CodeAcademy' },
-            ]}
-          />
+          <span className={`service-label tone-text-${activeService}`}>
+            Showing {activeServiceLabel} events
+          </span>
         </div>
         <div className="toolbar-right">
           {view !== 'agenda' ? (
@@ -429,8 +431,8 @@ export function CalendarPage({
             </div>
           ) : (
             <EmptyState
-              title="No calendar events in this view"
-              description="Create a reminder, deadline, or target for GameCut or CodeAcademy."
+              title={`No ${activeServiceLabel} calendar events`}
+              description={`Create a reminder, deadline, or target for ${activeServiceLabel}.`}
               action={
                 <button type="button" className="btn btn-primary" onClick={() => openCreate()}>
                   <Plus size={14} /> New event
@@ -447,7 +449,9 @@ export function CalendarPage({
           subtitle={
             editing?.meta?.linkedEntityType === 'gamecut_deliverable'
               ? `Linked GameCut video · ${editing.meta.publishingStatus || 'scheduled'}${editing.meta.isMock ? ' · Mock' : ''}`
-              : 'Stored locally for now; designed to map directly to a shared calendar_events table.'
+              : isMockMode
+                ? 'Mock mode event (stored in isolated mock storage).'
+                : `Saved for ${activeServiceLabel} locally until a backend calendar endpoint is connected.`
           }
           onClose={() => setModalOpen(false)}
         >

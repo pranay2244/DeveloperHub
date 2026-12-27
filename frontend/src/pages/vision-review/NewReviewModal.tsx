@@ -9,11 +9,13 @@ export function NewReviewModal({
   onClose,
   onCreate,
   isMockMode,
+  backendUnavailable = false,
 }: {
   recordings: Recording[]
   onClose: () => void
   onCreate: (input: CreateReviewProjectInput) => Promise<void>
   isMockMode: boolean
+  backendUnavailable?: boolean
 }) {
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
@@ -41,7 +43,7 @@ export function NewReviewModal({
   }
 
   const handleSubmit = async () => {
-    if (!title.trim() || selectedIds.length === 0) return
+    if (backendUnavailable || !title.trim() || selectedIds.length === 0) return
     setSubmitting(true)
     setError('')
     try {
@@ -71,6 +73,15 @@ export function NewReviewModal({
       onClose={onClose}
     >
       <div className="gc-modal-stack">
+        {backendUnavailable ? (
+          <div className="inline-notice" role="status">
+            <span>
+              GameCut has not implemented <code>POST /api/review-projects</code> yet. No mock data
+              is substituted in real mode. See <code>docs/gamecut-production-workflow.md</code>.
+            </span>
+          </div>
+        ) : null}
+
         {error ? (
           <div className="inline-notice notice-error" role="alert">
             <span>{error}</span>
@@ -96,7 +107,7 @@ export function NewReviewModal({
               onChange={(event) => setSearch(event.target.value)}
             />
           </label>
-          <div className="gc-rec-picker">
+          <div className="gc-rec-picker" role="group" aria-label="Source recordings">
             {filtered.length ? (
               filtered.map((rec) => {
                 const selected = selectedIds.includes(rec.id)
@@ -104,6 +115,8 @@ export function NewReviewModal({
                   <button
                     key={rec.id}
                     type="button"
+                    role="checkbox"
+                    aria-checked={selected}
                     className={`gc-rec-option${selected ? ' selected' : ''}`}
                     onClick={() => toggleRecording(rec.id)}
                   >
@@ -164,7 +177,7 @@ export function NewReviewModal({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={submitting || !title.trim() || selectedIds.length === 0}
+            disabled={backendUnavailable || submitting || !title.trim() || selectedIds.length === 0}
             onClick={() => void handleSubmit()}
           >
             {submitting ? 'Creating...' : 'Create review project'}

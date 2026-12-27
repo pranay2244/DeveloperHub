@@ -55,6 +55,7 @@ export function CodeAcademyPage({
 }) {
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
+  const [selectedRunId, setSelectedRunId] = useState<number | null>(null)
 
   const filteredTopics = topics.filter((topic) =>
     `${topic.title} ${topic.description || ''}`.toLowerCase().includes(search.toLowerCase()),
@@ -65,6 +66,8 @@ export function CodeAcademyPage({
   const inProductionCount = content.filter((item) => item.status === 'in_production').length
   const publishedCount = content.filter((item) => item.status === 'published').length
   const selectedContent = content.find((item) => item.id === selectedContentId) ?? null
+  const activeRun =
+    runs.find((run) => run.id === selectedRunId) ?? runs[runs.length - 1] ?? null
 
   if (view === 'topics') {
     return (
@@ -361,57 +364,90 @@ export function CodeAcademyPage({
                   </button>
                 }
               />
-            ) : (
+            ) : activeRun ? (
               <div className="runs-list">
-                {runs.map((run) => (
-                  <div key={run.id} className="run-block">
-                    <div className="run-block-head">
-                      <strong>Run #{run.run_number}</strong>
-                      <span className="run-status">{run.status.replace('_', ' ')}</span>
-                    </div>
-                    <div className="list-table">
-                      {run.workflow_instance.stages.map((stage) => (
-                        <div key={stage.id} className="list-row">
-                          <div className="list-row-main">
-                            <span className="list-row-title">{stage.name}</span>
-                            <span className="list-row-meta">{stage.status.replace('_', ' ')}</span>
-                          </div>
-                          <div className="row-actions">
-                            {stage.status === 'pending' ? (
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                onClick={() => onStageAction(stage.id, 'start')}
-                              >
-                                Start
-                              </button>
-                            ) : null}
-                            {stage.status === 'in_progress' ? (
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm"
-                                onClick={() => onStageAction(stage.id, 'complete')}
-                              >
-                                Complete
-                              </button>
-                            ) : null}
-                            {stage.status === 'awaiting_approval' ? (
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm"
-                                onClick={() => onStageAction(stage.id, 'approve')}
-                              >
-                                Approve
-                              </button>
-                            ) : null}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                <div className="run-tabs" role="tablist" aria-label="Production runs">
+                  {runs.map((run) => {
+                    const isSelected = run.id === activeRun.id
+                    const completedStages = run.workflow_instance.stages.filter(
+                      (s) => s.status === 'completed',
+                    ).length
+                    return (
+                      <button
+                        key={run.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isSelected}
+                        className={`run-tab${isSelected ? ' active' : ''}`}
+                        onClick={() => setSelectedRunId(run.id)}
+                      >
+                        <span className="run-tab-label tabular">Run #{run.run_number}</span>
+                        <span className={`run-status-badge run-status-${run.status}`}>
+                          {run.status.replace('_', ' ')}
+                        </span>
+                        <span className="run-tab-count tabular">
+                          {completedStages}/{run.workflow_instance.stages.length}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+
+                <div
+                  className="run-block"
+                  role="tabpanel"
+                  aria-label={`Run #${activeRun.run_number} stages`}
+                >
+                  <div className="run-block-head">
+                    <strong className="tabular">Run #{activeRun.run_number}</strong>
+                    <span className={`run-status-badge run-status-${activeRun.status}`}>
+                      {activeRun.status.replace('_', ' ')}
+                    </span>
                   </div>
-                ))}
+                  <div className="list-table">
+                    {activeRun.workflow_instance.stages.map((stage) => (
+                      <div key={stage.id} className="list-row">
+                        <div className="list-row-main">
+                          <span className="list-row-title">{stage.name}</span>
+                          <span className={`list-row-meta run-stage-status run-status-${stage.status}`}>
+                            {stage.status.replace('_', ' ')}
+                          </span>
+                        </div>
+                        <div className="row-actions">
+                          {stage.status === 'pending' ? (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => onStageAction(stage.id, 'start')}
+                            >
+                              Start
+                            </button>
+                          ) : null}
+                          {stage.status === 'in_progress' ? (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              onClick={() => onStageAction(stage.id, 'complete')}
+                            >
+                              Complete
+                            </button>
+                          ) : null}
+                          {stage.status === 'awaiting_approval' ? (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              onClick={() => onStageAction(stage.id, 'approve')}
+                            >
+                              Approve
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
-            )}
+            ) : null}
           </Panel>
         </div>
       </div>

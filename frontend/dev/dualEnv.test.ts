@@ -10,6 +10,12 @@ import {
   parsePort,
 } from './apiConfig.ts'
 import { createMockApiHandler, type MockRequest, type MockResponse } from './mockApiPlugin.ts'
+import { apiRequest } from '../src/services/apiClient.ts'
+import {
+  calendarRepository,
+  filterEventsByScope,
+  getCalendarStorageKey,
+} from '../src/services/calendarRepository.ts'
 
 function invoke(
   handler: ReturnType<typeof createMockApiHandler>,
@@ -403,4 +409,107 @@ test('mock API handler runs full GameCut production, revision history, render re
   assert.equal(okPub.status, 200)
   assert.equal((okPub.body as { lifecycle: string }).lifecycle, 'scheduled')
 })
+
+test('apiRequest deduplicates concurrent in-flight GET calls while allowing subsequent refreshes', async () => {
+  const originalFetch = globalThis.fetch
+  let fetchCount = 0
+  let releaseFirst!: () => void
+  const gate = new Promise<void>((resolve) => {
+    releaseFirst = resolve
+  })
+
+  globalThis.fetch = (async () => {
+    fetchCount += 1
+    const callIndex = fetchCount
+    if (callIndex === 1) await gate
+    return new Response(JSON.stringify({ items: [{ id: callIndex }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    const p1 = apiRequest<{ items: Array<{ id: number }> }>('/api/gamecut/api/recordings?limit=100')
+    const p2 = apiRequest<{ items: Array<{ id: number }> }>('/api/gamecut/api/recordings?limit=100')
+    assert.equal(fetchCount, 1)
+
+    releaseFirst()
+    const [r1, r2] = await Promise.all([p1, p2])
+    assert.deepEqual(r1, { items: [{ id: 1 }] })
+    assert.deepEqual(r2, { items: [{ id: 1 }] })
+
+    // Subsequent refresh after completion executes a fresh HTTP request
+    const r3 = await apiRequest<{ items: Array<{ id: number }> }>('/api/gamecut/api/recordings?limit=100')
+    assert.equal(fetchCount, 2)
+    assert.deepEqual(r3, { items: [{ id: 2 }] })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('calendarRepository isolates seed fixtures to mock mode and keeps real mode empty by default', () => {
+  const originalWindow = (globalThis as { window?: unknown }).window
+  const store = new Map<string, string>()
+  ;(globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value)
+      },
+      removeItem: (key: string) => {
+        store.delete(key)
+      },
+    },
+  }
+
+  try {
+    assert.notEqual(getCalendarStorageKey('real'), getCalendarStorageKey('mock'))
+
+    // Real mode starts completely empty with zero illustrative seed events
+    const realInitial = calendarRepository.list('real')
+    assert.deepEqual(realInitial, [])
+
+    // Default mode is real (safe fallback)
+    assert.deepEqual(calendarRepository.list(), [])
+
+    // Mock mode seeds fixtures into its isolated storage key
+    const mockEvents = calendarRepository.list('mock')
+    assert.ok(mockEvents.length > 0)
+    assert.deepEqual(calendarRepository.list('real'), [])
+
+    // Real-mode creation persists only in real storage and filters cleanly by active service
+    const createdGc = calendarRepository.create(
+      {
+        service: 'gamecut',
+        title: 'Real GameCut upload deadline',
+        date: '2026-12-30',
+        type: 'deadline',
+      },
+      'real',
+    )
+    const createdCa = calendarRepository.create(
+      {
+        service: 'codeacademy',
+        title: 'Real CodeAcademy script review',
+        date: '2026-12-31',
+        type: 'reminder',
+      },
+      'real',
+    )
+
+    const realAfter = calendarRepository.list('real')
+    assert.equal(realAfter.length, 2)
+    assert.deepEqual(
+      filterEventsByScope(realAfter, 'gamecut').map((e) => e.id),
+      [createdGc.id],
+    )
+    assert.deepEqual(
+      filterEventsByScope(realAfter, 'codeacademy').map((e) => e.id),
+      [createdCa.id],
+    )
+  } finally {
+    ;(globalThis as { window?: unknown }).window = originalWindow
+  }
+})
+
 

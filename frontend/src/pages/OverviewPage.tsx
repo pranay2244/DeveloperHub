@@ -34,6 +34,7 @@ export function OverviewPage({
   onNavigate,
   onQuickCreateTopic,
   onQuickCreateContent,
+  onQuickCreateReviewProject,
   onOpenCalendarCreate,
 }: {
   activeService: ServiceId
@@ -47,11 +48,14 @@ export function OverviewPage({
   onNavigate: (next: RouteState) => void
   onQuickCreateTopic: () => void
   onQuickCreateContent: () => void
+  onQuickCreateReviewProject: () => void
   onOpenCalendarCreate: () => void
 }) {
   const hdrCount = recordings.filter((item) => item.hdr?.type).length
   const inProduction = content.filter((item) => item.status === 'in_production').length
-  const upcoming = getUpcomingEvents(calendarEvents, todayIsoDate(), 5)
+  const serviceEvents = calendarEvents.filter((item) => item.service === activeService)
+  const upcoming = getUpcomingEvents(serviceEvents, todayIsoDate(), 5)
+  const activeServiceLabel = activeService === 'gamecut' ? 'GameCut' : 'CodeAcademy'
 
   const activityItems: Array<{
     id: string
@@ -80,24 +84,39 @@ export function OverviewPage({
     <div className="page-stack">
       <PageHeader
         title="Overview"
-        meta={`${formatToday()} · Active service: ${activeService === 'gamecut' ? 'GameCut' : 'CodeAcademy'}`}
+        meta={`${formatToday()} · Active service: ${activeServiceLabel}`}
         actions={
-          <>
-            <button type="button" className="btn btn-secondary" onClick={onOpenCalendarCreate}>
-              <Plus size={14} /> Reminder
-            </button>
-            <button type="button" className="btn btn-secondary" onClick={onQuickCreateTopic}>
-              <Plus size={14} /> Topic
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={!topics.length}
-              onClick={onQuickCreateContent}
-            >
-              <Plus size={14} /> Content
-            </button>
-          </>
+          activeService === 'gamecut' ? (
+            <>
+              <button type="button" className="btn btn-secondary" onClick={onOpenCalendarCreate}>
+                <Plus size={14} /> Reminder
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={onQuickCreateReviewProject}
+              >
+                <Plus size={14} /> New Review Project
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="btn btn-secondary" onClick={onOpenCalendarCreate}>
+                <Plus size={14} /> Reminder
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={onQuickCreateTopic}>
+                <Plus size={14} /> New Topic
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!topics.length}
+                onClick={onQuickCreateContent}
+              >
+                <Plus size={14} /> New Content
+              </button>
+            </>
+          )
         }
       />
 
@@ -129,7 +148,7 @@ export function OverviewPage({
         <MetricCard
           label="Upcoming items"
           value={upcoming.length}
-          meta="Shared calendar"
+          meta={activeServiceLabel}
         />
         <MetricCard
           label="Services online"
@@ -149,7 +168,7 @@ export function OverviewPage({
                 type="button"
                 className="text-btn"
                 onClick={() =>
-                  onNavigate({ section: 'global', page: 'analytics', scope: 'all' })
+                  onNavigate({ section: 'global', page: 'analytics', scope: activeService })
                 }
               >
                 Analytics <ArrowUpRight size={13} />
@@ -206,14 +225,14 @@ export function OverviewPage({
         <div className="col-stack">
           <Panel
             title="Upcoming reminders & deadlines"
-            meta={`${upcoming.length} open`}
+            meta={`${activeServiceLabel} · ${upcoming.length} open`}
             flush
             action={
               <button
                 type="button"
                 className="text-btn"
                 onClick={() =>
-                  onNavigate({ section: 'global', page: 'calendar', scope: 'all' })
+                  onNavigate({ section: 'global', page: 'calendar', scope: activeService })
                 }
               >
                 Open calendar <ArrowUpRight size={13} />
@@ -231,7 +250,7 @@ export function OverviewPage({
                       onNavigate({
                         section: 'global',
                         page: 'calendar',
-                        scope: event.service,
+                        scope: activeService,
                       })
                     }
                   >
@@ -245,15 +264,15 @@ export function OverviewPage({
                       </span>
                     </div>
                     <span className={`service-label tone-text-${event.service}`}>
-                      {event.service === 'gamecut' ? 'GameCut' : 'CodeAcademy'}
+                      {activeServiceLabel}
                     </span>
                   </button>
                 ))}
               </div>
             ) : (
               <EmptyState
-                title="Nothing upcoming"
-                description="Add a reminder, deadline, or target from the shared calendar."
+                title={`No upcoming ${activeServiceLabel} events`}
+                description={`Add a reminder, deadline, or target for ${activeServiceLabel}.`}
                 action={
                   <button type="button" className="btn btn-secondary" onClick={onOpenCalendarCreate}>
                     <Plus size={14} /> Add event
@@ -263,61 +282,123 @@ export function OverviewPage({
             )}
           </Panel>
 
-          <Panel title="Quick workflows" flush>
-            <div className="list-table">
-              <button
-                type="button"
-                className="list-row list-row-clickable"
-                onClick={() =>
-                  onNavigate({ section: 'service', service: 'gamecut', view: 'recordings' })
-                }
-              >
-                <div className="list-row-main">
-                  <span className="list-row-title">GameCut recordings</span>
-                  <span className="list-row-meta">Browse library metadata and HDR captures</span>
-                </div>
-                <ArrowUpRight size={14} className="muted-icon" />
-              </button>
-              <button
-                type="button"
-                className="list-row list-row-clickable"
-                onClick={() =>
-                  onNavigate({ section: 'service', service: 'gamecut', view: 'vision-review' })
-                }
-              >
-                <div className="list-row-main">
-                  <span className="list-row-title">Vision Review tool</span>
-                  <span className="list-row-meta">Open the standalone clip review editor</span>
-                </div>
-                <ArrowUpRight size={14} className="muted-icon" />
-              </button>
-              <button
-                type="button"
-                className="list-row list-row-clickable"
-                onClick={() =>
-                  onNavigate({ section: 'service', service: 'codeacademy', view: 'topics' })
-                }
-              >
-                <div className="list-row-main">
-                  <span className="list-row-title">CodeAcademy topics</span>
-                  <span className="list-row-meta">Manage educational topic backlog</span>
-                </div>
-                <ArrowUpRight size={14} className="muted-icon" />
-              </button>
-              <button
-                type="button"
-                className="list-row list-row-clickable"
-                onClick={() =>
-                  onNavigate({ section: 'service', service: 'codeacademy', view: 'runs' })
-                }
-              >
-                <div className="list-row-main">
-                  <span className="list-row-title">Production runs</span>
-                  <span className="list-row-meta">Start, complete, and approve workflow stages</span>
-                </div>
-                <ArrowUpRight size={14} className="muted-icon" />
-              </button>
-            </div>
+          <Panel title="Quick workflows" meta={activeServiceLabel} flush>
+            {activeService === 'gamecut' ? (
+              <div className="list-table">
+                <button
+                  type="button"
+                  className="list-row list-row-clickable"
+                  onClick={onQuickCreateReviewProject}
+                >
+                  <div className="list-row-main">
+                    <span className="list-row-title">New Review Project</span>
+                    <span className="list-row-meta">
+                      Group recordings for full-length videos and Shorts
+                    </span>
+                  </div>
+                  <ArrowUpRight size={14} className="muted-icon" />
+                </button>
+                <button
+                  type="button"
+                  className="list-row list-row-clickable"
+                  onClick={() =>
+                    onNavigate({ section: 'service', service: 'gamecut', view: 'vision-review' })
+                  }
+                >
+                  <div className="list-row-main">
+                    <span className="list-row-title">Vision Review</span>
+                    <span className="list-row-meta">
+                      Inspect candidate clips, segments, and edit plans
+                    </span>
+                  </div>
+                  <ArrowUpRight size={14} className="muted-icon" />
+                </button>
+                <button
+                  type="button"
+                  className="list-row list-row-clickable"
+                  onClick={() =>
+                    onNavigate({ section: 'service', service: 'gamecut', view: 'recordings' })
+                  }
+                >
+                  <div className="list-row-main">
+                    <span className="list-row-title">GameCut recordings</span>
+                    <span className="list-row-meta">Browse library metadata and HDR captures</span>
+                  </div>
+                  <ArrowUpRight size={14} className="muted-icon" />
+                </button>
+                <button
+                  type="button"
+                  className="list-row list-row-clickable"
+                  onClick={() =>
+                    onNavigate({ section: 'service', service: 'gamecut', view: 'projects' })
+                  }
+                >
+                  <div className="list-row-main">
+                    <span className="list-row-title">Projects</span>
+                    <span className="list-row-meta">
+                      Manage GameCut projects and review bundles
+                    </span>
+                  </div>
+                  <ArrowUpRight size={14} className="muted-icon" />
+                </button>
+              </div>
+            ) : (
+              <div className="list-table">
+                <button
+                  type="button"
+                  className="list-row list-row-clickable"
+                  onClick={onQuickCreateTopic}
+                >
+                  <div className="list-row-main">
+                    <span className="list-row-title">New Topic</span>
+                    <span className="list-row-meta">Add a new idea to the topic backlog</span>
+                  </div>
+                  <ArrowUpRight size={14} className="muted-icon" />
+                </button>
+                <button
+                  type="button"
+                  className="list-row list-row-clickable"
+                  disabled={!topics.length}
+                  onClick={onQuickCreateContent}
+                >
+                  <div className="list-row-main">
+                    <span className="list-row-title">New Content</span>
+                    <span className="list-row-meta">
+                      Create a long-form video, short, or demo piece
+                    </span>
+                  </div>
+                  <ArrowUpRight size={14} className="muted-icon" />
+                </button>
+                <button
+                  type="button"
+                  className="list-row list-row-clickable"
+                  onClick={() =>
+                    onNavigate({ section: 'service', service: 'codeacademy', view: 'topics' })
+                  }
+                >
+                  <div className="list-row-main">
+                    <span className="list-row-title">CodeAcademy topics</span>
+                    <span className="list-row-meta">Manage educational topic backlog</span>
+                  </div>
+                  <ArrowUpRight size={14} className="muted-icon" />
+                </button>
+                <button
+                  type="button"
+                  className="list-row list-row-clickable"
+                  onClick={() =>
+                    onNavigate({ section: 'service', service: 'codeacademy', view: 'runs' })
+                  }
+                >
+                  <div className="list-row-main">
+                    <span className="list-row-title">Production runs</span>
+                    <span className="list-row-meta">
+                      Start, complete, and approve workflow stages
+                    </span>
+                  </div>
+                  <ArrowUpRight size={14} className="muted-icon" />
+                </button>
+              </div>
+            )}
           </Panel>
         </div>
       </div>

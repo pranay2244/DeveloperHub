@@ -78,9 +78,9 @@ export function ReviewHistoryView({
       {pendingBackend ? (
         <div className="inline-notice" role="status">
           <span>
-            Review Projects and revision history endpoints are not yet available on the connected
-            GameCut backend. See <code>docs/gamecut-production-workflow.md</code> for the minimal
-            FastAPI/SQLite schema to add.
+            Review Projects and history endpoints (<code>/api/review-projects</code>) are not yet
+            implemented on the connected GameCut backend. No mock data is substituted in real mode.
+            See <code>docs/gamecut-production-workflow.md</code>.
           </span>
         </div>
       ) : null}
