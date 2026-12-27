@@ -217,7 +217,20 @@ onUnmounted(() => {
             <p>{{ currentModule.description }}</p>
           </div>
         </div>
-        <section class="section-block module-details">
+        <section v-if="activeModule === 'codeacademy'" class="codeacademy-embed">
+          <div class="embed-toolbar">
+            <span>CODEACADEMY STUDIO</span>
+            <a href="http://127.0.0.1:5174" target="_blank" rel="noreferrer">Open standalone ↗</a>
+          </div>
+          <iframe
+            class="codeacademy-frame"
+            src="http://127.0.0.1:5174"
+            title="CodeAcademy Studio"
+            loading="lazy"
+          />
+          <p class="embed-note">CodeAcademy runs as its own frontend process and continues to use its existing API and database. Start its Vite server on port 5174 to load this workspace.</p>
+        </section>
+        <section v-else class="section-block module-details">
           <div class="section-heading"><div><div class="eyebrow">MODULE OVERVIEW</div><h2>Workspace services</h2></div></div>
           <div class="module-panel">
             <div class="module-panel-row"><span>Backend endpoint</span><code>127.0.0.1:{{ currentModule.port }}</code></div>
@@ -231,3 +244,11 @@ onUnmounted(() => {
     </main>
   </div>
 </template>
+
+<style>
+.codeacademy-embed { width: 100%; min-height: calc(100vh - 110px); display: flex; flex-direction: column; gap: 10px; }
+.embed-toolbar { display: flex; align-items: center; justify-content: space-between; color: #929aaa; font-size: 10px; font-weight: 700; letter-spacing: 1.5px; }
+.embed-toolbar a { color: #a5b4fc; text-decoration: none; letter-spacing: 0; font-size: 12px; }
+.codeacademy-frame { width: 100%; min-height: 780px; flex: 1; border: 1px solid #252b37; border-radius: 10px; background: #0c0e13; }
+.embed-note { margin: 0; color: #929aaa; font-size: 11px; }
+</style>
