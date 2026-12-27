@@ -3,7 +3,17 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "scripts": { "dev": "vite", "build": "tsc -b && vite build", "preview": "vite preview" },
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "dev:local": "API_MODE=real DEV_PORT=5173 vite --host 0.0.0.0",
+    "dev:mock": "API_MODE=mock DEV_PORT=3000 ALLOWED_HOSTS=.run.app vite --host 0.0.0.0",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "preview:local": "API_MODE=real DEV_PORT=5173 vite preview --host 0.0.0.0",
+    "preview:mock": "API_MODE=mock DEV_PORT=3000 ALLOWED_HOSTS=.run.app vite preview --host 0.0.0.0",
+    "lint": "tsc -b --noEmit",
+    "test": "node --experimental-strip-types --test dev/dualEnv.test.ts"
+  },
   "dependencies": { "lucide-react": "^0.468.0", "react": "^19.1.0", "react-dom": "^19.1.0" },
   "devDependencies": { "@types/react": "^19.1.0", "@types/react-dom": "^19.1.0", "@vitejs/plugin-react": "^5.0.0", "typescript": "~6.0.3", "vite": "^8.4.5" }
 }

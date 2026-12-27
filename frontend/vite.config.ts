@@ -1,28 +1,43 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv, type PluginOption } from 'vite'
 import react from '@vitejs/plugin-react'
+import { buildRealProxyConfig, parseAllowedHosts, parseApiMode, parsePort } from './dev/apiConfig'
+import { createMockApiPlugin } from './dev/mockApiPlugin'
 
-export default defineConfig({
-  plugins: [react()],
-  server: {
-    host: '0.0.0.0',
-    port: 5173,
-    strictPort: true,
-    proxy: {
-      '/api/gamecut': {
-        target: 'http://127.0.0.1:8001',
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api\/gamecut/, ''),
-      },
-      '/api/vision-review': {
-        target: 'http://127.0.0.1:8765',
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api\/vision-review/, ''),
-      },
-      '/api/codeacademy': {
-        target: 'http://127.0.0.1:8000',
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api\/codeacademy/, '/api'),
-      },
+export default defineConfig(({ mode }) => {
+  // Server-only env variables (no VITE_ prefix, never exposed to client bundles).
+  const env = {
+    ...loadEnv(mode, '..', ''),
+    ...loadEnv(mode, '.', ''),
+  }
+
+  const apiMode = parseApiMode(env.API_MODE)
+  const port = parsePort(env.DEV_PORT, apiMode === 'mock' ? 3000 : 5173)
+  const host = (env.DEV_HOST ?? '').trim() || '0.0.0.0'
+  const allowedHosts = parseAllowedHosts(env.ALLOWED_HOSTS)
+
+  const plugins: PluginOption[] = [react()]
+  const proxy = apiMode === 'real' ? buildRealProxyConfig(env) : {}
+
+  // Mock plugin is strictly isolated to explicit API_MODE=mock and never registered in real mode.
+  if (apiMode === 'mock') {
+    plugins.push(createMockApiPlugin())
+  }
+
+  return {
+    plugins,
+    server: {
+      host,
+      port,
+      strictPort: true,
+      allowedHosts,
+      proxy,
     },
-  },
+    preview: {
+      host,
+      port,
+      strictPort: true,
+      allowedHosts,
+      proxy,
+    },
+  }
 })
