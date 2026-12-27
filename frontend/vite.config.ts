@@ -1,7 +1,7 @@
 import { defineConfig, loadEnv, type PluginOption } from 'vite'
 import react from '@vitejs/plugin-react'
-import { buildRealProxyConfig, parseAllowedHosts, parseApiMode, parsePort } from './dev/apiConfig'
-import { createMockApiPlugin } from './dev/mockApiPlugin'
+import { buildRealProxyConfig, parseAllowedHosts, parseApiMode, parsePort } from './dev/apiConfig.ts'
+import { createMockApiPlugin } from './dev/mockApiPlugin.ts'
 
 export default defineConfig(({ mode }) => {
   // Server-only env variables (no VITE_ prefix, never exposed to client bundles).
