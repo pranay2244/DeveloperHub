@@ -1,5 +1,18 @@
-# Vue 3 + TypeScript + Vite
+# DeveloperHub frontend
 
-This template should help get you started developing with Vue 3 and TypeScript in Vite. The template uses Vue 3 `<script setup>` SFCs, check out the [script setup docs](https://v3.vuejs.org/api/sfc-script-setup.html#sfc-script-setup) to learn more.
+DeveloperHub is the unified frontend for GameCut and CodeAcademy.
 
-Learn more about the recommended Project Setup and IDE Support in the [Vue Docs TypeScript Guide](https://vuejs.org/guide/typescript/overview.html#project-setup).
+- React + TypeScript + Vite
+- Shared navigation, page layout, typography, colours and interaction patterns
+- GameCut API: `127.0.0.1:8001`
+- CodeAcademy API: `127.0.0.1:8000`
+- Vision Review API: `127.0.0.1:8765`
+
+Run locally:
+
+```bash
+npm install
+npm run dev
+```
+
+The frontend is the single UI entry point. Backend services remain independent.
