@@ -309,7 +309,7 @@ function renderCandidate() {
   const video = $("review-video");
   if (video.dataset.candidate !== candidate.candidate_id) {
     video.pause();
-    video.src = candidate.review_clip_url.replace(/^\\/media\\//, '/api/vision-review/media/');
+    video.src = candidate.review_clip_url.replace(/^\/media\//, '/api/vision-review/media/');
     video.dataset.candidate = candidate.candidate_id;
     video.load();
   }
