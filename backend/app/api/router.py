@@ -1,0 +1,13 @@
+from __future__ import annotations
+
+from fastapi import APIRouter
+
+from app.api.health import router as health_router
+
+api_router = APIRouter()
+api_router.include_router(health_router)
+
+# Future phase module routers will be registered here:
+# api_router.include_router(gamecut_router, prefix="/gamecut", tags=["gamecut"])
+# api_router.include_router(codeacademy_router, prefix="/codeacademy", tags=["codeacademy"])
+# api_router.include_router(shared_router, prefix="/shared", tags=["shared"])

@@ -1,0 +1,48 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.router import api_router
+from app.core.config import Settings, get_settings
+from app.db.session import engine
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Dispose the shared SQLAlchemy engine cleanly on application shutdown.
+
+    Note: Schema creation is strictly handled by Alembic migrations, never create_all().
+    """
+    yield
+    engine.dispose()
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Create and configure the unified DeveloperHub FastAPI application."""
+    cfg = settings or get_settings()
+
+    application = FastAPI(
+        title=cfg.app_name,
+        version="0.1.0",
+        description="Unified backend for GameCut, CodeAcademy, and shared DeveloperHub features.",
+        lifespan=_lifespan,
+    )
+
+    if cfg.cors_origin_list:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=cfg.cors_origin_list,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+    application.include_router(api_router, prefix=cfg.api_prefix)
+    return application
+
+
+app = create_app()

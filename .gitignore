@@ -1,0 +1,31 @@
+# Dependencies and builds
+node_modules
+dist
+dist-ssr
+
+# Logs
+logs
+*.log
+npm-debug.log*
+
+# Environment files (never commit secrets)
+.env
+.env.*
+!.env.example
+*.local
+
+# OS / editor metadata
+.DS_Store
+
+# Python backend
+backend/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# SQLite runtime databases
+backend/data/*.db
+backend/data/*.db-wal
+backend/data/*.db-shm
+

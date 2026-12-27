@@ -1,0 +1,77 @@
+from __future__ import annotations
+
+from collections.abc import Generator
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.config import BACKEND_DIR, Settings
+from app.db.session import create_db_engine, create_session_factory, get_db
+from app.main import create_app
+
+
+def make_alembic_config(database_url: str) -> Config:
+    """Build an Alembic Config targeting an isolated test database URL."""
+    cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+    cfg.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
+    return cfg
+
+
+@pytest.fixture()
+def test_db_path(tmp_path: Path) -> Path:
+    return tmp_path / "developerhub_test.db"
+
+
+@pytest.fixture()
+def test_settings(test_db_path: Path) -> Settings:
+    return Settings(
+        app_env="test",
+        database_url=f"sqlite:///{test_db_path.as_posix()}",
+        sqlite_busy_timeout_ms=5000,
+        sqlite_wal_enabled=True,
+        cors_origins="http://localhost:5173,http://localhost:3000",
+    )
+
+
+@pytest.fixture()
+def migrated_engine(test_settings: Settings) -> Generator[Engine, None, None]:
+    """Migrate a fresh SQLite database strictly via Alembic (never create_all)."""
+    alembic_cfg = make_alembic_config(test_settings.effective_database_url)
+    command.upgrade(alembic_cfg, "head")
+    db_engine = create_db_engine(test_settings)
+    try:
+        yield db_engine
+    finally:
+        db_engine.dispose()
+
+
+@pytest.fixture()
+def db_session_factory(migrated_engine: Engine) -> sessionmaker[Session]:
+    return create_session_factory(migrated_engine)
+
+
+@pytest.fixture()
+def client(
+    test_settings: Settings,
+    db_session_factory: sessionmaker[Session],
+) -> Generator[TestClient, None, None]:
+    """Yield a FastAPI TestClient wired to the isolated Alembic-migrated database."""
+    application = create_app(test_settings)
+
+    def _override_get_db() -> Generator[Session, None, None]:
+        db = db_session_factory()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    application.dependency_overrides[get_db] = _override_get_db
+    with TestClient(application) as test_client:
+        yield test_client
+    application.dependency_overrides.clear()
