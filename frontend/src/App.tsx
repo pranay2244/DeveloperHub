@@ -1,38 +1,608 @@
-import {useCallback,useEffect,useState} from 'react'
-import {Activity,BookOpen,Clapperboard,Code2,FolderKanban,Home,RefreshCw,Plus,Pencil,Trash2,X,Search} from 'lucide-react'
-type Topic={id:number;title:string;description?:string|null;status:string}
-type Content={id:number;topic_id:number;title:string;description?:string|null;content_type:string;target_duration_seconds?:number|null;status:string}
-type Recording={id:number;filename:string;duration_seconds?:number;file_size_bytes?:number;availability?:string;video?:{width?:number;height?:number;codec?:string};hdr?:{type?:string}}
-type Project={id:number;name:string;description?:string;game_title?:string;recordings_count:number}
-type State='checking'|'online'|'offline'
-const api=async<T,>(path:string,init?:RequestInit):Promise<T>=>{const r=await fetch(path,{...init,headers:{'Content-Type':'application/json',...init?.headers}});if(!r.ok){let m='Request failed '+r.status;try{m=(await r.json()).detail||m}catch{}throw Error(m)}if(r.status===204)return undefined as T;return r.json()}
-const ca=(p:string)=>'/api/codeacademy'+p, gc=(p:string)=>'/api/gamecut'+p
-export default function App(){
- const [page,setPage]=useState('Overview'),[gstate,setGstate]=useState<State>('checking'),[cstate,setCstate]=useState<State>('checking')
- const [topics,setTopics]=useState<Topic[]>([]),[content,setContent]=useState<Content[]>([]),[recordings,setRecordings]=useState<Recording[]>([]),[projects,setProjects]=useState<Project[]>([])
- const [error,setError]=useState(''),[search,setSearch]=useState(''),[filter,setFilter]=useState('all'),[modal,setModal]=useState<'topic'|'content'|null>(null)
- const [editTopic,setEditTopic]=useState<Topic|null>(null),[editContent,setEditContent]=useState<Content|null>(null)
- const [tf,setTf]=useState({title:'',description:''}),[cf,setCf]=useState({title:'',description:'',topic_id:'',content_type:'long_form',target_duration_seconds:''})
- const [selected,setSelected]=useState<number|null>(null),[runs,setRuns]=useState<any[]>([])
- const refresh=useCallback(async()=>{setError('');const r=await Promise.allSettled([api('/api/gamecut/health'),api('/api/codeacademy/health'),api<{items:Recording[]}>(gc('/api/recordings?limit=100')),api<Project[]>(gc('/api/projects')),api<Topic[]>(ca('/topics?limit=100')),api<Content[]>(ca('/content?limit=100'))]);setGstate(r[0].status==='fulfilled'?'online':'offline');setCstate(r[1].status==='fulfilled'?'online':'offline');if(r[2].status==='fulfilled')setRecordings(r[2].value.items||[]);if(r[3].status==='fulfilled')setProjects(r[3].value);if(r[4].status==='fulfilled')setTopics(r[4].value);if(r[5].status==='fulfilled')setContent(r[5].value);if(r.slice(2).some(x=>x.status==='rejected'))setError('Some module data could not be loaded. Check the backend services.')},[])
- useEffect(()=>{void refresh()},[refresh])
- const saveTopic=async()=>{try{await api(ca('/topics'+(editTopic?'/'+editTopic.id:'')),{method:editTopic?'PATCH':'POST',body:JSON.stringify({...tf,description:tf.description||null})});setModal(null);await refresh()}catch(e){setError(String(e))}}
- const deleteTopic=async(t:Topic)=>{if(!confirm('Delete '+t.title+' and associated content?'))return;try{await api(ca('/topics/'+t.id),{method:'DELETE'});await refresh()}catch(e){setError(String(e))}}
- const saveContent=async()=>{try{const p={...cf,topic_id:Number(cf.topic_id),target_duration_seconds:cf.target_duration_seconds?Number(cf.target_duration_seconds):null};await api(ca('/content'+(editContent?'/'+editContent.id:'')),{method:editContent?'PATCH':'POST',body:JSON.stringify(p)});setModal(null);await refresh()}catch(e){setError(String(e))}}
- const loadRuns=async(id:number)=>{setSelected(id);try{setRuns(await api<any[]>(ca('/production-runs?content_piece_id='+id)))}catch(e){setError(String(e))}}
- const createRun=async(id:number)=>{try{await api(ca('/production-runs'),{method:'POST',body:JSON.stringify({content_piece_id:id})});await loadRuns(id)}catch(e){setError(String(e))}}
- const act=async(id:number,a:string)=>{if(selected===null)return;try{await api(ca('/workflow-execution/stages/'+id+'/'+a),{method:'POST',body:JSON.stringify({actor_type:'human',actor_name:'Local user'})});await loadRuns(selected)}catch(e){setError(String(e))}}
- const nav=[['Overview',Home],['GameCut',Clapperboard],['CodeAcademy',BookOpen]] as const
- return <div className="app-shell"><aside className="sidebar"><button className="brand" onClick={()=>setPage('Overview')}><span className="brand-mark"><i/><i/><i/></span><span className="brand-name">Developer<span>Hub</span></span></button><div className="sidebar-label">WORKSPACE</div><nav className="primary-nav">{nav.map(([n,I])=><button key={n} className={'nav-item '+(page===n?'active':'')} onClick={()=>setPage(n)}><I size={17}/>{n}</button>)}</nav><div className="sidebar-bottom"><div className="node-card"><div className="node-topline"><span className="node-dot"/> LOCAL ENVIRONMENT</div><strong>Mac Mini</strong><span className="node-caption">Development workspace</span></div><div className="sidebar-footer"><span className="footer-pulse"/> All modules in one place</div></div></aside>
- <main className="main-area"><header className="topbar"><div className="breadcrumbs">Workspace <span className="crumb-slash">/</span> <strong>{page}</strong></div><div className="topbar-right"><button className="refresh-button" onClick={()=>void refresh()}><RefreshCw size={15}/></button><div className="network-status"><span className="network-dot"/> LOCAL</div><div className="avatar">P</div></div></header><div className="page-content">{error&&<div className="topics-error">{error}<button onClick={()=>setError('')}><X size={14}/></button></div>}
- {page==='Overview'&&<><section className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line"/> YOUR DEVELOPMENT WORKSPACE</div><h1>Build. Create.<br/><span>Ship better.</span></h1><p className="welcome-copy">One workspace for your creative and development projects.</p></div><div className="welcome-orbit"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="orbit-core"><Code2 size={30}/></div></div></section><section className="section-block"><div className="section-heading"><div><div className="eyebrow">PROJECTS</div><h2>Your workspaces</h2></div><span className="section-meta">2 MODULES</span></div><div className="project-grid"><Project title="GameCut" desc="Gaming recordings and editing pipeline." icon={<Clapperboard/>} state={gstate} open={()=>setPage('GameCut')}/><Project title="CodeAcademy" desc="Topics, content and production workflows." icon={<BookOpen/>} state={cstate} open={()=>setPage('CodeAcademy')}/></div></section><section className="system-section"><div className="section-heading"><h2>Service status</h2></div><div className="system-panel"><System title="DeveloperHub" port="5173" state="online" icon={<Home/>}/><System title="GameCut API" port="8001" state={gstate} icon={<Clapperboard/>}/><System title="CodeAcademy API" port="8000" state={cstate} icon={<BookOpen/>}/><System title="Vision Review API" port="8765" state="checking" icon={<Activity/>}/></div></section></>}
- {page==='GameCut'&&<><Hero title="GameCut" subtitle="Gaming video production workspace" desc="Browse your recording library and organise projects."/><div className="stats-grid"><Stat label="Recordings" value={recordings.length}/><Stat label="Projects" value={projects.length}/><Stat label="HDR" value={recordings.filter(x=>x.hdr?.type).length}/></div><section className="module-details"><div className="section-heading"><h2>Recordings</h2><span className="section-meta">{recordings.length} FILES</span></div><div className="data-panel">{recordings.map(x=><div className="recording-row" key={x.id}><Clapperboard size={17}/><div className="recording-main"><strong>{x.filename}</strong><small>{x.video?.width||'—'} × {x.video?.height||'—'} · {x.video?.codec||'Unknown'} · {x.hdr?.type||'SDR'}</small></div><span>{x.duration_seconds?Math.round(x.duration_seconds/60)+' min':'—'}</span><span>{x.file_size_bytes?(x.file_size_bytes/1073741824).toFixed(1)+' GB':'—'}</span><span className="status-pill">{x.availability||'Unknown'}</span></div>)}{!recordings.length&&<p className="empty-state">No recordings found.</p>}</div></section><section className="module-details"><div className="section-heading"><h2>Projects</h2><span className="section-meta">{projects.length} PROJECTS</span></div><div className="project-list">{projects.map(x=><div className="project-list-item" key={x.id}><FolderKanban/><div><strong>{x.name}</strong><small>{x.game_title||'Game'} · {x.description||'No description'}</small></div><span>{x.recordings_count} recordings</span></div>)}</div></section><p className="muted">Vision Review editor is the next migration stage; the existing API remains available at <a href="/api/vision-review/api/state" target="_blank">its state endpoint</a>.</p></>}
- {page==='CodeAcademy'&&<><Hero title="CodeAcademy" subtitle="Educational content studio" desc="Plan topics, create content pieces and manage production workflows."/><div className="stats-grid"><Stat label="Topics" value={topics.length}/><Stat label="Content pieces" value={content.length}/><Stat label="API" value={cstate}/></div><section className="module-details"><div className="section-heading"><div><div className="eyebrow">KNOWLEDGE PLANNING</div><h2>Topics</h2></div><button className="primary-button" onClick={()=>{setEditTopic(null);setTf({title:'',description:''});setModal('topic')}}><Plus size={15}/> New topic</button></div><label className="search-box"><Search size={15}/><input placeholder="Search topics" value={search} onChange={e=>setSearch(e.target.value)}/></label><div className="topics-grid">{topics.filter(t=>(t.title+' '+(t.description||'')).toLowerCase().includes(search.toLowerCase())).map(t=><article className="topic-card" key={t.id}><div className="topic-card-top"><span className="topic-icon"><BookOpen/></span><div className="topic-actions"><button onClick={()=>{setEditTopic(t);setTf({title:t.title,description:t.description||''});setModal('topic')}}><Pencil size={15}/></button><button onClick={()=>void deleteTopic(t)}><Trash2 size={15}/></button></div></div><h3>{t.title}</h3><p>{t.description||'No description yet.'}</p><div className="topic-card-footer"><span className="status-pill">{t.status}</span></div></article>)}</div>{!topics.length&&<p className="empty-state">No topics yet. Create your first topic.</p>}</section><section className="module-details"><div className="section-heading"><h2>Content pieces</h2><button className="primary-button" disabled={!topics.length} onClick={()=>{setEditContent(null);setCf({title:'',description:'',topic_id:String(topics[0]?.id||''),content_type:'long_form',target_duration_seconds:''});setModal('content')}}><Plus size={15}/> New content</button></div><div className="toolbar"><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All statuses</option>{['idea','planned','in_production','completed','published','archived'].map(s=><option value={s} key={s}>{s}</option>)}</select></div><div className="data-panel">{content.filter(c=>filter==='all'||c.status===filter).map(c=><div className="content-row" key={c.id}><div className="content-main"><strong>{c.title}</strong><small>{topics.find(t=>t.id===c.topic_id)?.title||'Topic '+c.topic_id} · {c.content_type}</small></div><span className="status-pill">{c.status}</span><button className="icon-button" onClick={()=>{setEditContent(c);setCf({title:c.title,description:c.description||'',topic_id:String(c.topic_id),content_type:c.content_type,target_duration_seconds:String(c.target_duration_seconds||'')});setModal('content')}}><Pencil size={14}/></button><button className="secondary-button" onClick={()=>void loadRuns(c.id)}>Runs</button><button className="primary-button compact" onClick={()=>void createRun(c.id)}>Start run</button></div>)}</div></section>{selected!==null&&<section className="module-details"><div className="section-heading"><h2>Production runs</h2><button className="icon-button" onClick={()=>setSelected(null)}><X/></button></div>{runs.map(r=><div className="run-card" key={r.id}><strong>Run #{r.run_number} · {r.status}</strong>{r.workflow_instance.stages.map((s:any)=><div className="workflow-stage" key={s.id}><div><strong>{s.name}</strong><small>{s.status}</small></div><span className="status-pill">{s.status}</span>{s.status==='pending'&&<button className="secondary-button" onClick={()=>void act(s.id,'start')}>Start</button>}{s.status==='in_progress'&&<button className="primary-button compact" onClick={()=>void act(s.id,'complete')}>Complete</button>}{s.status==='awaiting_approval'&&<button className="primary-button compact" onClick={()=>void act(s.id,'approve')}>Approve</button>}</div>)}</div>)}</section>}</>}
- </div></main>
- {modal&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setModal(null)}}><div className="topic-modal"><div className="modal-heading"><h2>{modal==='topic'?(editTopic?'Edit topic':'New topic'):(editContent?'Edit content':'New content')}</h2><button className="icon-button" onClick={()=>setModal(null)}><X/></button></div>{modal==='topic'?<><label className="form-field">Title<input value={tf.title} onChange={e=>setTf({...tf,title:e.target.value})}/></label><label className="form-field">Description<textarea value={tf.description} onChange={e=>setTf({...tf,description:e.target.value})}/></label><button className="primary-button" disabled={!tf.title.trim()} onClick={()=>void saveTopic()}>Save topic</button></>:<><label className="form-field">Title<input value={cf.title} onChange={e=>setCf({...cf,title:e.target.value})}/></label><label className="form-field">Topic<select value={cf.topic_id} onChange={e=>setCf({...cf,topic_id:e.target.value})}>{topics.map(t=><option key={t.id} value={t.id}>{t.title}</option>)}</select></label><label className="form-field">Type<select value={cf.content_type} onChange={e=>setCf({...cf,content_type:e.target.value})}><option value="long_form">Long form</option><option value="short">Short</option><option value="demo">Demo</option></select></label><label className="form-field">Target duration seconds<input type="number" value={cf.target_duration_seconds} onChange={e=>setCf({...cf,target_duration_seconds:e.target.value})}/></label><label className="form-field">Description<textarea value={cf.description} onChange={e=>setCf({...cf,description:e.target.value})}/></label><button className="primary-button" disabled={!cf.title.trim()||!cf.topic_id} onClick={()=>void saveContent()}>Save content</button></>}</div></div>}
- </div>
+import { useCallback, useEffect, useState } from 'react'
+import { X } from 'lucide-react'
+import { AppShell } from './components/layout/AppShell'
+import { Sidebar } from './components/layout/Sidebar'
+import { TopBar } from './components/layout/TopBar'
+import { CustomSelect, SearchableSelect } from './components/ui/SelectControls'
+import { Modal } from './components/ui/UiPrimitives'
+import { AnalyticsPage } from './pages/AnalyticsPage'
+import { CalendarPage } from './pages/CalendarPage'
+import { CodeAcademyPage } from './pages/CodeAcademyPage'
+import { GameCutPage } from './pages/GameCutPage'
+import { OverviewPage } from './pages/OverviewPage'
+import { codeAcademyApi, gameCutApi } from './services/apiClient'
+import {
+  calendarRepository,
+  type CalendarMode,
+  type CreateCalendarEventInput,
+  type UpdateCalendarEventInput,
+} from './services/calendarRepository'
+import type {
+  CalendarEvent,
+  ContentPiece,
+  ProductionRun,
+  Project,
+  Recording,
+  RouteState,
+  ScopeFilter,
+  ServiceId,
+  ServiceState,
+  Topic,
+} from './types/domain'
+import { formatHashRoute, parseHashRoute } from './utils/routing'
+
+function readInitialRoute(): RouteState {
+  if (typeof window === 'undefined') return { section: 'global', page: 'overview' }
+  return parseHashRoute(window.location.hash)
 }
-function Project({title,desc,icon,state,open}:{title:string;desc:string;icon:React.ReactNode;state:State;open:()=>void}){return <article className="project-card"><div className="card-top"><div className="project-symbol">{icon}</div><span className="project-tag">WORKSPACE</span></div><div className="project-copy"><h3>{title}</h3><p>{desc}</p></div><div className="card-bottom"><span className="service-state">{state.toUpperCase()}</span><button className="open-button" onClick={open}>Open workspace ↗</button></div></article>}
-function Hero({title,subtitle,desc}:{title:string;subtitle:string;desc:string}){return <section className="module-hero"><div className="module-monogram">{title.slice(0,2).toUpperCase()}</div><div><div className="eyebrow">{subtitle.toUpperCase()}</div><h1>{title}</h1><p>{desc}</p></div></section>}
-function Stat({label,value}:{label:string;value:React.ReactNode}){return <div className="stat-card"><span>{label}</span><strong>{value}</strong></div>}
-function System({title,port,state,icon}:{title:string;port:string;state:State;icon:React.ReactNode}){return <div className="system-item"><span className="system-icon">{icon}</span><div className="system-info"><strong>{title}</strong><span>Local service</span></div><code className="system-port">:{port}</code><span className={'system-live '+state}>{state}</span></div>}
+
+export default function App() {
+  const [route, setRoute] = useState<RouteState>(readInitialRoute)
+  const [activeService, setActiveService] = useState<ServiceId>(() => {
+    const initial = readInitialRoute()
+    if (initial.section === 'service') return initial.service
+    if (initial.scope === 'codeacademy') return 'codeacademy'
+    return 'gamecut'
+  })
+  const [analyticsScope, setAnalyticsScope] = useState<ScopeFilter>(() => {
+    const initial = readInitialRoute()
+    if (initial.section === 'global' && initial.page === 'analytics' && initial.scope) {
+      return initial.scope
+    }
+    return 'all'
+  })
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [openCalendarCreate, setOpenCalendarCreate] = useState(false)
+  const [openNewProjectModal, setOpenNewProjectModal] = useState(false)
+
+  const [gameCutState, setGameCutState] = useState<ServiceState>('checking')
+  const [isGameCutMockMode, setIsGameCutMockMode] = useState(false)
+  const [isCodeAcademyMockMode, setIsCodeAcademyMockMode] = useState(false)
+  const [codeAcademyState, setCodeAcademyState] = useState<ServiceState>('checking')
+  const [isRefreshing, setIsRefreshing] = useState(false)
+  const [error, setError] = useState('')
+
+  const [recordings, setRecordings] = useState<Recording[]>([])
+  const [projects, setProjects] = useState<Project[]>([])
+  const [topics, setTopics] = useState<Topic[]>([])
+  const [content, setContent] = useState<ContentPiece[]>([])
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([])
+
+  const calendarMode: CalendarMode =
+    isGameCutMockMode || isCodeAcademyMockMode ? 'mock' : 'real'
+  const healthResolved = gameCutState !== 'checking' || codeAcademyState !== 'checking'
+
+  const [selectedContentId, setSelectedContentId] = useState<number | null>(null)
+  const [runs, setRuns] = useState<ProductionRun[]>([])
+
+  const [modal, setModal] = useState<'topic' | 'content' | null>(null)
+  const [editingTopic, setEditingTopic] = useState<Topic | null>(null)
+  const [editingContent, setEditingContent] = useState<ContentPiece | null>(null)
+  const [topicToDelete, setTopicToDelete] = useState<Topic | null>(null)
+
+  const [topicForm, setTopicForm] = useState({ title: '', description: '' })
+  const [contentForm, setContentForm] = useState({
+    title: '',
+    description: '',
+    topic_id: '',
+    content_type: 'long_form',
+    target_duration_seconds: '',
+  })
+
+  const navigate = useCallback((next: RouteState) => {
+    setRoute(next)
+    if (next.section === 'service') {
+      setActiveService(next.service)
+    } else if (next.page === 'analytics' && next.scope) {
+      setAnalyticsScope(next.scope)
+    } else if (next.page === 'calendar' && (next.scope === 'gamecut' || next.scope === 'codeacademy')) {
+      setActiveService(next.scope)
+    }
+    if (typeof window !== 'undefined') {
+      const targetHash = formatHashRoute(next)
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const parsed = parseHashRoute(window.location.hash)
+      setRoute(parsed)
+      if (parsed.section === 'service') {
+        setActiveService(parsed.service)
+      } else if (parsed.page === 'analytics' && parsed.scope) {
+        setAnalyticsScope(parsed.scope)
+      } else if (parsed.page === 'calendar' && (parsed.scope === 'gamecut' || parsed.scope === 'codeacademy')) {
+        setActiveService(parsed.scope)
+      }
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
+
+  const handleSelectService = useCallback(
+    (service: ServiceId) => {
+      setActiveService(service)
+      if (route.section === 'global' && route.page === 'calendar') {
+        navigate({ section: 'global', page: 'calendar', scope: service })
+        return
+      }
+      if (route.section === 'global' && route.page === 'analytics') {
+        setAnalyticsScope(service)
+        navigate({ section: 'global', page: 'analytics', scope: service })
+        return
+      }
+      if (route.section === 'service') {
+        navigate({ section: 'service', service, view: 'dashboard' })
+      }
+    },
+    [route, navigate],
+  )
+
+  const refresh = useCallback(async () => {
+    setIsRefreshing(true)
+    setError('')
+    try {
+      const results = await Promise.allSettled([
+        gameCutApi.health(),
+        codeAcademyApi.health(),
+        gameCutApi.listRecordings(100),
+        gameCutApi.listProjects(),
+        codeAcademyApi.listTopics(100),
+        codeAcademyApi.listContent(100),
+      ])
+
+      setGameCutState(results[0].status === 'fulfilled' ? 'online' : 'offline')
+      setIsGameCutMockMode(
+        results[0].status === 'fulfilled' && results[0].value.mode === 'mock',
+      )
+      setCodeAcademyState(results[1].status === 'fulfilled' ? 'online' : 'offline')
+      setIsCodeAcademyMockMode(
+        results[1].status === 'fulfilled' && results[1].value.mode === 'mock',
+      )
+
+      if (results[2].status === 'fulfilled') setRecordings(results[2].value.items || [])
+      if (results[3].status === 'fulfilled') setProjects(results[3].value)
+      if (results[4].status === 'fulfilled') setTopics(results[4].value)
+      if (results[5].status === 'fulfilled') setContent(results[5].value)
+
+      if (results.slice(2).some((res) => res.status === 'rejected')) {
+        setError('Some module data could not be loaded. Check the backend services.')
+      }
+    } finally {
+      setIsRefreshing(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  useEffect(() => {
+    if (!healthResolved) return
+    setCalendarEvents(calendarRepository.list(calendarMode))
+  }, [healthResolved, calendarMode])
+
+  const openNewTopic = () => {
+    setEditingTopic(null)
+    setTopicForm({ title: '', description: '' })
+    setModal('topic')
+  }
+
+  const openEditTopic = (topic: Topic) => {
+    setEditingTopic(topic)
+    setTopicForm({ title: topic.title, description: topic.description || '' })
+    setModal('topic')
+  }
+
+  const saveTopic = async () => {
+    try {
+      const payload = {
+        title: topicForm.title.trim(),
+        description: topicForm.description.trim() || null,
+      }
+      if (editingTopic) {
+        await codeAcademyApi.updateTopic(editingTopic.id, payload)
+      } else {
+        await codeAcademyApi.createTopic(payload)
+      }
+      setModal(null)
+      await refresh()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const confirmDeleteTopic = async () => {
+    if (!topicToDelete) return
+    try {
+      await codeAcademyApi.deleteTopic(topicToDelete.id)
+      setTopicToDelete(null)
+      await refresh()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const openNewContent = () => {
+    setEditingContent(null)
+    setContentForm({
+      title: '',
+      description: '',
+      topic_id: String(topics[0]?.id || ''),
+      content_type: 'long_form',
+      target_duration_seconds: '',
+    })
+    setModal('content')
+  }
+
+  const openEditContent = (piece: ContentPiece) => {
+    setEditingContent(piece)
+    setContentForm({
+      title: piece.title,
+      description: piece.description || '',
+      topic_id: String(piece.topic_id),
+      content_type: piece.content_type,
+      target_duration_seconds: piece.target_duration_seconds
+        ? String(piece.target_duration_seconds)
+        : '',
+    })
+    setModal('content')
+  }
+
+  const saveContent = async () => {
+    try {
+      const payload = {
+        title: contentForm.title.trim(),
+        description: contentForm.description,
+        topic_id: Number(contentForm.topic_id),
+        content_type: contentForm.content_type,
+        target_duration_seconds: contentForm.target_duration_seconds
+          ? Number(contentForm.target_duration_seconds)
+          : null,
+      }
+      if (editingContent) {
+        await codeAcademyApi.updateContent(editingContent.id, payload)
+      } else {
+        await codeAcademyApi.createContent(payload)
+      }
+      setModal(null)
+      await refresh()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const loadRuns = async (contentId: number) => {
+    setSelectedContentId(contentId)
+    try {
+      setRuns(await codeAcademyApi.listProductionRuns(contentId))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const createRun = async (contentId: number) => {
+    try {
+      await codeAcademyApi.createProductionRun(contentId)
+      await loadRuns(contentId)
+      await refresh()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleStageAction = async (stageId: number, action: 'start' | 'complete' | 'approve') => {
+    if (selectedContentId === null) return
+    try {
+      await codeAcademyApi.transitionStage(stageId, action)
+      await loadRuns(selectedContentId)
+      await refresh()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleCreateEvent = (input: CreateCalendarEventInput): string => {
+    const created = calendarRepository.create(input, calendarMode)
+    setCalendarEvents(calendarRepository.list(calendarMode))
+    return created.id
+  }
+
+  const handleUpdateEvent = (id: string, patch: UpdateCalendarEventInput) => {
+    calendarRepository.update(id, patch, calendarMode)
+    setCalendarEvents(calendarRepository.list(calendarMode))
+  }
+
+  const handleDeleteEvent = (id: string) => {
+    calendarRepository.remove(id, calendarMode)
+    setCalendarEvents(calendarRepository.list(calendarMode))
+  }
+
+  const handleAnalyticsScopeChange = (next: ScopeFilter) => {
+    setAnalyticsScope(next)
+    navigate({ section: 'global', page: 'analytics', scope: next })
+  }
+
+  const handleOpenCalendarCreate = () => {
+    setOpenCalendarCreate(true)
+    navigate({ section: 'global', page: 'calendar', scope: activeService })
+  }
+
+  const handleQuickCreateReviewProject = () => {
+    setOpenNewProjectModal(true)
+    navigate({ section: 'service', service: 'gamecut', view: 'projects' })
+  }
+
+  const consumeInitialCalendarCreate = useCallback(() => {
+    setOpenCalendarCreate(false)
+  }, [])
+
+  const consumeInitialNewProject = useCallback(() => {
+    setOpenNewProjectModal(false)
+  }, [])
+
+  return (
+    <AppShell
+      topBar={
+        <TopBar
+          activeService={activeService}
+          onSelectService={handleSelectService}
+          gameCutState={gameCutState}
+          codeAcademyState={codeAcademyState}
+          isRefreshing={isRefreshing}
+          onRefresh={() => void refresh()}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onGoHome={() => navigate({ section: 'global', page: 'overview' })}
+        />
+      }
+      sidebar={
+        <Sidebar
+          activeService={activeService}
+          route={route}
+          onNavigate={navigate}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
+        />
+      }
+    >
+      {error ? (
+        <div className="inline-notice notice-error" role="alert">
+          <span>{error}</span>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Dismiss error"
+            onClick={() => setError('')}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      ) : null}
+
+      {route.section === 'global' && route.page === 'overview' ? (
+        <OverviewPage
+          activeService={activeService}
+          gameCutState={gameCutState}
+          codeAcademyState={codeAcademyState}
+          recordings={recordings}
+          projects={projects}
+          topics={topics}
+          content={content}
+          calendarEvents={calendarEvents}
+          onNavigate={navigate}
+          onQuickCreateTopic={openNewTopic}
+          onQuickCreateContent={openNewContent}
+          onQuickCreateReviewProject={handleQuickCreateReviewProject}
+          onOpenCalendarCreate={handleOpenCalendarCreate}
+        />
+      ) : null}
+
+      {route.section === 'global' && route.page === 'analytics' ? (
+        <AnalyticsPage scope={analyticsScope} onScopeChange={handleAnalyticsScopeChange} />
+      ) : null}
+
+      {route.section === 'global' && route.page === 'calendar' ? (
+        <CalendarPage
+          events={calendarEvents}
+          activeService={activeService}
+          isMockMode={calendarMode === 'mock'}
+          onCreateEvent={handleCreateEvent}
+          onUpdateEvent={handleUpdateEvent}
+          onDeleteEvent={handleDeleteEvent}
+          initialCreateOpen={openCalendarCreate}
+          onConsumedInitialCreate={consumeInitialCalendarCreate}
+          onNavigate={navigate}
+        />
+      ) : null}
+
+      {route.section === 'service' && route.service === 'gamecut' ? (
+        <GameCutPage
+          view={route.view}
+          selectedCandidateId={route.candidateId}
+          selectedProjectId={route.projectId}
+          selectedDeliverableId={route.deliverableId}
+          recordings={recordings}
+          projects={projects}
+          gameCutState={gameCutState}
+          isMockMode={isGameCutMockMode}
+          initialNewProjectOpen={openNewProjectModal}
+          onConsumedInitialNewProject={consumeInitialNewProject}
+          onCreateCalendarEvent={handleCreateEvent}
+          onNavigate={navigate}
+        />
+      ) : null}
+
+      {route.section === 'service' && route.service === 'codeacademy' ? (
+        <CodeAcademyPage
+          view={route.view}
+          topics={topics}
+          content={content}
+          selectedContentId={selectedContentId}
+          runs={runs}
+          onNavigate={navigate}
+          onNewTopic={openNewTopic}
+          onEditTopic={openEditTopic}
+          onDeleteTopic={setTopicToDelete}
+          onNewContent={openNewContent}
+          onEditContent={openEditContent}
+          onLoadRuns={(id) => void loadRuns(id)}
+          onCreateRun={(id) => void createRun(id)}
+          onStageAction={(id, action) => void handleStageAction(id, action)}
+          onClearSelectedRun={() => {
+            setSelectedContentId(null)
+            setRuns([])
+          }}
+        />
+      ) : null}
+
+      {modal === 'topic' ? (
+        <Modal
+          title={editingTopic ? 'Edit topic' : 'New topic'}
+          onClose={() => setModal(null)}
+        >
+          <div className="form-grid">
+            <label className="form-field form-span-2">
+              <span>Title</span>
+              <input
+                value={topicForm.title}
+                onChange={(e) => setTopicForm({ ...topicForm, title: e.target.value })}
+              />
+            </label>
+            <label className="form-field form-span-2">
+              <span>Description</span>
+              <textarea
+                rows={3}
+                value={topicForm.description}
+                onChange={(e) => setTopicForm({ ...topicForm, description: e.target.value })}
+              />
+            </label>
+          </div>
+          <div className="modal-actions">
+            <div className="modal-actions-spacer" />
+            <button type="button" className="btn btn-secondary" onClick={() => setModal(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!topicForm.title.trim()}
+              onClick={() => void saveTopic()}
+            >
+              Save topic
+            </button>
+          </div>
+        </Modal>
+      ) : null}
+
+      {modal === 'content' ? (
+        <Modal
+          title={editingContent ? 'Edit content' : 'New content'}
+          onClose={() => setModal(null)}
+        >
+          <div className="form-grid">
+            <label className="form-field form-span-2">
+              <span>Title</span>
+              <input
+                value={contentForm.title}
+                onChange={(e) => setContentForm({ ...contentForm, title: e.target.value })}
+              />
+            </label>
+            <div className="form-field">
+              <span>Topic</span>
+              <SearchableSelect
+                id="content-topic-select"
+                ariaLabel="Select topic"
+                value={contentForm.topic_id}
+                onChange={(next) => setContentForm({ ...contentForm, topic_id: next })}
+                placeholder="Choose a topic"
+                searchPlaceholder="Search topics..."
+                emptyMessage="No matching topics"
+                options={topics.map((topic) => ({
+                  value: String(topic.id),
+                  label: topic.title,
+                  description: topic.description || undefined,
+                }))}
+              />
+            </div>
+            <div className="form-field">
+              <span>Type</span>
+              <CustomSelect
+                id="content-type-select"
+                ariaLabel="Select content type"
+                value={contentForm.content_type}
+                onChange={(next) => setContentForm({ ...contentForm, content_type: next })}
+                options={[
+                  { value: 'long_form', label: 'Long form' },
+                  { value: 'short', label: 'Short' },
+                  { value: 'demo', label: 'Demo' },
+                ]}
+              />
+            </div>
+            <label className="form-field form-span-2">
+              <span>Target duration (seconds)</span>
+              <input
+                type="number"
+                value={contentForm.target_duration_seconds}
+                onChange={(e) =>
+                  setContentForm({ ...contentForm, target_duration_seconds: e.target.value })
+                }
+              />
+            </label>
+            <label className="form-field form-span-2">
+              <span>Description</span>
+              <textarea
+                rows={3}
+                value={contentForm.description}
+                onChange={(e) => setContentForm({ ...contentForm, description: e.target.value })}
+              />
+            </label>
+          </div>
+          <div className="modal-actions">
+            <div className="modal-actions-spacer" />
+            <button type="button" className="btn btn-secondary" onClick={() => setModal(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!contentForm.title.trim() || !contentForm.topic_id}
+              onClick={() => void saveContent()}
+            >
+              Save content
+            </button>
+          </div>
+        </Modal>
+      ) : null}
+
+      {topicToDelete ? (
+        <Modal
+          title="Delete topic"
+          subtitle={`Remove "${topicToDelete.title}" and any associated content pieces?`}
+          onClose={() => setTopicToDelete(null)}
+        >
+          <p className="body-copy">This action removes the topic through the CodeAcademy API.</p>
+          <div className="modal-actions">
+            <div className="modal-actions-spacer" />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setTopicToDelete(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => void confirmDeleteTopic()}
+            >
+              Delete topic
+            </button>
+          </div>
+        </Modal>
+      ) : null}
+    </AppShell>
+  )
+}

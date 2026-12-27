@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "isIllustrativeFixture": true,
+  "sourceNote": "Local illustrative JSON fixture for UI development only. Not live Google API data.",
+  "generatedAt": "2026-12-27T00:00:00Z",
+  "gamecut": {
+    "service": "gamecut",
+    "periodLabel": "Last 8 weeks (sample)",
+    "videosProcessed": 42,
+    "videosEdited": 28,
+    "videosPublished": 19,
+    "avgTurnaroundDays": 2.6,
+    "publishingFrequency": [
+      { "period": "W1", "count": 2 },
+      { "period": "W2", "count": 3 },
+      { "period": "W3", "count": 1 },
+      { "period": "W4", "count": 3 },
+      { "period": "W5", "count": 2 },
+      { "period": "W6", "count": 3 },
+      { "period": "W7", "count": 2 },
+      { "period": "W8", "count": 3 }
+    ],
+    "publishingDays": [
+      { "day": "Mon", "count": 1 },
+      { "day": "Tue", "count": 4 },
+      { "day": "Wed", "count": 2 },
+      { "day": "Thu", "count": 5 },
+      { "day": "Fri", "count": 4 },
+      { "day": "Sat", "count": 2 },
+      { "day": "Sun", "count": 1 }
+    ],
+    "pipelineProgress": [
+      { "label": "Ingested", "count": 42, "total": 42 },
+      { "label": "Vision reviewed", "count": 34, "total": 42 },
+      { "label": "Edited", "count": 28, "total": 42 },
+      { "label": "Published", "count": 19, "total": 42 }
+    ]
+  },
+  "codeacademy": {
+    "service": "codeacademy",
+    "periodLabel": "Last 8 weeks (sample)",
+    "topicsCreated": 16,
+    "contentProduced": 21,
+    "videosPublished": 12,
+    "avgRunCompletionDays": 4.1,
+    "publishingFrequency": [
+      { "period": "W1", "count": 1 },
+      { "period": "W2", "count": 2 },
+      { "period": "W3", "count": 1 },
+      { "period": "W4", "count": 1 },
+      { "period": "W5", "count": 2 },
+      { "period": "W6", "count": 2 },
+      { "period": "W7", "count": 1 },
+      { "period": "W8", "count": 2 }
+    ],
+    "publishingDays": [
+      { "day": "Mon", "count": 3 },
+      { "day": "Tue", "count": 1 },
+      { "day": "Wed", "count": 4 },
+      { "day": "Thu", "count": 1 },
+      { "day": "Fri", "count": 2 },
+      { "day": "Sat", "count": 1 },
+      { "day": "Sun", "count": 0 }
+    ],
+    "pipelineProgress": [
+      { "label": "Ideas scoped", "count": 28, "total": 28 },
+      { "label": "Scripted", "count": 21, "total": 28 },
+      { "label": "Recorded & edited", "count": 15, "total": 28 },
+      { "label": "Published", "count": 12, "total": 28 }
+    ]
+  }
+}
