@@ -6,5 +6,43 @@ register on the single shared Base.metadata.
 """
 
 from app.db.base import Base
+from app.modules.gamecut.models import (
+    AnalysisPlan,
+    ChannelAsset,
+    Deliverable,
+    Evidence,
+    Game,
+    GameplayEvent,
+    MediaMetadata,
+    Production,
+    ProductionJob,
+    ProductionJobAttempt,
+    Project,
+    ProjectRecording,
+    Recording,
+    RecordingFileVersion,
+    StorageVolume,
+    Transcription,
+    VisualSampling,
+)
 
-__all__ = ["Base"]
+__all__ = [
+    "Base",
+    "Game",
+    "Recording",
+    "StorageVolume",
+    "MediaMetadata",
+    "RecordingFileVersion",
+    "Project",
+    "ProjectRecording",
+    "Deliverable",
+    "Production",
+    "ProductionJob",
+    "ProductionJobAttempt",
+    "ChannelAsset",
+    "AnalysisPlan",
+    "Transcription",
+    "Evidence",
+    "GameplayEvent",
+    "VisualSampling",
+]
