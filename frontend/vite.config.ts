@@ -11,7 +11,7 @@ export default defineConfig({
       '/api/gamecut': {
         target: 'http://127.0.0.1:8001',
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api\/gamecut/, '/api'),
+        rewrite: (path) => path.replace(/^\/api\/gamecut/, ''),
       },
       '/api/codeacademy': {
         target: 'http://127.0.0.1:8000',
