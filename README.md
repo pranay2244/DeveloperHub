@@ -9,7 +9,7 @@ A unified browser workspace for the independently maintained GameCut and CodeAca
 - **CodeAcademy API:** independent FastAPI process on port `8000`.
 - **Repositories:** GameCut, CodeAcademy and DeveloperHub retain separate Git histories.
 
-The hub provides shared navigation and a single browser entry point. It does not combine the two backend processes.
+The hub is the shared browser entry point. Project backends and their data stores remain independent.
 
 ## Frontend setup
 
@@ -28,11 +28,12 @@ Vite listens on `0.0.0.0:5173` so other trusted devices on the local network can
 | `/api/gamecut/*` | `/*` | `127.0.0.1:8001` |
 | `/api/codeacademy/*` | `/api/*` | `127.0.0.1:8000` |
 
-The dashboard checks GameCut at `/api/gamecut/health` and CodeAcademy at `/api/codeacademy/health`. Checks repeat every 15 seconds.
+Health checks use the real backend routes: GameCut `/health` (exposed as `/api/gamecut/health`) and CodeAcademy `/api/health` (exposed as `/api/codeacademy/health`). Checks repeat every 15 seconds.
 
-## Development principles
+## Integration boundaries
 
-- Keep each project's domain logic and Git repository independent.
-- Restart only the backend being changed.
-- Use the hub frontend for shared navigation and integrated project screens.
-- Do not expose backend ports directly to the LAN unless there is a specific need; browser requests should go through the Vite proxy.
+- GameCut owns gameplay recordings, media processing and its Human Vision Review tool.
+- CodeAcademy owns topics, content and production workflows.
+- DeveloperHub owns the shared navigation and browser entry point.
+- Keep each project's domain logic, backend, database and Git history independent.
+- Do not expose backend ports directly to the LAN unless needed; browser requests should use the Vite proxy.
