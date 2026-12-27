@@ -13,6 +13,11 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api\/gamecut/, ''),
       },
+      '/api/vision-review': {
+        target: 'http://127.0.0.1:8765',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\\/api\\/vision-review/, ''),
+      },
       '/api/codeacademy': {
         target: 'http://127.0.0.1:8000',
         changeOrigin: true,

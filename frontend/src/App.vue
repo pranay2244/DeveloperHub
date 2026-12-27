@@ -252,6 +252,10 @@ onUnmounted(() => {
           </div>
           <div class="section-heading feature-heading"><div><div class="eyebrow">CAPABILITIES</div><h2>Inside this workspace</h2></div></div>
           <div class="capability-grid"><div v-for="feature in currentModule.features" :key="feature" class="capability"><span class="capability-check">↗</span>{{ feature }}</div></div>
+          <div v-if="activeModule === 'gamecut'" class="vision-review-launch">
+            <div><strong>Human Vision Review</strong><p>Review gameplay clips, annotate events and save verified observations.</p></div>
+            <a href="/gamecut/vision-review/index.html">Open Vision Review ↗</a>
+          </div>
           <div class="coming-soon"><span class="coming-icon">✳</span><div><strong>Workspace integration is next</strong><p>The hub shell is in place. Existing project screens and workflows will be connected here incrementally, without merging the two repositories or backend processes.</p></div></div>
         </section>
       </div>
@@ -261,6 +265,11 @@ onUnmounted(() => {
 
 <style>
 .codeacademy-workspace { width: 100%; }
+.vision-review-launch { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-top: 22px; padding: 20px; border: 1px solid #303849; border-radius: 10px; background: #151922; }
+.vision-review-launch strong { color: #e5e7eb; font-size: 14px; }
+.vision-review-launch p { margin: 6px 0 0; color: #929aaa; font-size: 12px; }
+.vision-review-launch a { color: #a5b4fc; font-size: 12px; font-weight: 700; white-space: nowrap; }
+@media (max-width: 650px) { .vision-review-launch { align-items: flex-start; flex-direction: column; } }
 .codeacademy-nav { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 22px; }
 .codeacademy-nav button { padding: 9px 14px; border: 1px solid #252b37; border-radius: 7px; color: #aeb6c5; background: #151922; cursor: pointer; font: inherit; font-size: 12px; }
 .codeacademy-nav button.active, .codeacademy-nav button:hover { color: #c7d2fe; border-color: #6366f1; background: #242640; }

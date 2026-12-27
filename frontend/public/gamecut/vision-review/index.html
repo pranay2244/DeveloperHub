@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>GameCut — Human Vision Review</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">GAMECUT · HUMAN REVIEW</p>
+        <h1>Vision review</h1>
+        <p class="subtitle">Watch the recording and document what you observe. Existing labels are provisional context.</p>
+      </div>
+      <div class="progress-panel" id="progress-panel" aria-live="polite">Loading candidates…</div>
+    </header>
+
+    <div class="app-layout">
+      <aside class="candidate-rail">
+        <div class="rail-heading"><h2>Recordings</h2><span id="candidate-total">12</span></div>
+        <div id="candidate-list" class="candidate-list"></div>
+        <p class="rail-help"><span class="dot provisional"></span> provisional <span class="dot reviewed"></span> reviewed <span class="dot verified"></span> verified</p>
+      </aside>
+
+      <main id="main-content" hidden>
+        <section class="candidate-heading card">
+          <div class="recording-identity">
+            <div class="identity-line">
+              <span id="recording-number" class="recording-number"></span>
+              <span id="candidate-id" class="candidate-id"></span>
+              <span id="status-pill" class="status-pill"></span>
+            </div>
+            <h2 id="recording-name"></h2>
+            <p id="recording-meta" class="muted"></p>
+          </div>
+          <nav class="candidate-nav" aria-label="Recording navigation">
+            <button id="previous-button" class="button secondary nav-button">← Previous</button>
+            <strong id="position-count" class="position-count"></strong>
+            <button id="next-button" class="button primary nav-button">Next →</button>
+          </nav>
+        </section>
+
+        <section class="card watch-section">
+          <div class="section-heading">
+            <div><p class="eyebrow">01 · WATCH</p><h3>Watch recording</h3></div>
+            <span id="offset-badge" class="offset-badge"></span>
+          </div>
+          <video id="review-video" controls preload="metadata"></video>
+          <div class="interval-callout">
+            <div><strong>Candidate interval in source</strong><span id="source-interval"></span></div>
+            <div><strong>Same interval in clip</strong><span id="clip-interval"></span></div>
+            <div class="seek-actions">
+              <button id="seek-start" class="button small secondary">Go to candidate start</button>
+              <button id="seek-end" class="button small secondary">Go to candidate end</button>
+            </div>
+          </div>
+          <details class="provisional-context">
+            <summary>Show supplied provisional labels</summary>
+            <div class="context-grid">
+              <p><span class="field-caption">Manifest category</span><span id="manifest-category"></span></p>
+              <p><span class="field-caption">Human source label</span><span id="source-label"></span></p>
+              <div id="provisional-events"></div>
+            </div>
+            <p class="microcopy">These earlier notes are not verified ground truth. Review the footage independently.</p>
+          </details>
+        </section>
+
+        <section class="card review-section">
+          <div class="section-heading section-title-row">
+            <div><p class="eyebrow">02 · EVENTS</p><h3>What happens here?</h3></div>
+            <div class="section-actions">
+              <label class="timestamp-mode" for="timestamp-mode">Boundary input
+                <select id="timestamp-mode">
+                  <option value="source">Source-relative seconds</option>
+                  <option value="clip_local">Clip-local seconds</option>
+                </select>
+              </label>
+              <button id="add-event" class="button secondary">＋ Add event</button>
+            </div>
+          </div>
+          <p class="section-hint">Use separate events when the activity changes. Leave unknown boundaries blank; known boundaries must be inside the candidate interval.</p>
+          <div id="events-editor"></div>
+        </section>
+
+        <section class="card review-section">
+          <div class="section-heading">
+            <div><p class="eyebrow">03 · EVIDENCE</p><h3>Evidence</h3></div>
+          </div>
+          <p class="section-hint">Record visual evidence separately from audio or dialogue evidence. Listening is needed to assess audio.</p>
+          <div id="evidence-editor"></div>
+        </section>
+
+        <section class="card review-section">
+          <div class="section-heading">
+            <div><p class="eyebrow">04 · NOTES</p><h3>Your review</h3></div>
+          </div>
+          <div id="candidate-review-fields" class="field-grid candidate-fields">
+            <label>Confidence (0–1; blank = null)
+              <input id="candidate-confidence" data-candidate-field="confidence" type="number" min="0" max="1" step="0.01">
+            </label>
+            <label class="wide">Uncertainty notes (one per line)
+              <textarea id="candidate-uncertainty" data-candidate-field="uncertainty_notes" rows="2"></textarea>
+            </label>
+            <label class="wide">Reviewer notes
+              <textarea id="candidate-notes" data-candidate-field="reviewer_notes" rows="3"></textarea>
+            </label>
+          </div>
+        </section>
+
+        <section class="card review-section status-section">
+          <div class="section-heading">
+            <div><p class="eyebrow">05 · DECISION</p><h3>Review status</h3></div>
+            <label class="status-control">Candidate status
+              <select id="candidate-status" data-candidate-field="annotation_status"></select>
+            </label>
+          </div>
+          <p class="section-hint">Status changes are explicit. Filling in fields does not verify an annotation.</p>
+          <div class="events-heading history-heading"><div><h4>Review history</h4><p class="muted">Record reviewer, time, status and the reason for changes.</p></div><button id="add-history" class="button secondary">＋ Add history entry</button></div>
+          <div id="history-editor"></div>
+          <div class="save-row">
+            <div id="save-message" role="status" aria-live="polite"></div>
+            <button id="save-button" class="button primary">Save review</button>
+          </div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>
