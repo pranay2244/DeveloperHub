@@ -1,0 +1,64 @@
+[
+  {
+    "id": "seed-gc-1",
+    "service": "gamecut",
+    "title": "Review HDR clip highlights batch",
+    "date": "2026-12-28",
+    "time": "10:00",
+    "type": "reminder",
+    "completed": false,
+    "notes": "Verify boundary timestamps before exporting rough cut.",
+    "createdAt": "2026-12-26T09:00:00Z"
+  },
+  {
+    "id": "seed-ca-1",
+    "service": "codeacademy",
+    "title": "Publish TypeScript generics deep dive",
+    "date": "2026-12-29",
+    "time": "15:00",
+    "type": "deadline",
+    "completed": false,
+    "notes": "Final approval stage before upload.",
+    "createdAt": "2026-12-26T09:10:00Z"
+  },
+  {
+    "id": "seed-gc-2",
+    "service": "gamecut",
+    "title": "Weekly target: 3 edited gameplay videos",
+    "date": "2026-12-31",
+    "type": "target",
+    "completed": false,
+    "notes": "Track across highlight reel and standalone clips.",
+    "createdAt": "2026-12-26T09:20:00Z"
+  },
+  {
+    "id": "seed-ca-2",
+    "service": "codeacademy",
+    "title": "Outline FastAPI proxy architecture topic",
+    "date": "2027-01-02",
+    "time": "11:00",
+    "type": "reminder",
+    "completed": false,
+    "notes": "Capture diagrams covering dual-environment dev mode.",
+    "createdAt": "2026-12-26T09:30:00Z"
+  },
+  {
+    "id": "seed-gc-3",
+    "service": "gamecut",
+    "title": "Archive raw December captures",
+    "date": "2027-01-05",
+    "type": "deadline",
+    "completed": false,
+    "notes": "Confirm edited exports are backed up before clearing disk.",
+    "createdAt": "2026-12-26T09:40:00Z"
+  },
+  {
+    "id": "seed-ca-3",
+    "service": "codeacademy",
+    "title": "Monthly target: 4 published tutorials",
+    "date": "2027-01-12",
+    "type": "target",
+    "completed": false,
+    "createdAt": "2026-12-26T09:50:00Z"
+  }
+]

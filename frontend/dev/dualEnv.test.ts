@@ -4,7 +4,6 @@ import test from 'node:test'
 import {
   DEFAULT_CODEACADEMY_URL,
   DEFAULT_GAMECUT_URL,
-  DEFAULT_VISION_REVIEW_URL,
   buildRealProxyConfig,
   parseAllowedHosts,
   parseApiMode,
@@ -88,28 +87,33 @@ test('parseAllowedHosts keeps Vite strict default unless explicitly configured',
   assert.equal(parseAllowedHosts('true'), true)
 })
 
-test('buildRealProxyConfig preserves exact local targets and rewrites', () => {
+test('buildRealProxyConfig consolidates Vision Review under GameCut without port 8765', () => {
   const proxy = buildRealProxyConfig({})
+  assert.deepEqual(Object.keys(proxy).sort(), ['/api/codeacademy', '/api/gamecut'])
+
   assert.equal(proxy['/api/gamecut'].target, DEFAULT_GAMECUT_URL)
   assert.equal(proxy['/api/gamecut'].rewrite('/api/gamecut/health'), '/health')
   assert.equal(proxy['/api/gamecut'].rewrite('/api/gamecut/api/recordings?limit=100'), '/api/recordings?limit=100')
+  assert.equal(proxy['/api/gamecut'].rewrite('/api/gamecut/api/vision-review/state'), '/api/vision-review/state')
+  assert.equal(
+    proxy['/api/gamecut'].rewrite('/api/gamecut/api/vision-review/media/clip.mp4'),
+    '/api/vision-review/media/clip.mp4',
+  )
 
   assert.equal(proxy['/api/codeacademy'].target, DEFAULT_CODEACADEMY_URL)
   assert.equal(proxy['/api/codeacademy'].rewrite('/api/codeacademy/health'), '/api/health')
   assert.equal(proxy['/api/codeacademy'].rewrite('/api/codeacademy/topics?limit=100'), '/api/topics?limit=100')
 
-  assert.equal(proxy['/api/vision-review'].target, DEFAULT_VISION_REVIEW_URL)
-  assert.equal(proxy['/api/vision-review'].rewrite('/api/vision-review/api/state'), '/api/state')
-  assert.equal(proxy['/api/vision-review'].rewrite('/api/vision-review/media/clip.mp4'), '/media/clip.mp4')
+  for (const rule of Object.values(proxy)) {
+    assert.equal(rule.target.includes('8765'), false)
+  }
 
   const overridden = buildRealProxyConfig({
     GAMECUT_API_URL: 'https://gamecut.internal.example',
     CODEACADEMY_API_URL: 'https://codeacademy.internal.example',
-    VISION_REVIEW_API_URL: 'https://vision.internal.example',
   })
   assert.equal(overridden['/api/gamecut'].target, 'https://gamecut.internal.example')
   assert.equal(overridden['/api/codeacademy'].target, 'https://codeacademy.internal.example')
-  assert.equal(overridden['/api/vision-review'].target, 'https://vision.internal.example')
 })
 
 test('mock API handler isolates mock mode header and supports GameCut routes', async () => {
@@ -181,18 +185,19 @@ test('mock API handler supports full CodeAcademy CRUD and workflow stage transit
   assert.equal(deleted.status, 204)
 })
 
-test('mock API handler enforces Vision Review expected_sha256 concurrency contract', async () => {
+test('mock API handler enforces Vision Review expected_sha256 concurrency contract under GameCut', async () => {
   const handler = createMockApiHandler()
 
-  const stateRes = await invoke(handler, 'GET', '/api/vision-review/api/state')
+  const stateRes = await invoke(handler, 'GET', '/api/gamecut/api/vision-review/state')
   assert.equal(stateRes.status, 200)
+  assert.equal(stateRes.headers['x-developerhub-api-mode'], 'mock')
   const state = stateRes.body as {
     sha256: string
     candidates: Array<{ candidate_id: string; annotation: Record<string, unknown> }>
   }
-  assert.equal(state.candidates.length, 1)
+  assert.equal(state.candidates.length, 3)
 
-  const conflictRes = await invoke(handler, 'PUT', '/api/vision-review/api/annotations', {
+  const conflictRes = await invoke(handler, 'PUT', '/api/gamecut/api/vision-review/annotations', {
     expected_sha256: 'stale-sha',
     candidate_id: state.candidates[0].candidate_id,
     candidate: state.candidates[0].annotation,
@@ -200,7 +205,7 @@ test('mock API handler enforces Vision Review expected_sha256 concurrency contra
   assert.equal(conflictRes.status, 409)
 
   const updatedAnnotation = { ...state.candidates[0].annotation, reviewer_notes: 'Updated in mock test' }
-  const saveRes = await invoke(handler, 'PUT', '/api/vision-review/api/annotations', {
+  const saveRes = await invoke(handler, 'PUT', '/api/gamecut/api/vision-review/annotations', {
     expected_sha256: state.sha256,
     candidate_id: state.candidates[0].candidate_id,
     candidate: updatedAnnotation,
@@ -211,3 +216,191 @@ test('mock API handler enforces Vision Review expected_sha256 concurrency contra
   assert.equal(saved.candidate.reviewer_notes, 'Updated in mock test')
   assert.equal(typeof saved.backup_path, 'string')
 })
+
+test('mock API handler runs full GameCut production, revision history, render retry, and publish workflow', async () => {
+  const handler = createMockApiHandler()
+
+  // Seeded project is clearly marked mock
+  const listRes = await invoke(handler, 'GET', '/api/gamecut/api/review-projects')
+  assert.equal(listRes.status, 200)
+  assert.equal(listRes.headers['x-developerhub-api-mode'], 'mock')
+  const seeded = listRes.body as Array<{ id: string; is_mock?: boolean }>
+  assert.ok(seeded.some((p) => p.id === 'RP-101' && p.is_mock === true))
+
+  // Create a Review Project referencing multiple source recordings
+  const createProj = await invoke(handler, 'POST', '/api/gamecut/api/review-projects', {
+    title: 'Speedrun Highlights Pack',
+    description: 'Context for future local AI analysis',
+    creative_direction: 'Fast pacing, clean transitions',
+    editing_preferences: 'Trim lobby downtime',
+    source_recording_ids: [1, 2],
+  })
+  assert.equal(createProj.status, 201)
+  const project = createProj.body as { id: string; source_recording_ids: number[]; is_mock?: boolean }
+  assert.equal(project.is_mock, true)
+  assert.deepEqual(project.source_recording_ids, [1, 2])
+
+  // Add a Full-Length Video and a YouTube Short deliverable
+  const addFull = await invoke(handler, 'POST', `/api/gamecut/api/review-projects/${project.id}/deliverables`, {
+    type: 'full_video',
+    title: 'Full Speedrun Cut',
+    source_recording_ids: [1, 2],
+    editing_instructions: 'Keep boss splits intact',
+  })
+  assert.equal(addFull.status, 201)
+  const fullDel = addFull.body as { id: string; aspect_ratio: string; review_done: boolean }
+  assert.equal(fullDel.aspect_ratio, '16:9')
+
+  const addShort = await invoke(handler, 'POST', `/api/gamecut/api/review-projects/${project.id}/deliverables`, {
+    type: 'short',
+    title: 'Final Split Clutch Short',
+    source_recording_ids: [2],
+    target_duration_seconds: 55,
+  })
+  assert.equal(addShort.status, 201)
+  const shortDel = addShort.body as { id: string; aspect_ratio: string; review_done: boolean }
+  assert.equal(shortDel.aspect_ratio, '9:16')
+
+  // Independent Done toggle does not complete sibling deliverable
+  const markDone = await invoke(
+    handler,
+    'PATCH',
+    `/api/gamecut/api/review-projects/${project.id}/deliverables/${fullDel.id}`,
+    { review_done: true },
+  )
+  assert.equal(markDone.status, 200)
+  const afterDoneList = await invoke(handler, 'GET', '/api/gamecut/api/review-projects')
+  const refreshedProject = (
+    afterDoneList.body as Array<{
+      id: string
+      deliverables: Array<{ id: string; review_done: boolean; lifecycle: string; active_revision_number: number; revisions: Array<{ status: string; revision_number: number }> }>
+    }>
+  ).find((p) => p.id === project.id)!
+  assert.equal(refreshedProject.deliverables.find((d) => d.id === fullDel.id)?.review_done, true)
+  assert.equal(refreshedProject.deliverables.find((d) => d.id === shortDel.id)?.review_done, false)
+
+  // Save approved Rev 1, reopen for re-review, save approved Rev 2 (Rev 1 preserved as superseded)
+  const samplePlan = { schema_version: '1.0', mode: 'manual', segments: [] }
+  const rev1 = await invoke(
+    handler,
+    'POST',
+    `/api/gamecut/api/review-projects/${project.id}/deliverables/${fullDel.id}/revisions`,
+    { plan: samplePlan, source_annotation_sha256: 'sha-v1', summary_note: 'First pass', approve: true },
+  )
+  assert.equal(rev1.status, 201)
+
+  const reopen = await invoke(
+    handler,
+    'POST',
+    `/api/gamecut/api/review-projects/${project.id}/deliverables/${fullDel.id}/reopen`,
+    { reason: 'Tighten intro' },
+  )
+  assert.equal(reopen.status, 200)
+  assert.equal((reopen.body as { lifecycle: string; review_done: boolean }).lifecycle, 'in_review')
+  assert.equal((reopen.body as { lifecycle: string; review_done: boolean }).review_done, false)
+
+  const rev2 = await invoke(
+    handler,
+    'POST',
+    `/api/gamecut/api/review-projects/${project.id}/deliverables/${fullDel.id}/revisions`,
+    { plan: samplePlan, source_annotation_sha256: 'sha-v2', summary_note: 'Tightened intro', approve: true },
+  )
+  assert.equal(rev2.status, 201)
+
+  const afterRevs = await invoke(handler, 'GET', '/api/gamecut/api/review-projects')
+  const fullAfterRevs = (
+    afterRevs.body as Array<{
+      id: string
+      deliverables: Array<{
+        id: string
+        active_revision_number: number
+        revisions: Array<{ status: string; revision_number: number }>
+      }>
+    }>
+  )
+    .find((p) => p.id === project.id)!
+    .deliverables.find((d) => d.id === fullDel.id)!
+  assert.equal(fullAfterRevs.active_revision_number, 2)
+  assert.equal(fullAfterRevs.revisions.length, 2)
+  assert.equal(fullAfterRevs.revisions.find((r) => r.revision_number === 1)?.status, 'superseded')
+  assert.equal(fullAfterRevs.revisions.find((r) => r.revision_number === 2)?.status, 'approved')
+
+  // Render failure keeps deliverable in `done`; retry succeeds and moves to `ready_to_upload`
+  const failedRender = await invoke(handler, 'POST', '/api/gamecut/api/renders', {
+    project_id: project.id,
+    deliverable_id: fullDel.id,
+    simulate_failure: true,
+  })
+  assert.equal(failedRender.status, 201)
+  const renderJob = failedRender.body as { id: string; status: string; is_mock?: boolean }
+  assert.equal(renderJob.status, 'failed')
+  assert.equal(renderJob.is_mock, true)
+
+  const retryRender = await invoke(handler, 'POST', `/api/gamecut/api/renders/${renderJob.id}/retry`)
+  assert.equal(retryRender.status, 200)
+  assert.equal((retryRender.body as { status: string }).status, 'completed')
+
+  const afterRetry = await invoke(handler, 'GET', '/api/gamecut/api/review-projects')
+  const fullAfterRetry = (
+    afterRetry.body as Array<{ id: string; deliverables: Array<{ id: string; lifecycle: string }> }>
+  )
+    .find((p) => p.id === project.id)!
+    .deliverables.find((d) => d.id === fullDel.id)!
+  assert.equal(fullAfterRetry.lifecycle, 'ready_to_upload')
+
+  // Publishing failure returns 502 and leaves deliverable in `ready_to_upload`
+  const failPub = await invoke(
+    handler,
+    'POST',
+    `/api/gamecut/api/review-projects/${project.id}/deliverables/${fullDel.id}/publish`,
+    {
+      simulate_failure: true,
+      publishing: {
+        youtube_title: 'Speedrun Highlights',
+        youtube_description: 'Test upload',
+        tags: ['speedrun'],
+        category: 'Gaming',
+        thumbnail_source: 'none',
+        thumbnail_data_url: null,
+        thumbnail_filename: null,
+        visibility: 'unlisted',
+        publish_mode: 'scheduled',
+        scheduled_for: '2026-12-30T18:00:00Z',
+      },
+    },
+  )
+  assert.equal(failPub.status, 502)
+
+  const afterFailPub = await invoke(handler, 'GET', '/api/gamecut/api/review-projects')
+  const fullAfterFailPub = (
+    afterFailPub.body as Array<{ id: string; deliverables: Array<{ id: string; lifecycle: string }> }>
+  )
+    .find((p) => p.id === project.id)!
+    .deliverables.find((d) => d.id === fullDel.id)!
+  assert.equal(fullAfterFailPub.lifecycle, 'ready_to_upload')
+
+  // Publishing success moves deliverable to `scheduled`
+  const okPub = await invoke(
+    handler,
+    'POST',
+    `/api/gamecut/api/review-projects/${project.id}/deliverables/${fullDel.id}/publish`,
+    {
+      calendar_event_id: 'cal-evt-test-1',
+      publishing: {
+        youtube_title: 'Speedrun Highlights',
+        youtube_description: 'Test upload',
+        tags: ['speedrun'],
+        category: 'Gaming',
+        thumbnail_source: 'none',
+        thumbnail_data_url: null,
+        thumbnail_filename: null,
+        visibility: 'unlisted',
+        publish_mode: 'scheduled',
+        scheduled_for: '2026-12-30T18:00:00Z',
+      },
+    },
+  )
+  assert.equal(okPub.status, 200)
+  assert.equal((okPub.body as { lifecycle: string }).lifecycle, 'scheduled')
+})
+
