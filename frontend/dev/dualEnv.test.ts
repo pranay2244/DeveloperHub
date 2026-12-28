@@ -84,10 +84,14 @@ import {
   getReviewStatusTone,
   isReopenableStatus,
   isSafeMediaUrl,
+  isValidCandidateKey,
   parseConflictInfo,
+  suggestCandidateKey,
   toBackendAnnotationSavePayload,
+  toBackendCandidateCreatePayload,
   toDisplayTime,
   validateAnnotationDraft,
+  validateCandidateCreateInput,
 } from '../src/services/visionReviewAdapter.ts'
 import { visionReviewApi } from '../src/services/visionReviewApi.ts'
 import type {
@@ -3009,4 +3013,323 @@ test('gameCutApi.uploadRecording reports progress, supports abort, and propagate
     globalThis.XMLHttpRequest = originalXhr
   }
 })
+
+test('visionReviewAdapter validates, suggests keys, and normalizes candidate create payloads', () => {
+  assert.equal(isValidCandidateKey('C001'), true)
+  assert.equal(isValidCandidateKey('clip_02-final.v1'), true)
+  assert.equal(isValidCandidateKey(''), false)
+  assert.equal(isValidCandidateKey('bad..key'), false)
+  assert.equal(isValidCandidateKey('-leading-dash'), false)
+  assert.equal(isValidCandidateKey('bad key'), false)
+  assert.equal(isValidCandidateKey('a'.repeat(81)), false)
+
+  assert.equal(suggestCandidateKey([]), 'C001')
+  assert.equal(suggestCandidateKey(['C001', 'C002', 'custom-key']), 'C003')
+  assert.equal(suggestCandidateKey(['c005', 'C001']), 'C006')
+
+  // Missing required fields.
+  const emptyErrors = validateCandidateCreateInput({
+    candidate_key: '   ',
+    recording_id: '',
+    title: '  ',
+  })
+  assert.equal(emptyErrors.length, 3)
+
+  // Invalid key, title too long, negative/reversed timestamps, unsafe paths.
+  const badErrors = validateCandidateCreateInput({
+    candidate_key: 'clip..1',
+    recording_id: 1,
+    title: 't'.repeat(201),
+    source_start_seconds: '15',
+    source_end_seconds: '5',
+    review_clip_rel_path: '../escape.mp4',
+    thumbnail_rel_path: '/abs/thumb.jpg',
+  })
+  assert.ok(badErrors.some((msg) => msg.includes('candidate key')))
+  assert.ok(badErrors.some((msg) => msg.includes('200 characters')))
+  assert.ok(badErrors.some((msg) => msg.includes('End time')))
+  assert.ok(badErrors.some((msg) => msg.includes('Review clip path')))
+  assert.ok(badErrors.some((msg) => msg.includes('Thumbnail path')))
+
+  const negErrors = validateCandidateCreateInput({
+    candidate_key: 'C010',
+    recording_id: 1,
+    title: 'Valid title',
+    source_start_seconds: '-1',
+    source_end_seconds: 'abc',
+  })
+  assert.equal(negErrors.length, 2)
+
+  // Valid payload normalization.
+  const payload = toBackendCandidateCreatePayload({
+    candidate_key: '  C010  ',
+    recording_id: '2',
+    project_id: '',
+    deliverable_id: null,
+    gameplay_event_id: '7',
+    title: '  Boss clutch moment  ',
+    summary: '   ',
+    source_start_seconds: '12.3456',
+    source_end_seconds: '28.5',
+    review_clip_rel_path: '  clips/c010.mp4  ',
+    thumbnail_rel_path: '',
+  })
+  assert.deepEqual(payload, {
+    candidate_key: 'C010',
+    recording_id: 2,
+    project_id: null,
+    deliverable_id: null,
+    gameplay_event_id: 7,
+    title: 'Boss clutch moment',
+    summary: null,
+    review_status: 'pending',
+    decision: 'candidate',
+    source_start_seconds: 12.346,
+    source_end_seconds: 28.5,
+    review_clip_rel_path: 'clips/c010.mp4',
+    thumbnail_rel_path: null,
+  })
+
+  assert.throws(() =>
+    toBackendCandidateCreatePayload({ candidate_key: 'bad..key', recording_id: 0, title: '' }),
+  )
+})
+
+test('mock POST /api/gamecut/vision-review/candidates validates fields, persists, and opens cleanly', async () => {
+  const handler = createMockApiHandler()
+
+  const initialStateRes = await invoke(handler, 'GET', '/api/gamecut/vision-review/state')
+  assert.equal(initialStateRes.status, 200)
+  const initialState = initialStateRes.body as BackendVisionReviewStateResponse
+  assert.ok(initialState.recordings.length > 0)
+  const existingRecording = initialState.recordings[0]
+
+  // Create candidate referencing an existing recording.
+  const createRes = await invoke(handler, 'POST', '/api/gamecut/vision-review/candidates', {
+    candidate_key: 'C901',
+    recording_id: existingRecording.id,
+    title: 'Final round Ace',
+    summary: 'Clean 1v3 hold on site A.',
+    review_status: 'pending',
+    decision: 'candidate',
+    source_start_seconds: 10,
+    source_end_seconds: 42.5,
+    review_clip_rel_path: 'clips/c901.mp4',
+    thumbnail_rel_path: 'thumbs/c901.jpg',
+  })
+  assert.equal(createRes.status, 201)
+  const created = createRes.body as BackendVisionReviewCandidate
+  assert.equal(created.candidate_key, 'C901')
+  assert.equal(created.recording_id, existingRecording.id)
+  assert.equal(created.current_revision_number, 0)
+  assert.equal(created.current_sha256, null)
+  assert.equal(created.review_clip_rel_path, 'clips/c901.mp4')
+  assert.equal(created.thumbnail_rel_path, 'thumbs/c901.jpg')
+
+  // Immediately visible in state and candidate list.
+  const refreshedStateRes = await invoke(handler, 'GET', '/api/gamecut/vision-review/state')
+  assert.equal(refreshedStateRes.status, 200)
+  const refreshedState = refreshedStateRes.body as BackendVisionReviewStateResponse
+  assert.ok(refreshedState.candidates.some((c) => c.candidate_key === 'C901'))
+
+  const listRes = await invoke(handler, 'GET', '/api/gamecut/vision-review/candidates?search=C901')
+  assert.equal(listRes.status, 200)
+  const listBody = listRes.body as PaginatedResponse<BackendVisionReviewCandidate>
+  assert.equal(listBody.total, 1)
+  assert.equal(listBody.items[0].candidate_key, 'C901')
+
+  // Immediately openable with empty annotations and revision history.
+  const annRes = await invoke(handler, 'GET', '/api/gamecut/vision-review/candidates/C901/annotations')
+  assert.equal(annRes.status, 200)
+  const annBody = annRes.body as BackendAnnotationStateResponse
+  assert.equal(annBody.persisted, false)
+  assert.equal(annBody.annotation, null)
+  assert.equal(annBody.revision_number, 0)
+  assert.equal(annBody.sha256, null)
+
+  const revRes = await invoke(handler, 'GET', '/api/gamecut/vision-review/candidates/C901/revisions')
+  assert.equal(revRes.status, 200)
+  assert.deepEqual(revRes.body, [])
+
+  // Duplicate key -> 409.
+  const dupRes = await invoke(handler, 'POST', '/api/gamecut/vision-review/candidates', {
+    candidate_key: 'C901',
+    recording_id: existingRecording.id,
+    title: 'Duplicate',
+  })
+  assert.equal(dupRes.status, 409)
+
+  // Validation failures -> 422.
+  const invalidPayloads: Array<Record<string, unknown>> = [
+    { candidate_key: 'bad..key', recording_id: existingRecording.id, title: 'Ok' },
+    { candidate_key: 'C902', recording_id: existingRecording.id, title: '   ' },
+    { candidate_key: 'C902', recording_id: existingRecording.id, title: 'x'.repeat(201) },
+    { candidate_key: 'C902', recording_id: 0, title: 'Ok' },
+    { candidate_key: 'C902', recording_id: existingRecording.id, title: 'Ok', source_start_seconds: -5 },
+    {
+      candidate_key: 'C902',
+      recording_id: existingRecording.id,
+      title: 'Ok',
+      source_start_seconds: 20,
+      source_end_seconds: 10,
+    },
+    {
+      candidate_key: 'C902',
+      recording_id: existingRecording.id,
+      title: 'Ok',
+      review_clip_rel_path: '../secret.mp4',
+    },
+    {
+      candidate_key: 'C902',
+      recording_id: existingRecording.id,
+      title: 'Ok',
+      thumbnail_rel_path: '/etc/passwd',
+    },
+  ]
+  for (const payload of invalidPayloads) {
+    const res = await invoke(handler, 'POST', '/api/gamecut/vision-review/candidates', payload)
+    assert.equal(res.status, 422, `Expected 422 for payload ${JSON.stringify(payload)}`)
+  }
+
+  // Missing foreign keys -> 404.
+  const missingRec = await invoke(handler, 'POST', '/api/gamecut/vision-review/candidates', {
+    candidate_key: 'C903',
+    recording_id: 999999,
+    title: 'Missing recording',
+  })
+  assert.equal(missingRec.status, 404)
+
+  const missingProj = await invoke(handler, 'POST', '/api/gamecut/vision-review/candidates', {
+    candidate_key: 'C903',
+    recording_id: existingRecording.id,
+    project_id: 999999,
+    title: 'Missing project',
+  })
+  assert.equal(missingProj.status, 404)
+
+  const missingDeliv = await invoke(handler, 'POST', '/api/gamecut/vision-review/candidates', {
+    candidate_key: 'C903',
+    recording_id: existingRecording.id,
+    deliverable_id: 999999,
+    title: 'Missing deliverable',
+  })
+  assert.equal(missingDeliv.status, 404)
+
+  // Deliverable belonging to another project -> 422.
+  const projA = await invoke(handler, 'POST', '/api/gamecut/projects', {
+    name: 'Project A',
+    slug: 'vr-candidate-proj-a',
+  })
+  assert.equal(projA.status, 201)
+  const projB = await invoke(handler, 'POST', '/api/gamecut/projects', {
+    name: 'Project B',
+    slug: 'vr-candidate-proj-b',
+  })
+  assert.equal(projB.status, 201)
+  const delivB = await invoke(
+    handler,
+    'POST',
+    `/api/gamecut/projects/${(projB.body as BackendProject).id}/deliverables`,
+    {
+      title: 'Deliv B',
+      deliverable_type: 'short',
+      aspect_ratio: '9:16',
+    },
+  )
+  assert.equal(delivB.status, 201)
+  const mismatchRes = await invoke(handler, 'POST', '/api/gamecut/vision-review/candidates', {
+    candidate_key: 'C904',
+    recording_id: existingRecording.id,
+    project_id: (projA.body as BackendProject).id,
+    deliverable_id: (delivB.body as BackendDeliverable).id,
+    title: 'Mismatched deliverable',
+  })
+  assert.equal(mismatchRes.status, 422)
+})
+
+test('visionReviewApi.createCandidate posts to unified endpoint, adapts response, and propagates ApiError', async () => {
+  const originalFetch = globalThis.fetch
+  const calls: Array<{ url: string; method: string; body: string | null }> = []
+  let nextStatus = 201
+  let nextBody: unknown = {
+    id: 77,
+    candidate_key: 'C950',
+    recording_id: 3,
+    project_id: 1,
+    deliverable_id: null,
+    gameplay_event_id: null,
+    title: 'Overtime clutch',
+    summary: 'Double kill defend',
+    review_status: 'pending',
+    decision: 'candidate',
+    source_start_seconds: 15,
+    source_end_seconds: 45,
+    review_clip_rel_path: 'clips/c950.mp4',
+    thumbnail_rel_path: 'thumbs/c950.jpg',
+    current_revision_number: 0,
+    current_sha256: null,
+    annotation_rel_path: null,
+    created_at: '2026-12-28T00:00:00Z',
+    updated_at: '2026-12-28T00:00:00Z',
+  }
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({
+      url: String(input),
+      method: init?.method ?? 'GET',
+      body: typeof init?.body === 'string' ? init.body : null,
+    })
+    return new Response(JSON.stringify(nextBody), {
+      status: nextStatus,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    const payload = {
+      candidate_key: 'C950',
+      recording_id: 3,
+      project_id: 1,
+      deliverable_id: null,
+      gameplay_event_id: null,
+      title: 'Overtime clutch',
+      summary: 'Double kill defend',
+      review_status: 'pending' as const,
+      decision: 'candidate' as const,
+      source_start_seconds: 15,
+      source_end_seconds: 45,
+      review_clip_rel_path: 'clips/c950.mp4',
+      thumbnail_rel_path: 'thumbs/c950.jpg',
+    }
+    const created = await visionReviewApi.createCandidate(payload)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, '/api/gamecut/vision-review/candidates')
+    assert.equal(calls[0].method, 'POST')
+    assert.deepEqual(JSON.parse(calls[0].body ?? '{}'), payload)
+
+    assert.equal(created.candidate_key, 'C950')
+    assert.equal(created.clip_url, '/api/gamecut/vision-review/media/candidates/C950/clip')
+    assert.equal(created.recording_media_url, '/api/gamecut/vision-review/media/recordings/3')
+    assert.equal(created.clip_offset_seconds, 15)
+    assert.equal(created.window_duration_seconds, 30)
+
+    nextStatus = 409
+    nextBody = { code: 'conflict', detail: "Vision Review candidate 'C950' already exists." }
+    await assert.rejects(
+      () => visionReviewApi.createCandidate(payload),
+      (err: unknown) => err instanceof ApiError && err.status === 409 && err.code === 'conflict',
+    )
+
+    nextStatus = 422
+    nextBody = { code: 'validation_error', detail: 'source_end_seconds must be >= source_start_seconds.' }
+    await assert.rejects(
+      () => visionReviewApi.createCandidate(payload),
+      (err: unknown) =>
+        err instanceof ApiError && err.status === 422 && err.code === 'validation_error',
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 

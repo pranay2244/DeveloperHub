@@ -646,6 +646,7 @@ export function GameCutPage({
           selectedProjectId={selectedProjectId}
           selectedDeliverableId={selectedDeliverableId}
           recordings={recordings}
+          projects={projects}
           reviewProjects={reviewProjects}
           isMockMode={isMockMode}
           pendingProjectsBackend={projectsPending}

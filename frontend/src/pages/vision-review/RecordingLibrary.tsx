@@ -32,6 +32,9 @@ export function RecordingLibrary({
   statusCounts,
   mediaRootsConfigured,
   isMockMode,
+  notice,
+  onDismissNotice,
+  onCreateCandidate,
   onNewReview,
   onAddDeliverable,
   onToggleDeliverableDone,
@@ -46,6 +49,9 @@ export function RecordingLibrary({
   statusCounts: Record<string, number>
   mediaRootsConfigured: number
   isMockMode: boolean
+  notice?: { kind: 'success' | 'error'; text: string } | null
+  onDismissNotice?: () => void
+  onCreateCandidate: () => void
   onNewReview: () => void
   onAddDeliverable: (project: ReviewProject, type: DeliverableType) => void
   onToggleDeliverableDone: (projectId: string, deliverable: ReviewDeliverable) => Promise<void>
@@ -97,13 +103,37 @@ export function RecordingLibrary({
         title="Vision Review"
         meta={`${candidates.length} ${candidates.length === 1 ? 'candidate' : 'candidates'} · ${pendingCount} pending · ${approvedCount} approved${isMockMode ? ' · Mock mode' : ''}`}
         actions={
-          isMockMode ? (
-            <button type="button" className="btn btn-primary" onClick={onNewReview}>
-              <Plus size={14} /> New Review
+          <>
+            {isMockMode ? (
+              <button type="button" className="btn btn-secondary" onClick={onNewReview}>
+                <Plus size={14} /> New Review
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn btn-primary"
+              aria-label="Create Vision Review candidate"
+              onClick={onCreateCandidate}
+            >
+              <Plus size={14} /> New candidate
             </button>
-          ) : undefined
+          </>
         }
       />
+
+      {notice ? (
+        <div
+          className={`inline-notice${notice.kind === 'error' ? ' notice-error' : ' gc-notice-ok'}`}
+          role={notice.kind === 'error' ? 'alert' : 'status'}
+        >
+          <span>{notice.text}</span>
+          {onDismissNotice ? (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onDismissNotice}>
+              Dismiss
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {mediaRootsConfigured <= 0 ? (
         <div className="inline-notice" role="status">
@@ -348,7 +378,14 @@ export function RecordingLibrary({
             description={
               candidates.length
                 ? 'Try clearing your search or switching the status filter.'
-                : 'The unified GameCut Vision Review backend returned no candidates.'
+                : 'Create a candidate from an existing GameCut recording to start reviewing.'
+            }
+            action={
+              candidates.length ? undefined : (
+                <button type="button" className="btn btn-primary" onClick={onCreateCandidate}>
+                  <Plus size={14} /> New candidate
+                </button>
+              )
             }
           />
         </Panel>

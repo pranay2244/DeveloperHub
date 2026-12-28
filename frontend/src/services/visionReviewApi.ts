@@ -12,6 +12,7 @@ import type {
   BackendAnnotationStateResponse,
   BackendCandidateReopenRequest,
   BackendVisionReviewCandidate,
+  BackendVisionReviewCandidateCreate,
   BackendVisionReviewRevision,
   BackendVisionReviewStateResponse,
   CandidateView,
@@ -111,6 +112,17 @@ export const visionReviewApi = {
       gameCutPath(`${VISION_BASE}/candidates/${encoded}`),
     )
     return adaptCandidate(raw)
+  },
+
+  createCandidate: async (payload: BackendVisionReviewCandidateCreate): Promise<CandidateView> => {
+    const created = await apiRequest<BackendVisionReviewCandidate>(
+      gameCutPath(`${VISION_BASE}/candidates`),
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    )
+    return adaptCandidate(created)
   },
 
   getAnnotationState: (candidateKey: string) => {

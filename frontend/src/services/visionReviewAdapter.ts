@@ -7,6 +7,8 @@ import type {
   BackendAnnotationSegment,
   BackendAnnotationStateResponse,
   BackendVisionReviewCandidate,
+  BackendVisionReviewCandidateCreate,
+  CandidateCreateFormInput,
   CandidateView,
   EditPlanCreationMode,
   EditPlanJson,
@@ -96,6 +98,150 @@ export function buildCandidateThumbnailUrl(candidateKey: string): string {
 
 export function buildRecordingMediaUrl(recordingId: number): string {
   return `${VISION_BASE_PATH}/media/recordings/${recordingId}`
+}
+
+export const CANDIDATE_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/
+
+export function isValidCandidateKey(candidateKey: string): boolean {
+  const cleaned = candidateKey.trim()
+  return Boolean(cleaned) && !cleaned.includes('..') && CANDIDATE_KEY_RE.test(cleaned)
+}
+
+export function suggestCandidateKey(existingKeys: Iterable<string>): string {
+  const taken = new Set<string>()
+  let highest = 0
+  for (const raw of existingKeys) {
+    const key = raw.trim()
+    if (!key) continue
+    taken.add(key)
+    const match = key.match(/^C(\d+)$/i)
+    if (match) {
+      highest = Math.max(highest, Number(match[1]))
+    }
+  }
+  let nextNum = highest + 1
+  let candidate = `C${String(nextNum).padStart(3, '0')}`
+  while (taken.has(candidate)) {
+    nextNum += 1
+    candidate = `C${String(nextNum).padStart(3, '0')}`
+  }
+  return candidate
+}
+
+function validateOptionalRelativePath(raw: string | null | undefined, label: string): string | null {
+  const cleaned = normalizeNullableText(raw)
+  if (!cleaned) return null
+  if (cleaned.length > 1024) {
+    return `${label} must be 1024 characters or fewer.`
+  }
+  if (
+    cleaned.includes('\0') ||
+    cleaned.includes('\\') ||
+    cleaned.startsWith('/') ||
+    cleaned.split('/').includes('..')
+  ) {
+    return `${label} must be a safe relative path without '..' or leading '/'.`
+  }
+  return null
+}
+
+function parseOptionalNonNegativeNumber(raw: number | string | null | undefined): {
+  value: number | null
+  invalid: boolean
+} {
+  if (raw === null || raw === undefined) return { value: null, invalid: false }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!trimmed) return { value: null, invalid: false }
+    const parsed = Number(trimmed)
+    if (!Number.isFinite(parsed) || parsed < 0) return { value: null, invalid: true }
+    return { value: roundSeconds(parsed), invalid: false }
+  }
+  if (!Number.isFinite(raw) || raw < 0) return { value: null, invalid: true }
+  return { value: roundSeconds(raw), invalid: false }
+}
+
+function parseOptionalPositiveInt(raw: number | string | null | undefined): number | null {
+  if (raw === null || raw === undefined || raw === '') return null
+  const num = typeof raw === 'string' ? Number(raw.trim()) : raw
+  if (!Number.isInteger(num) || num < 1) return null
+  return num
+}
+
+export function validateCandidateCreateInput(input: CandidateCreateFormInput): string[] {
+  const errors: string[] = []
+  const key = input.candidate_key.trim()
+  if (!key) {
+    errors.push('Candidate key is required.')
+  } else if (!isValidCandidateKey(key)) {
+    errors.push("Invalid candidate key. Use 1–80 alphanumeric, '.', '_', or '-' characters (no '..').")
+  }
+
+  const recordingId = parseOptionalPositiveInt(input.recording_id)
+  if (recordingId === null) {
+    errors.push('Please select an existing recording.')
+  }
+
+  const title = input.title.trim()
+  if (!title) {
+    errors.push('Title is required.')
+  } else if (title.length > 200) {
+    errors.push('Title must be 200 characters or fewer.')
+  }
+
+  const startParsed = parseOptionalNonNegativeNumber(input.source_start_seconds)
+  const endParsed = parseOptionalNonNegativeNumber(input.source_end_seconds)
+  if (startParsed.invalid) {
+    errors.push('Start time must be a valid number greater than or equal to 0.')
+  }
+  if (endParsed.invalid) {
+    errors.push('End time must be a valid number greater than or equal to 0.')
+  }
+  if (
+    startParsed.value !== null &&
+    endParsed.value !== null &&
+    endParsed.value < startParsed.value
+  ) {
+    errors.push('End time must be greater than or equal to start time.')
+  }
+
+  const clipErr = validateOptionalRelativePath(input.review_clip_rel_path, 'Review clip path')
+  if (clipErr) errors.push(clipErr)
+  const thumbErr = validateOptionalRelativePath(input.thumbnail_rel_path, 'Thumbnail path')
+  if (thumbErr) errors.push(thumbErr)
+
+  return errors
+}
+
+export function toBackendCandidateCreatePayload(
+  input: CandidateCreateFormInput,
+): BackendVisionReviewCandidateCreate {
+  const errors = validateCandidateCreateInput(input)
+  if (errors.length > 0) {
+    throw new Error(errors.join(' '))
+  }
+  const recordingId = parseOptionalPositiveInt(input.recording_id)!
+  const projectId = parseOptionalPositiveInt(input.project_id)
+  const deliverableId = parseOptionalPositiveInt(input.deliverable_id)
+  const gameplayEventId = parseOptionalPositiveInt(input.gameplay_event_id)
+  const start = parseOptionalNonNegativeNumber(input.source_start_seconds).value
+  const end = parseOptionalNonNegativeNumber(input.source_end_seconds).value
+
+  return {
+    candidate_key: input.candidate_key.trim(),
+    recording_id: recordingId,
+    project_id: projectId,
+    deliverable_id: deliverableId,
+    gameplay_event_id: gameplayEventId,
+    title: input.title.trim(),
+    summary: normalizeNullableText(input.summary),
+    review_status: input.review_status ?? 'pending',
+    decision: input.decision ?? 'candidate',
+    source_start_seconds: start,
+    source_end_seconds: end,
+    review_clip_rel_path: normalizeNullableText(input.review_clip_rel_path),
+    thumbnail_rel_path: normalizeNullableText(input.thumbnail_rel_path),
+  }
 }
 
 /**

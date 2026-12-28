@@ -29,7 +29,12 @@ import {
   validateAnnotationDraft,
 } from '../../services/visionReviewAdapter'
 import { visionReviewApi, type AdaptedVisionReviewState } from '../../services/visionReviewApi'
-import type { Recording } from '../../types/domain'
+import type {
+  BackendRecordingSummary,
+  GameCutRecordingAvailability,
+  Project,
+  Recording,
+} from '../../types/domain'
 import type {
   CreateDeliverableInput,
   CreateReviewProjectInput,
@@ -51,6 +56,7 @@ import type {
   VisionReviewDecision,
   VisionReviewStatus,
 } from '../../types/visionReview'
+import { CandidateCreateModal } from './CandidateCreateModal'
 import { ClipTimeline } from './ClipTimeline'
 import { DeliverableModal } from './DeliverableModal'
 import { EditPlanWorkflowTab } from './EditPlanPanel'
@@ -70,6 +76,7 @@ export function VisionReviewWorkspace({
   selectedProjectId,
   selectedDeliverableId,
   recordings,
+  projects = [],
   reviewProjects,
   isMockMode,
   pendingProjectsBackend,
@@ -83,6 +90,7 @@ export function VisionReviewWorkspace({
   selectedProjectId?: string
   selectedDeliverableId?: string
   recordings: Recording[]
+  projects?: Project[]
   reviewProjects: ReviewProject[]
   isMockMode: boolean
   pendingProjectsBackend: boolean
@@ -97,6 +105,11 @@ export function VisionReviewWorkspace({
   const [loadError, setLoadError] = useState('')
   const [loadErrorStatus, setLoadErrorStatus] = useState<number | null>(null)
 
+  const [createCandidateOpen, setCreateCandidateOpen] = useState(false)
+  const [libraryNotice, setLibraryNotice] = useState<{
+    kind: 'success' | 'error'
+    text: string
+  } | null>(null)
   const [newReviewOpen, setNewReviewOpen] = useState(false)
   const [deliverableModalTarget, setDeliverableModalTarget] = useState<{
     project: ReviewProject
@@ -178,6 +191,90 @@ export function VisionReviewWorkspace({
   useEffect(() => {
     void loadState(false)
   }, [loadState])
+
+  const availableRecordings: BackendRecordingSummary[] = useMemo(() => {
+    const byId = new Map<number, BackendRecordingSummary>()
+    for (const rec of state?.recordings ?? []) {
+      byId.set(rec.id, rec)
+    }
+    const validAvailability: ReadonlySet<string> = new Set<GameCutRecordingAvailability>([
+      'available',
+      'missing',
+      'offline',
+      'archived',
+      'pending_ingest',
+    ])
+    for (const rec of recordings) {
+      if (!byId.has(rec.id)) {
+        const availability: GameCutRecordingAvailability =
+          rec.availability && validAvailability.has(rec.availability)
+            ? (rec.availability as GameCutRecordingAvailability)
+            : 'pending_ingest'
+        byId.set(rec.id, {
+          id: rec.id,
+          game_id: rec.game_id ?? null,
+          storage_volume_id: rec.storage_volume_id ?? null,
+          filename: rec.filename,
+          relative_path: rec.relative_path ?? rec.filename,
+          duration_seconds: rec.duration_seconds ?? null,
+          file_size_bytes: rec.file_size_bytes ?? null,
+          availability,
+          review_status: rec.review_status ?? 'unreviewed',
+          file_verified: Boolean(rec.file_verified),
+        })
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => a.id - b.id)
+  }, [state?.recordings, recordings])
+
+  const existingCandidateKeys = useMemo(
+    () => (state?.candidates ?? []).map((c) => c.candidate_key),
+    [state?.candidates],
+  )
+
+  const handleCandidateCreated = useCallback(
+    async (created: CandidateView) => {
+      setCreateCandidateOpen(false)
+      const successText = `Created candidate ${created.candidate_key} — ${created.title}.`
+      try {
+        const refreshed = await visionReviewApi.getState()
+        const hasCreated = refreshed.candidates.some(
+          (c) => c.candidate_key === created.candidate_key,
+        )
+        setState(
+          hasCreated
+            ? refreshed
+            : {
+                ...refreshed,
+                candidates: [...refreshed.candidates, created],
+                total_candidates: refreshed.total_candidates + 1,
+              },
+        )
+      } catch {
+        setState((prev) => {
+          if (!prev) return prev
+          const nextCandidates = prev.candidates.some(
+            (c) => c.candidate_key === created.candidate_key,
+          )
+            ? prev.candidates
+            : [...prev.candidates, created]
+          return {
+            ...prev,
+            candidates: nextCandidates,
+            total_candidates: nextCandidates.length,
+            status_counts: {
+              ...prev.status_counts,
+              [created.review_status]: (prev.status_counts[created.review_status] ?? 0) + 1,
+            },
+          }
+        })
+      }
+      setLibraryNotice({ kind: 'success', text: successText })
+      setSaveFeedback({ kind: 'success', text: successText })
+      onSelectTarget({ candidateId: created.candidate_key })
+    },
+    [onSelectTarget],
+  )
 
   const activeProject = useMemo(
     () =>
@@ -819,6 +916,9 @@ export function VisionReviewWorkspace({
           statusCounts={state.status_counts}
           mediaRootsConfigured={state.media_roots_configured}
           isMockMode={isMockMode}
+          notice={libraryNotice}
+          onDismissNotice={() => setLibraryNotice(null)}
+          onCreateCandidate={() => setCreateCandidateOpen(true)}
           onNewReview={() => setNewReviewOpen(true)}
           onAddDeliverable={(project, type) => setDeliverableModalTarget({ project, type })}
           onToggleDeliverableDone={onToggleDeliverableDone}
@@ -837,6 +937,16 @@ export function VisionReviewWorkspace({
             onSelectTarget({ candidateId: key })
           }}
         />
+
+        {createCandidateOpen ? (
+          <CandidateCreateModal
+            recordings={availableRecordings}
+            projects={projects}
+            existingCandidateKeys={existingCandidateKeys}
+            onCreated={handleCandidateCreated}
+            onClose={() => setCreateCandidateOpen(false)}
+          />
+        ) : null}
 
         {isMockMode && newReviewOpen ? (
           <NewReviewModal
@@ -895,6 +1005,14 @@ export function VisionReviewWorkspace({
                 <RotateCcw size={14} /> {reopening ? 'Reopening...' : 'Reopen'}
               </button>
             ) : null}
+            <button
+              type="button"
+              className="btn btn-secondary"
+              aria-label="Create Vision Review candidate"
+              onClick={() => setCreateCandidateOpen(true)}
+            >
+              <Plus size={14} /> New candidate
+            </button>
             <button
               type="button"
               className="btn btn-secondary"
@@ -1443,6 +1561,16 @@ export function VisionReviewWorkspace({
           ) : null}
         </Panel>
       </div>
+
+      {createCandidateOpen ? (
+        <CandidateCreateModal
+          recordings={availableRecordings}
+          projects={projects}
+          existingCandidateKeys={existingCandidateKeys}
+          onCreated={handleCandidateCreated}
+          onClose={() => setCreateCandidateOpen(false)}
+        />
+      ) : null}
     </div>
   )
 }

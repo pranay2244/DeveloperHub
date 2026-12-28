@@ -3187,8 +3187,11 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
           if (method === 'POST') {
             const body = await readJson(req)
             const key = typeof body.candidate_key === 'string' ? body.candidate_key.trim() : ''
-            if (!SAFE_CANDIDATE_KEY_RE.test(key)) {
-              return sendJson(res, 422, { code: 'validation_error', detail: 'Invalid candidate_key.' })
+            if (!key || key.includes('..') || !SAFE_CANDIDATE_KEY_RE.test(key)) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: "Invalid candidate_key. Use 1-80 alphanumeric, '.', '_', or '-' characters.",
+              })
             }
             if (store.visionCandidates.some((c) => c.candidate_key === key)) {
               return sendJson(res, 409, {
@@ -3196,28 +3199,101 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
                 detail: `Vision Review candidate '${key}' already exists.`,
               })
             }
+            const title = typeof body.title === 'string' ? body.title.trim() : ''
+            if (!title) {
+              return sendJson(res, 422, { code: 'validation_error', detail: 'title is required.' })
+            }
+            if (title.length > 200) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: 'title must be 200 characters or fewer.',
+              })
+            }
             const recordingId = Number(body.recording_id)
+            if (!Number.isInteger(recordingId) || recordingId < 1) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: 'recording_id must be a positive integer.',
+              })
+            }
             if (!store.coreRecordings.some((r) => r.id === recordingId && !r.is_deleted)) {
               return sendJson(res, 404, { code: 'not_found', detail: `Recording ${recordingId} not found.` })
             }
-            const start = body.source_start_seconds !== null && body.source_start_seconds !== undefined ? Number(body.source_start_seconds) : null
-            const end = body.source_end_seconds !== null && body.source_end_seconds !== undefined ? Number(body.source_end_seconds) : null
+            const projectId = typeof body.project_id === 'number' ? body.project_id : null
+            if (projectId !== null && !store.coreProjects.some((p) => p.id === projectId)) {
+              return sendJson(res, 404, { code: 'not_found', detail: `Project ${projectId} not found.` })
+            }
+            const deliverableId = typeof body.deliverable_id === 'number' ? body.deliverable_id : null
+            if (deliverableId !== null) {
+              const deliverable = store.coreDeliverables.find((d) => d.id === deliverableId)
+              if (!deliverable) {
+                return sendJson(res, 404, {
+                  code: 'not_found',
+                  detail: `Deliverable ${deliverableId} not found.`,
+                })
+              }
+              if (projectId !== null && deliverable.project_id !== projectId) {
+                return sendJson(res, 422, {
+                  code: 'validation_error',
+                  detail: `Deliverable ${deliverableId} does not belong to project ${projectId}.`,
+                })
+              }
+            }
+            const start =
+              body.source_start_seconds !== null && body.source_start_seconds !== undefined
+                ? Number(body.source_start_seconds)
+                : null
+            const end =
+              body.source_end_seconds !== null && body.source_end_seconds !== undefined
+                ? Number(body.source_end_seconds)
+                : null
+            if (start !== null && (!Number.isFinite(start) || start < 0)) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: 'source_start_seconds must be a non-negative number.',
+              })
+            }
+            if (end !== null && (!Number.isFinite(end) || end < 0)) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: 'source_end_seconds must be a non-negative number.',
+              })
+            }
             if (start !== null && end !== null && end < start) {
               return sendJson(res, 422, {
                 code: 'validation_error',
                 detail: 'source_end_seconds must be greater than or equal to source_start_seconds.',
               })
             }
+            const clipRelPath =
+              typeof body.review_clip_rel_path === 'string' && body.review_clip_rel_path.trim()
+                ? body.review_clip_rel_path.trim()
+                : null
+            const thumbRelPath =
+              typeof body.thumbnail_rel_path === 'string' && body.thumbnail_rel_path.trim()
+                ? body.thumbnail_rel_path.trim()
+                : null
+            for (const rel of [clipRelPath, thumbRelPath]) {
+              if (
+                rel !== null &&
+                (rel.includes('\0') || rel.includes('\\') || rel.startsWith('/') || rel.split('/').includes('..'))
+              ) {
+                return sendJson(res, 422, {
+                  code: 'validation_error',
+                  detail: "Media relative paths must be safe relative paths without '..'.",
+                })
+              }
+            }
             const now = new Date().toISOString()
             const created: MockVisionReviewCandidate = {
               id: nextVisionCandidateId++,
               candidate_key: key,
               recording_id: recordingId,
-              project_id: typeof body.project_id === 'number' ? body.project_id : null,
-              deliverable_id: typeof body.deliverable_id === 'number' ? body.deliverable_id : null,
+              project_id: projectId,
+              deliverable_id: deliverableId,
               gameplay_event_id: typeof body.gameplay_event_id === 'number' ? body.gameplay_event_id : null,
-              title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : key,
-              summary: typeof body.summary === 'string' ? body.summary : null,
+              title,
+              summary: typeof body.summary === 'string' && body.summary.trim() ? body.summary.trim() : null,
               review_status:
                 typeof body.review_status === 'string' && VALID_VR_STATUSES.has(body.review_status as MockVisionReviewStatus)
                   ? (body.review_status as MockVisionReviewStatus)
@@ -3228,8 +3304,8 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
                   : 'candidate',
               source_start_seconds: start,
               source_end_seconds: end,
-              review_clip_rel_path: typeof body.review_clip_rel_path === 'string' ? body.review_clip_rel_path : null,
-              thumbnail_rel_path: typeof body.thumbnail_rel_path === 'string' ? body.thumbnail_rel_path : null,
+              review_clip_rel_path: clipRelPath,
+              thumbnail_rel_path: thumbRelPath,
               current_revision_number: 0,
               current_sha256: null,
               annotation_rel_path: null,

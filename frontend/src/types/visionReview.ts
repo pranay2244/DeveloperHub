@@ -61,6 +61,38 @@ export interface BackendVisionReviewCandidate {
   updated_at: string
 }
 
+export interface BackendVisionReviewCandidateCreate {
+  candidate_key: string
+  recording_id: number
+  project_id?: number | null
+  deliverable_id?: number | null
+  gameplay_event_id?: number | null
+  title: string
+  summary?: string | null
+  review_status?: VisionReviewStatus
+  decision?: VisionReviewDecision
+  source_start_seconds?: number | null
+  source_end_seconds?: number | null
+  review_clip_rel_path?: string | null
+  thumbnail_rel_path?: string | null
+}
+
+export interface CandidateCreateFormInput {
+  candidate_key: string
+  recording_id: number | string | null
+  project_id?: number | string | null
+  deliverable_id?: number | string | null
+  gameplay_event_id?: number | string | null
+  title: string
+  summary?: string | null
+  review_status?: VisionReviewStatus
+  decision?: VisionReviewDecision
+  source_start_seconds?: number | string | null
+  source_end_seconds?: number | string | null
+  review_clip_rel_path?: string | null
+  thumbnail_rel_path?: string | null
+}
+
 export interface BackendVisionReviewStateResponse {
   candidates: BackendVisionReviewCandidate[]
   recordings: BackendRecordingSummary[]
