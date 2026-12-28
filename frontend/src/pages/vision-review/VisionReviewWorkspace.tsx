@@ -142,6 +142,7 @@ export function VisionReviewWorkspace({
     useState<BackendVisionReviewRevision | null>(null)
   const [revisionDetailLoading, setRevisionDetailLoading] = useState(false)
   const [revisionError, setRevisionError] = useState('')
+  const [revisionDetailError, setRevisionDetailError] = useState('')
   const [revisionCompareTarget, setRevisionCompareTarget] = useState<'saved' | 'draft'>('saved')
 
   const [creationModeByCandidate, setCreationModeByCandidate] = useState<
@@ -362,6 +363,7 @@ export function VisionReviewWorkspace({
     if (!activeCandidate) return
     setSelectedRevisionNumber(null)
     setSelectedRevisionDetail(null)
+    setRevisionDetailError('')
     setSaveFeedback(null)
     setLabelInput('')
     void loadCandidateDetails(activeCandidate, { discardDraft: false, preserveNotice: false })
@@ -759,13 +761,13 @@ export function VisionReviewWorkspace({
     if (!activeCandidate) return
     setSelectedRevisionNumber(revNumber)
     setRevisionDetailLoading(true)
-    setRevisionError('')
+    setRevisionDetailError('')
     try {
       const detail = await visionReviewApi.getRevision(activeCandidate.candidate_key, revNumber)
       setSelectedRevisionDetail(detail)
     } catch (err) {
       setSelectedRevisionDetail(null)
-      setRevisionError(err instanceof Error ? err.message : String(err))
+      setRevisionDetailError(err instanceof Error ? err.message : String(err))
     } finally {
       setRevisionDetailLoading(false)
     }
@@ -1572,6 +1574,17 @@ export function VisionReviewWorkspace({
                   </div>
                   {revisionDetailLoading ? (
                     <p className="vr-note">Loading revision details...</p>
+                  ) : revisionDetailError ? (
+                    <div className="inline-notice notice-error" role="alert">
+                      <span>Could not load Revision {selectedRevisionNumber}: {revisionDetailError}</span>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => void handleInspectRevision(selectedRevisionNumber)}
+                      >
+                        Retry
+                      </button>
+                    </div>
                   ) : selectedRevisionDetail ? (
                     (() => {
                       const isCurrentSelected =
@@ -1612,6 +1625,7 @@ export function VisionReviewWorkspace({
 
                       return (
                         <RevisionComparisonPanel
+                          key={`${selectedRevisionDetail.id}-${isCurrentSelected}`}
                           historical={revisionToSnapshot(selectedRevisionDetail, offset)}
                           current={targetSnapshot}
                           isCurrentRevision={isCurrentSelected}

@@ -4151,5 +4151,124 @@ test('mock API enforces Review approval lifecycle, mixed/reset transitions, pend
   assert.equal(afterAdd.pending_edit_count, 1)
 })
 
+test('candidate historical revision reads stay read-only, compare against saved and draft, and reopen safely', async () => {
+  const handler = createMockApiHandler()
+  const stateRes = await invoke(handler, 'GET', '/api/gamecut/vision-review/state')
+  const recId = (stateRes.body as BackendVisionReviewStateResponse).recordings[0].id
+
+  const createRes = await invoke(handler, 'POST', '/api/gamecut/vision-review/candidates', {
+    candidate_key: 'C985',
+    recording_id: recId,
+    title: 'Historical read-only check',
+  })
+  assert.equal(createRes.status, 201)
+
+  const save1Res = await invoke(
+    handler,
+    'PUT',
+    '/api/gamecut/vision-review/candidates/C985/annotations',
+    {
+      expected_sha256: null,
+      review_status: 'in_review',
+      decision: 'candidate',
+      timestamp_mode: 'source',
+      summary_note: 'Initial draft',
+      notes: 'Keep intro',
+      labels: ['v1'],
+      segments: [
+        { segment_id: 'seg-1', action: 'keep', label: 'Intro', start_seconds: 0, end_seconds: 8, notes: null },
+      ],
+    },
+  )
+  assert.equal(save1Res.status, 200)
+  const rev1Sha = (save1Res.body as { sha256: string }).sha256
+
+  const save2Res = await invoke(
+    handler,
+    'PUT',
+    '/api/gamecut/vision-review/candidates/C985/annotations',
+    {
+      expected_sha256: rev1Sha,
+      review_status: 'approved',
+      decision: 'keep',
+      timestamp_mode: 'source',
+      summary_note: 'Approved cut',
+      notes: 'Ready',
+      labels: ['v2'],
+      segments: [
+        { segment_id: 'seg-1', action: 'trim', label: 'Tight intro', start_seconds: 1, end_seconds: 8, notes: null },
+        { segment_id: 'seg-2', action: 'keep', label: 'Climax', start_seconds: 10, end_seconds: 20, notes: null },
+      ],
+    },
+  )
+  assert.equal(save2Res.status, 200)
+  const rev2Sha = (save2Res.body as { sha256: string }).sha256
+
+  // Inspecting historical Rev 1 does not mutate current annotation state or SHA.
+  const rev1Res = await invoke(handler, 'GET', '/api/gamecut/vision-review/candidates/C985/revisions/1')
+  assert.equal(rev1Res.status, 200)
+  const rev1 = rev1Res.body as BackendVisionReviewRevision
+  assert.equal(getRevisionAuthor(rev1.annotation_json), null)
+  assert.equal(getRevisionAuthor({ ...rev1.annotation_json, author: '  reviewer-a  ' }), 'reviewer-a')
+
+  const afterReadRes = await invoke(handler, 'GET', '/api/gamecut/vision-review/candidates/C985/annotations')
+  assert.equal(afterReadRes.status, 200)
+  const currentState = afterReadRes.body as BackendAnnotationStateResponse
+  assert.equal(currentState.revision_number, 2)
+  assert.equal(currentState.sha256, rev2Sha)
+  assert.equal(currentState.review_status, 'approved')
+
+  // Compare historical Rev 1 vs current saved state (Rev 2).
+  const savedDiff = compareRevisionSnapshots(
+    revisionToSnapshot(rev1),
+    annotationStateToSnapshot(currentState),
+  )
+  assert.equal(savedDiff.summary.added_segments, 1)
+  assert.equal(savedDiff.summary.modified_segments, 1)
+  assert.equal(savedDiff.summary.removed_segments, 0)
+  assert.ok(savedDiff.metadata_changes.some((c) => c.field === 'review_status' && c.before === 'In review' && c.after === 'Approved'))
+
+  // Compare historical Rev 1 vs an unsaved local draft.
+  const draftDiff = compareRevisionSnapshots(
+    revisionToSnapshot(rev1),
+    draftToSnapshot({
+      review_status: 'needs_revision',
+      decision: 'trim',
+      timestamp_mode: 'source',
+      summary_note: 'Local draft tweak',
+      notes: 'Shorten ending',
+      labels: ['v1', 'draft'],
+      segments: [],
+    }),
+  )
+  assert.equal(draftDiff.summary.removed_segments, 1)
+  assert.deepEqual(draftDiff.added_labels, ['draft'])
+  assert.ok(draftDiff.metadata_changes.some((c) => c.field === 'decision' && c.before === 'Candidate' && c.after === 'Trim'))
+
+  // Reopen with stale SHA fails with 409; reopen with current SHA appends immutable Rev 3.
+  const staleReopen = await invoke(handler, 'POST', '/api/gamecut/vision-review/candidates/C985/reopen', {
+    expected_sha256: rev1Sha,
+    summary_note: 'Should fail',
+  })
+  assert.equal(staleReopen.status, 409)
+
+  const reopenRes = await invoke(handler, 'POST', '/api/gamecut/vision-review/candidates/C985/reopen', {
+    expected_sha256: rev2Sha,
+    summary_note: 'Reopened for follow-up',
+  })
+  assert.equal(reopenRes.status, 200)
+  const reopenBody = reopenRes.body as { revision_number: number; parent_sha256: string; review_status: string }
+  assert.equal(reopenBody.revision_number, 3)
+  assert.equal(reopenBody.parent_sha256, rev2Sha)
+  assert.equal(reopenBody.review_status, 'in_review')
+
+  const listAfterReopen = await invoke(handler, 'GET', '/api/gamecut/vision-review/candidates/C985/revisions')
+  assert.equal(listAfterReopen.status, 200)
+  assert.deepEqual(
+    (listAfterReopen.body as BackendVisionReviewRevision[]).map((r) => r.revision_number),
+    [3, 2, 1],
+  )
+})
+
 
 
