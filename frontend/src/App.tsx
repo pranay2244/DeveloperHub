@@ -11,6 +11,7 @@ import { CodeAcademyPage } from './pages/CodeAcademyPage'
 import { GameCutPage } from './pages/GameCutPage'
 import { OverviewPage } from './pages/OverviewPage'
 import { healthApi } from './services/apiClient'
+import { analyticsApi } from './services/analyticsApi.ts'
 import { isStatusOnlyUpdate, toBackendStatus } from './services/calendarAdapter.ts'
 import { calendarApi } from './services/calendarApi.ts'
 import {
@@ -21,6 +22,8 @@ import {
 } from './services/codeAcademyAdapter.ts'
 import { codeAcademyApi } from './services/codeAcademyApi.ts'
 import { gameCutApi } from './services/gameCutApi.ts'
+import type { CodeAcademyRunSummary, OverviewSlice } from './services/overviewAdapter.ts'
+import { visionReviewApi, type AdaptedVisionReviewState } from './services/visionReviewApi.ts'
 import {
   calendarRepository,
   todayIsoDate,
@@ -45,7 +48,9 @@ import type {
   WorkflowActivityEvent,
   WorkflowStage,
   WorkflowTemplate,
+  YouTubeAnalyticsBundle,
 } from './types/domain'
+import type { VisionReviewSummary } from './types/visionReview'
 import { formatHashRoute, parseHashRoute } from './utils/routing'
 
 function readInitialRoute(): RouteState {
@@ -79,13 +84,51 @@ export default function App() {
   const [error, setError] = useState('')
 
   const [recordings, setRecordings] = useState<Recording[]>([])
+  const [recordingsError, setRecordingsError] = useState('')
+  const [recordingsLoading, setRecordingsLoading] = useState(false)
+  const [recordingsUpdatedAt, setRecordingsUpdatedAt] = useState<string | null>(null)
   const [games, setGames] = useState<BackendGame[]>([])
   const [projects, setProjects] = useState<Project[]>([])
+  const [projectsError, setProjectsError] = useState('')
+  const [projectsLoading, setProjectsLoading] = useState(false)
+  const [projectsUpdatedAt, setProjectsUpdatedAt] = useState<string | null>(null)
   const [topics, setTopics] = useState<Topic[]>([])
   const [content, setContent] = useState<ContentPiece[]>([])
   const [topicsError, setTopicsError] = useState('')
   const [contentError, setContentError] = useState('')
   const [codeAcademyLoading, setCodeAcademyLoading] = useState(false)
+  const [codeAcademyUpdatedAt, setCodeAcademyUpdatedAt] = useState<string | null>(null)
+  const [visionStateSlice, setVisionStateSlice] = useState<OverviewSlice<AdaptedVisionReviewState>>({
+    data: null,
+    loading: false,
+    error: '',
+    updatedAt: null,
+  })
+  const [reviewsSlice, setReviewsSlice] = useState<
+    OverviewSlice<{ items: VisionReviewSummary[]; total: number }>
+  >({
+    data: null,
+    loading: false,
+    error: '',
+    updatedAt: null,
+  })
+  const [youtubeSlice, setYoutubeSlice] = useState<OverviewSlice<YouTubeAnalyticsBundle>>({
+    data: null,
+    loading: false,
+    error: '',
+    updatedAt: null,
+  })
+  const [runSummarySlice, setRunSummarySlice] = useState<OverviewSlice<CodeAcademyRunSummary>>({
+    data: null,
+    loading: false,
+    error: '',
+    updatedAt: null,
+  })
+  const overviewExtrasSeqRef = useRef(0)
+  const overviewExtrasLoadedRef = useRef(false)
+  const overviewRunsSeqRef = useRef(0)
+  const lastOverviewRunsSigRef = useRef('')
+  const isOverviewPage = route.section === 'global' && route.page === 'overview'
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([])
   const [calendarLoading, setCalendarLoading] = useState(false)
   const [calendarError, setCalendarError] = useState('')
@@ -203,8 +246,130 @@ export default function App() {
     [route, navigate],
   )
 
+  const loadOverviewVisionReview = useCallback(async () => {
+    const seq = overviewExtrasSeqRef.current + 1
+    overviewExtrasSeqRef.current = seq
+    setVisionStateSlice((prev) => ({ ...prev, loading: true, error: '' }))
+    setReviewsSlice((prev) => ({ ...prev, loading: true, error: '' }))
+    const [stateResult, reviewsResult] = await Promise.allSettled([
+      visionReviewApi.getState(),
+      visionReviewApi.listReviews({ limit: 200 }),
+    ])
+    if (seq !== overviewExtrasSeqRef.current) return
+    const now = new Date().toISOString()
+    if (stateResult.status === 'fulfilled') {
+      setVisionStateSlice({ data: stateResult.value, loading: false, error: '', updatedAt: now })
+    } else {
+      const reason = stateResult.reason
+      setVisionStateSlice((prev) => ({
+        ...prev,
+        loading: false,
+        error: reason instanceof Error ? reason.message : 'Could not load Vision Review state.',
+      }))
+    }
+    if (reviewsResult.status === 'fulfilled') {
+      setReviewsSlice({ data: reviewsResult.value, loading: false, error: '', updatedAt: now })
+    } else {
+      const reason = reviewsResult.reason
+      setReviewsSlice((prev) => ({
+        ...prev,
+        loading: false,
+        error: reason instanceof Error ? reason.message : 'Could not load Vision Reviews.',
+      }))
+    }
+  }, [])
+
+  const loadOverviewYouTube = useCallback(async () => {
+    setYoutubeSlice((prev) => ({ ...prev, loading: true, error: '' }))
+    try {
+      const bundle = await analyticsApi.getYouTubeAnalytics({ scope: 'all', periodDays: 56 })
+      setYoutubeSlice({
+        data: bundle,
+        loading: false,
+        error: '',
+        updatedAt: new Date().toISOString(),
+      })
+    } catch (err) {
+      setYoutubeSlice((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Could not load YouTube Analytics.',
+      }))
+    }
+  }, [])
+
+  const loadOverviewRunSummary = useCallback(async (pieces: ContentPiece[]) => {
+    const seq = overviewRunsSeqRef.current + 1
+    overviewRunsSeqRef.current = seq
+    if (!pieces.length) {
+      setRunSummarySlice({
+        data: {
+          totalRuns: 0,
+          statusCounts: {},
+          checkedContentCount: 0,
+          totalContentCount: 0,
+          failedContentCount: 0,
+          isPartial: false,
+        },
+        loading: false,
+        error: '',
+        updatedAt: new Date().toISOString(),
+      })
+      return
+    }
+    const MAX_RUN_SCAN_PIECES = 25
+    const subset = pieces.slice(0, MAX_RUN_SCAN_PIECES)
+    setRunSummarySlice((prev) => ({ ...prev, loading: true, error: '' }))
+    const results = await Promise.allSettled(
+      subset.map((piece) => codeAcademyApi.listAllProductionRuns(piece.id)),
+    )
+    if (seq !== overviewRunsSeqRef.current) return
+    const statusCounts: Record<string, number> = {}
+    let totalRuns = 0
+    let failedContentCount = 0
+    for (const res of results) {
+      if (res.status === 'fulfilled') {
+        totalRuns += res.value.length
+        for (const run of res.value) {
+          const key = (run.status || 'unknown').trim()
+          statusCounts[key] = (statusCounts[key] ?? 0) + 1
+        }
+      } else {
+        failedContentCount += 1
+      }
+    }
+    if (failedContentCount === results.length && results.length > 0) {
+      setRunSummarySlice((prev) => ({
+        ...prev,
+        loading: false,
+        error: 'Could not load production runs from CodeAcademy.',
+      }))
+      return
+    }
+    setRunSummarySlice({
+      data: {
+        totalRuns,
+        statusCounts,
+        checkedContentCount: subset.length,
+        totalContentCount: pieces.length,
+        failedContentCount,
+        isPartial: pieces.length > subset.length,
+      },
+      loading: false,
+      error: '',
+      updatedAt: new Date().toISOString(),
+    })
+  }, [])
+
+  const loadOverviewExtras = useCallback(async () => {
+    overviewExtrasLoadedRef.current = true
+    await Promise.allSettled([loadOverviewVisionReview(), loadOverviewYouTube()])
+  }, [loadOverviewVisionReview, loadOverviewYouTube])
+
   const refresh = useCallback(async () => {
     setIsRefreshing(true)
+    setRecordingsLoading(true)
+    setProjectsLoading(true)
     setCodeAcademyLoading(true)
     setError('')
     try {
@@ -217,6 +382,7 @@ export default function App() {
           codeAcademyApi.listAllContentPieces(),
         ])
 
+      const now = new Date().toISOString()
       const gameTitleById = new Map<number, string>()
       if (gamesResult.status === 'fulfilled') {
         setGames(gamesResult.value)
@@ -229,8 +395,15 @@ export default function App() {
       try {
         const projectList = await gameCutApi.listAllProjects({}, gameTitleById)
         setProjects(projectList)
-      } catch {
+        setProjectsError('')
+        setProjectsUpdatedAt(now)
+      } catch (projErr) {
         projectsFailed = true
+        setProjectsError(
+          projErr instanceof Error ? projErr.message : 'Could not load GameCut projects.',
+        )
+      } finally {
+        setProjectsLoading(false)
       }
 
       let degradedMessage = ''
@@ -251,11 +424,22 @@ export default function App() {
         setHealthChecked(true)
       }
 
-      if (recordingsResult.status === 'fulfilled') setRecordings(recordingsResult.value)
+      if (recordingsResult.status === 'fulfilled') {
+        setRecordings(recordingsResult.value)
+        setRecordingsError('')
+        setRecordingsUpdatedAt(now)
+      } else {
+        const reason = recordingsResult.reason
+        setRecordingsError(
+          reason instanceof Error ? reason.message : 'Could not load GameCut recordings.',
+        )
+      }
+      setRecordingsLoading(false)
 
       if (topicsResult.status === 'fulfilled') {
         setTopics(topicsResult.value)
         setTopicsError('')
+        setCodeAcademyUpdatedAt(now)
       } else {
         const reason = topicsResult.reason
         setTopicsError(reason instanceof Error ? reason.message : 'Could not load topics.')
@@ -264,6 +448,7 @@ export default function App() {
       if (contentResult.status === 'fulfilled') {
         setContent(contentResult.value)
         setContentError('')
+        setCodeAcademyUpdatedAt(now)
         setSelectedContentId((prev) =>
           prev !== null && contentResult.value.some((item) => item.id === prev) ? prev : null,
         )
@@ -293,6 +478,24 @@ export default function App() {
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  useEffect(() => {
+    if (!isOverviewPage || overviewExtrasLoadedRef.current) return
+    void loadOverviewExtras()
+  }, [isOverviewPage, loadOverviewExtras])
+
+  useEffect(() => {
+    if (!isOverviewPage || !healthResolved || codeAcademyLoading || contentError) return
+    const sig = content.map((item) => `${item.id}:${item.updated_at ?? ''}`).join('|')
+    if (lastOverviewRunsSigRef.current === sig) return
+    lastOverviewRunsSigRef.current = sig
+    void loadOverviewRunSummary(content)
+  }, [isOverviewPage, healthResolved, codeAcademyLoading, contentError, content, loadOverviewRunSummary])
+
+  const handleRefreshOverview = useCallback(async () => {
+    lastOverviewRunsSigRef.current = ''
+    await Promise.allSettled([refresh(), loadOverviewExtras()])
+  }, [refresh, loadOverviewExtras])
 
   const loadCalendarEvents = useCallback(
     async (
@@ -828,13 +1031,37 @@ export default function App() {
       {route.section === 'global' && route.page === 'overview' ? (
         <OverviewPage
           activeService={activeService}
+          isMockMode={isMockMode}
           gameCutState={gameCutState}
           codeAcademyState={codeAcademyState}
+          isRefreshing={isRefreshing}
           recordings={recordings}
+          recordingsError={recordingsError}
+          recordingsLoading={recordingsLoading}
+          recordingsUpdatedAt={recordingsUpdatedAt}
           projects={projects}
+          projectsError={projectsError}
+          projectsLoading={projectsLoading}
+          projectsUpdatedAt={projectsUpdatedAt}
           topics={topics}
+          topicsError={topicsError}
+          topicsLoading={codeAcademyLoading}
           content={content}
+          contentError={contentError}
+          contentLoading={codeAcademyLoading}
+          codeAcademyUpdatedAt={codeAcademyUpdatedAt}
           calendarEvents={calendarEvents}
+          calendarLoading={calendarLoading}
+          calendarError={calendarError}
+          visionStateSlice={visionStateSlice}
+          reviewsSlice={reviewsSlice}
+          youtubeSlice={youtubeSlice}
+          runSummarySlice={runSummarySlice}
+          onRefresh={() => void handleRefreshOverview()}
+          onRetryVisionReview={() => void loadOverviewVisionReview()}
+          onRetryYouTube={() => void loadOverviewYouTube()}
+          onRetryRuns={() => void loadOverviewRunSummary(content)}
+          onRetryCalendar={() => void loadCalendarEvents(calendarMode, effectiveCalendarRange)}
           onNavigate={navigate}
           onQuickCreateTopic={openNewTopic}
           onQuickCreateContent={openNewContent}

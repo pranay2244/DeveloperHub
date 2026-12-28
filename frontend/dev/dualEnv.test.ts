@@ -122,6 +122,22 @@ import {
   getCalendarStorageKey,
   getUpcomingEvents,
 } from '../src/services/calendarRepository.ts'
+import {
+  buildOverviewActivity,
+  computeCodeAcademyStats,
+  computeGameCutStats,
+  computeVisionReviewStats,
+  computeYouTubeSummary,
+  formatCalendarScope,
+  getLatestTimestamp,
+} from '../src/services/overviewAdapter.ts'
+import type {
+  CalendarEvent,
+  Project,
+  Recording,
+  YouTubeAnalyticsBundle,
+} from '../src/types/domain.ts'
+import type { CandidateView, VisionReviewSummary } from '../src/types/visionReview.ts'
 
 function invoke(
   handler: ReturnType<typeof createMockApiHandler>,
@@ -5228,6 +5244,615 @@ test('mock CodeAcademy API validates content topic moves, run timestamps, and re
   // Deleting topicB cascades content, run, workflow, and activity events.
   assert.equal((await invoke(handler, 'DELETE', `/api/codeacademy/topics/${topicBId}`)).status, 204)
   assert.equal((await invoke(handler, 'GET', `/api/codeacademy/workflows/${wf.id}/activity`)).status, 404)
+})
+
+// ---------------------------------------------------------------------------
+// Phase 7, Step 9: Overview dashboard aggregation & failure-isolation tests
+// ---------------------------------------------------------------------------
+
+function makeOverviewCandidate(overrides: Partial<CandidateView> = {}): CandidateView {
+  return {
+    id: 1,
+    candidate_key: 'cand_alpha',
+    recording_id: 10,
+    project_id: 2,
+    deliverable_id: null,
+    gameplay_event_id: null,
+    title: 'Boss phase clip',
+    summary: null,
+    review_status: 'pending',
+    decision: 'unreviewed',
+    source_start_seconds: 12,
+    source_end_seconds: 45,
+    review_clip_rel_path: null,
+    thumbnail_rel_path: null,
+    current_revision_number: 1,
+    current_sha256: 'abc123',
+    annotation_rel_path: null,
+    recording: null,
+    project: null,
+    deliverable: null,
+    created_at: '2026-12-20T10:00:00Z',
+    updated_at: '2026-12-21T10:00:00Z',
+    recording_filename: 'boss.mp4',
+    clip_url: '/api/gamecut/vision-review/media/candidates/cand_alpha/clip',
+    thumbnail_url: null,
+    recording_media_url: '/api/gamecut/vision-review/media/recordings/10',
+    clip_offset_seconds: 12,
+    has_dedicated_clip: false,
+    window_start_seconds: 12,
+    window_end_seconds: 45,
+    window_duration_seconds: 33,
+    ...overrides,
+  }
+}
+
+function makeOverviewReview(overrides: Partial<VisionReviewSummary> = {}): VisionReviewSummary {
+  return {
+    id: 101,
+    name: 'Act 1 Cut Review',
+    instructions: null,
+    ai_review_enabled: true,
+    ai_analysis_status: 'idle',
+    ai_analysis_error: null,
+    lifecycle_status: 'in_review',
+    project_id: 2,
+    deliverable_id: null,
+    production_id: null,
+    render_status: 'not_started',
+    render_output_path: null,
+    scheduled_upload_at: null,
+    current_revision_number: 2,
+    current_revision_sha256: 'sha256-rev2',
+    recording_count: 1,
+    proposed_edit_count: 4,
+    approved_edit_count: 1,
+    rejected_edit_count: 0,
+    pending_edit_count: 3,
+    approval_progress_pct: 25,
+    created_at: '2026-12-22T08:00:00Z',
+    updated_at: '2026-12-24T09:00:00Z',
+    ...overrides,
+  }
+}
+
+test('computeGameCutStats aggregates recordings, projects, deliverables, and handles null/empty slices', () => {
+  assert.equal(computeGameCutStats(null, null), null)
+
+  const empty = computeGameCutStats([], [])
+  assert.ok(empty)
+  assert.equal(empty.totalRecordings, 0)
+  assert.equal(empty.totalProjects, 0)
+  assert.equal(empty.totalDeliverables, 0)
+
+  const recordings: Recording[] = [
+    {
+      id: 1,
+      filename: 'hdr_boss.mkv',
+      availability: 'available',
+      file_verified: true,
+      hdr: { type: 'HDR10' },
+      video: { height: 2160 },
+    },
+    {
+      id: 2,
+      filename: 'old_run.mp4',
+      availability: 'missing',
+      file_verified: false,
+    },
+    {
+      id: 3,
+      filename: 'drive_b.mp4',
+      availability: 'offline',
+      file_verified: true,
+      hdr: { type: 'HLG' },
+    },
+  ]
+
+  const projects: Project[] = [
+    {
+      id: 10,
+      name: 'Boss Guide',
+      recordings_count: 2,
+      status: 'active',
+      deliverables: [
+        {
+          id: 1,
+          project_id: 10,
+          title: 'Main Video',
+          deliverable_type: 'long_form',
+          lifecycle: 'published',
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-02T00:00:00Z',
+        } as unknown as NonNullable<Project['deliverables']>[number],
+        {
+          id: 2,
+          project_id: 10,
+          title: 'Teaser Short',
+          deliverable_type: 'short',
+          lifecycle: 'draft',
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-02T00:00:00Z',
+        } as unknown as NonNullable<Project['deliverables']>[number],
+      ],
+    },
+    {
+      id: 11,
+      name: 'Archive Run',
+      recordings_count: 1,
+      status: 'completed',
+    },
+  ]
+
+  const stats = computeGameCutStats(recordings, projects)
+  assert.ok(stats)
+  assert.equal(stats.totalRecordings, 3)
+  assert.equal(stats.hdrCount, 2)
+  assert.equal(stats.availableCount, 1)
+  assert.equal(stats.verifiedCount, 2)
+  assert.equal(stats.missingOrOfflineCount, 2)
+  assert.equal(stats.totalProjects, 2)
+  assert.deepEqual(stats.projectStatusCounts, { active: 1, completed: 1 })
+  assert.equal(stats.totalDeliverables, 2)
+  assert.equal(stats.publishedDeliverables, 1)
+
+  // Partial slice: recordings unavailable, projects still reported honestly.
+  const partial = computeGameCutStats(null, projects)
+  assert.ok(partial)
+  assert.equal(partial.totalRecordings, 0)
+  assert.equal(partial.totalProjects, 2)
+})
+
+test('computeVisionReviewStats summarizes reviews, candidates, AI activity, truncation, and partial failures', () => {
+  assert.equal(computeVisionReviewStats(null, null), null)
+
+  const candidates = [
+    makeOverviewCandidate({ candidate_key: 'c1', review_status: 'pending' }),
+    makeOverviewCandidate({ candidate_key: 'c2', review_status: 'approved' }),
+    makeOverviewCandidate({ candidate_key: 'c3', review_status: 'needs_revision' }),
+  ]
+
+  const reviews = [
+    makeOverviewReview({
+      id: 1,
+      name: 'Low Priority Draft',
+      lifecycle_status: 'draft',
+      pending_edit_count: 1,
+      ai_analysis_status: 'idle',
+      updated_at: '2026-12-23T12:00:00Z',
+    }),
+    makeOverviewReview({
+      id: 2,
+      name: 'High Pending Review',
+      lifecycle_status: 'in_review',
+      pending_edit_count: 5,
+      ai_analysis_status: 'running',
+      updated_at: '2026-12-24T12:00:00Z',
+    }),
+    makeOverviewReview({
+      id: 3,
+      name: 'Approved Review',
+      lifecycle_status: 'approved',
+      pending_edit_count: 0,
+      ai_analysis_status: 'completed',
+      updated_at: '2026-12-25T12:00:00Z',
+    }),
+    makeOverviewReview({
+      id: 4,
+      name: 'Queued AI Review',
+      lifecycle_status: 'queued_for_ai',
+      pending_edit_count: 0,
+      ai_analysis_status: 'queued',
+      updated_at: '2026-12-26T12:00:00Z',
+    }),
+  ]
+
+  const stats = computeVisionReviewStats(
+    {
+      candidates,
+      status_counts: { pending: 2, in_review: 1, needs_revision: 1, approved: 4 },
+      total_candidates: 8,
+      media_roots_configured: 2,
+    },
+    { items: reviews, total: 12 },
+  )
+
+  assert.ok(stats)
+  assert.equal(stats.totalCandidates, 8)
+  assert.equal(stats.pendingCandidates, 4)
+  assert.equal(stats.mediaRootsConfigured, 2)
+  assert.equal(stats.totalReviews, 12)
+  assert.equal(stats.reviewsTruncated, true)
+  assert.equal(stats.activeReviewsCount, 3)
+  assert.equal(stats.pendingEditsTotal, 6)
+  assert.equal(stats.aiActiveReviews, 2)
+  assert.deepEqual(stats.reviewLifecycleCounts, {
+    draft: 1,
+    in_review: 1,
+    approved: 1,
+    queued_for_ai: 1,
+  })
+  // Sorted by pending_edit_count desc, then updated_at desc.
+  assert.deepEqual(
+    stats.pendingReviews.map((r) => r.id),
+    [2, 1, 4],
+  )
+  assert.deepEqual(
+    stats.pendingCandidateItems.map((c) => c.candidate_key),
+    ['c1', 'c3'],
+  )
+
+  // Partial input: state API unavailable, reviews API succeeded.
+  const onlyReviews = computeVisionReviewStats(null, { items: [reviews[1]], total: 1 })
+  assert.ok(onlyReviews)
+  assert.equal(onlyReviews.totalCandidates, 0)
+  assert.equal(onlyReviews.totalReviews, 1)
+  assert.equal(onlyReviews.reviewsTruncated, false)
+})
+
+test('computeCodeAcademyStats tracks topics, content statuses, and partial run summaries', () => {
+  assert.equal(computeCodeAcademyStats(null, null, null), null)
+
+  const topics: Topic[] = [
+    {
+      id: 1,
+      title: 'TypeScript',
+      description: null,
+      status: 'active',
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-02T00:00:00Z',
+    },
+    {
+      id: 2,
+      title: 'Old Series',
+      description: null,
+      status: 'archived',
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-02T00:00:00Z',
+    },
+  ]
+
+  const content: ContentPiece[] = [
+    {
+      id: 10,
+      topic_id: 1,
+      title: 'Generics Deep Dive',
+      description: null,
+      content_type: 'long_form_video',
+      status: 'in_production',
+      created_at: '2026-12-03T00:00:00Z',
+      updated_at: '2026-12-04T00:00:00Z',
+    },
+    {
+      id: 11,
+      topic_id: 1,
+      title: 'Utility Types Short',
+      description: null,
+      content_type: 'short_video',
+      status: 'published',
+      created_at: '2026-12-03T00:00:00Z',
+      updated_at: '2026-12-05T00:00:00Z',
+    },
+    {
+      id: 12,
+      topic_id: 1,
+      title: 'Narrowing',
+      description: null,
+      content_type: 'long_form_video',
+      status: 'in_production',
+      created_at: '2026-12-03T00:00:00Z',
+      updated_at: '2026-12-06T00:00:00Z',
+    },
+  ]
+
+  const stats = computeCodeAcademyStats(topics, content, {
+    totalRuns: 4,
+    statusCounts: { in_progress: 2, completed: 2 },
+    checkedContentCount: 25,
+    totalContentCount: 30,
+    failedContentCount: 1,
+    isPartial: true,
+  })
+
+  assert.ok(stats)
+  assert.equal(stats.totalTopics, 2)
+  assert.equal(stats.activeTopics, 1)
+  assert.equal(stats.totalContent, 3)
+  assert.equal(stats.inProductionCount, 2)
+  assert.equal(stats.publishedCount, 1)
+  assert.deepEqual(stats.contentStatusCounts, { in_production: 2, published: 1 })
+  assert.equal(stats.runSummary?.isPartial, true)
+  assert.equal(stats.runSummary?.failedContentCount, 1)
+})
+
+test('computeYouTubeSummary aggregates cached metrics honestly without fabricating zeros', () => {
+  assert.equal(computeYouTubeSummary(null), null)
+
+  const unconfigured: YouTubeAnalyticsBundle = {
+    configured: false,
+    scope: 'all',
+    period_days: 56,
+    cache_ttl_seconds: 7200,
+    cache_status: 'unconfigured',
+    is_stale: false,
+    last_fetched_at: null,
+    missing_prerequisites: ['YOUTUBE_OAUTH_CLIENT_ID', 'YOUTUBE_CHANNELS_JSON'],
+    channels: [],
+    error_code: null,
+    error_message: null,
+  }
+
+  const setupStats = computeYouTubeSummary(unconfigured)
+  assert.ok(setupStats)
+  assert.equal(setupStats.configured, false)
+  assert.deepEqual(setupStats.missingPrerequisites, [
+    'YOUTUBE_OAUTH_CLIENT_ID',
+    'YOUTUBE_CHANNELS_JSON',
+  ])
+  assert.equal(setupStats.totalViews, null)
+  assert.equal(setupStats.totalWatchTimeMinutes, null)
+  assert.equal(setupStats.totalNetSubscribers, null)
+
+  const configuredBundle: YouTubeAnalyticsBundle = {
+    configured: true,
+    scope: 'all',
+    period_days: 56,
+    cache_ttl_seconds: 7200,
+    cache_status: 'stale',
+    is_stale: true,
+    last_fetched_at: '2026-12-27T10:00:00Z',
+    missing_prerequisites: [],
+    error_code: 'quota_exceeded',
+    error_message: 'Showing last cached snapshot',
+    channels: [
+      {
+        channel_key: 'gc',
+        label: 'GameCut',
+        service_scope: 'gamecut',
+        youtube_channel_id: 'UC1',
+        channel_title: 'GameCut Official',
+        custom_url: '@gamecut',
+        period_days: 56,
+        period_start: '2026-11-01',
+        period_end: '2026-12-27',
+        cache_status: 'stale',
+        is_stale: true,
+        fetched_at: '2026-12-27T10:00:00Z',
+        next_refresh_at: '2026-12-27T12:00:00Z',
+        source: 'cache',
+        metrics: {
+          views: 12000,
+          watch_time_minutes: 4500,
+          average_view_duration_seconds: 180,
+          subscribers_gained: 120,
+          subscribers_lost: 20,
+          net_subscribers: null,
+          subscriber_count_total: 5000,
+          video_count_total: 40,
+          total_view_count: 150000,
+          unavailable_metrics: ['net_subscribers'],
+        },
+        daily_series: [],
+        error_code: null,
+        error_message: null,
+      },
+      {
+        channel_key: 'ca',
+        label: 'CodeAcademy',
+        service_scope: 'codeacademy',
+        youtube_channel_id: 'UC2',
+        channel_title: 'CodeAcademy',
+        custom_url: '@codeacademy',
+        period_days: 56,
+        period_start: '2026-11-01',
+        period_end: '2026-12-27',
+        cache_status: 'fresh',
+        is_stale: false,
+        fetched_at: '2026-12-27T10:00:00Z',
+        next_refresh_at: '2026-12-27T12:00:00Z',
+        source: 'api',
+        metrics: {
+          views: 3000,
+          watch_time_minutes: null,
+          average_view_duration_seconds: null,
+          subscribers_gained: 40,
+          subscribers_lost: 5,
+          net_subscribers: null,
+          subscriber_count_total: 1200,
+          video_count_total: 25,
+          total_view_count: 35000,
+          unavailable_metrics: ['watch_time_minutes', 'net_subscribers'],
+        },
+        daily_series: [],
+        error_code: null,
+        error_message: null,
+      },
+    ],
+  }
+
+  const cachedStats = computeYouTubeSummary(configuredBundle)
+  assert.ok(cachedStats)
+  assert.equal(cachedStats.configured, true)
+  assert.equal(cachedStats.isStale, true)
+  assert.equal(cachedStats.channelCount, 2)
+  assert.equal(cachedStats.channelsWithMetrics, 2)
+  assert.equal(cachedStats.totalViews, 15000)
+  assert.equal(cachedStats.totalWatchTimeMinutes, 4500)
+  assert.equal(cachedStats.totalNetSubscribers, null)
+  assert.equal(cachedStats.errorCode, 'quota_exceeded')
+})
+
+test('buildOverviewActivity sorts newest-first across all modules and generates valid deep-link routes', () => {
+  const items = buildOverviewActivity({
+    reviews: [
+      makeOverviewReview({ id: 7, name: 'Review Seven', updated_at: '2026-12-28T05:00:00Z' }),
+    ],
+    candidates: [
+      makeOverviewCandidate({
+        candidate_key: 'boss_kill_01',
+        title: 'Boss Kill',
+        updated_at: '2026-12-28T04:00:00Z',
+      }),
+    ],
+    projects: [
+      {
+        id: 42,
+        name: 'Elden Guide',
+        recordings_count: 3,
+        status: 'active',
+        updated_at: '2026-12-28T03:00:00Z',
+      },
+    ],
+    recordings: [
+      {
+        id: 9,
+        filename: 'capture_09.mkv',
+        video: { height: 1440 },
+        hdr: { type: 'HDR10' },
+        availability: 'available',
+        updated_at: '2026-12-28T02:00:00Z',
+      },
+    ],
+    content: [
+      {
+        id: 5,
+        topic_id: 1,
+        title: 'Async Patterns',
+        description: null,
+        content_type: 'long_form_video',
+        status: 'scripting',
+        created_at: '2026-12-27T01:00:00Z',
+        updated_at: '2026-12-28T01:00:00Z',
+      },
+    ],
+    topics: [
+      {
+        id: 1,
+        title: 'TypeScript Track',
+        description: null,
+        status: 'active',
+        created_at: '2026-12-26T00:00:00Z',
+        updated_at: '2026-12-27T12:00:00Z',
+      },
+    ],
+    limit: 5,
+  })
+
+  assert.equal(items.length, 5)
+  assert.deepEqual(
+    items.map((item) => item.kind),
+    ['review', 'candidate', 'project', 'recording', 'content'],
+  )
+
+  // Verify deep-link route formatting & parsing round-trip.
+  assert.equal(formatHashRoute(items[0].route), '#/gamecut/vision-review/reviews/7')
+  assert.deepEqual(
+    parseHashRoute(formatHashRoute(items[0].route)),
+    { ...items[0].route, candidateId: undefined, deliverableId: undefined, projectId: undefined },
+  )
+  assert.equal(formatHashRoute(items[1].route), '#/gamecut/vision-review/boss_kill_01')
+  assert.deepEqual(
+    parseHashRoute(formatHashRoute(items[1].route)),
+    { ...items[1].route, reviewId: undefined, deliverableId: undefined, projectId: undefined },
+  )
+  assert.equal(formatHashRoute(items[2].route), '#/gamecut/projects?project=42')
+  assert.deepEqual(
+    parseHashRoute(formatHashRoute(items[2].route)),
+    { ...items[2].route, candidateId: undefined, reviewId: undefined, deliverableId: undefined },
+  )
+  assert.equal(formatHashRoute(items[3].route), '#/gamecut/recordings')
+  assert.equal(formatHashRoute(items[4].route), '#/codeacademy/content')
+})
+
+test('getLatestTimestamp and formatCalendarScope handle edge cases cleanly', () => {
+  assert.equal(getLatestTimestamp([null, undefined, 'invalid-date']), null)
+  assert.equal(
+    getLatestTimestamp([
+      '2026-12-20T08:00:00Z',
+      '2026-12-28T06:00:00Z',
+      null,
+      '2026-12-25T12:00:00Z',
+    ]),
+    '2026-12-28T06:00:00Z',
+  )
+
+  const baseEvent: CalendarEvent = {
+    id: 'ev-1',
+    title: 'Sync',
+    service: 'developerhub',
+    event_type: 'reminder',
+    date: '2026-12-29',
+    start_time: '09:00',
+    end_time: '10:00',
+    all_day: false,
+    status: 'planned',
+    linked_entity: '',
+    notes: '',
+    created_at: '2026-12-28T00:00:00Z',
+    updated_at: '2026-12-28T00:00:00Z',
+  }
+  assert.equal(formatCalendarScope(baseEvent), 'DeveloperHub')
+  assert.equal(formatCalendarScope({ ...baseEvent, service: 'gamecut' }), 'GameCut')
+  assert.equal(formatCalendarScope({ ...baseEvent, service: 'codeacademy' }), 'CodeAcademy')
+})
+
+test('Overview backend endpoints isolate partial failures without falling back to mock data', async () => {
+  const originalFetch = globalThis.fetch
+  const handler = createMockApiHandler()
+
+  // Verify mock endpoints return live structures for Overview consumption.
+  const [healthRes, stateRes, reviewsRes, ytRes, topicsRes, contentRes] = await Promise.all([
+    invoke(handler, 'GET', '/api/health'),
+    invoke(handler, 'GET', '/api/gamecut/vision-review/state'),
+    invoke(handler, 'GET', '/api/gamecut/vision-review/reviews?limit=200'),
+    invoke(handler, 'GET', '/api/analytics/youtube?scope=all&period_days=56'),
+    invoke(handler, 'GET', '/api/codeacademy/topics'),
+    invoke(handler, 'GET', '/api/codeacademy/content-pieces'),
+  ])
+
+  assert.equal(healthRes.status, 200)
+  assert.equal(stateRes.status, 200)
+  assert.equal(reviewsRes.status, 200)
+  assert.equal(ytRes.status, 200)
+  assert.equal(topicsRes.status, 200)
+  assert.equal(contentRes.status, 200)
+
+  // Verify partial failure propagation: if Analytics fails (503), Vision Review still succeeds,
+  // and neither silently falls back to mock fixtures.
+  globalThis.fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.includes('/api/analytics/youtube')) {
+      return new Response(JSON.stringify({ detail: 'Analytics service offline' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (url.includes('/api/gamecut/vision-review/reviews')) {
+      return new Response(JSON.stringify(reviewsRes.body), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return new Response(JSON.stringify({ detail: 'Not found' }), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+
+  try {
+    const [ytResult, reviewsResult] = await Promise.allSettled([
+      analyticsApi.getYouTubeAnalytics({ scope: 'all', periodDays: 56 }),
+      visionReviewApi.listReviews({ limit: 200 }),
+    ])
+
+    assert.equal(ytResult.status, 'rejected')
+    assert.ok(ytResult.reason instanceof ApiError)
+    assert.equal(ytResult.reason.status, 503)
+    assert.equal(reviewsResult.status, 'fulfilled')
+    assert.ok(Array.isArray(reviewsResult.value.items))
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })
 
 
