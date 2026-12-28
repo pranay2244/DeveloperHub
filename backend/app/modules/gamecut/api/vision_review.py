@@ -48,7 +48,7 @@ def _build_media_response(
         status_code = status.HTTP_206_PARTIAL_CONTENT
         headers["Content-Range"] = f"bytes {byte_range.start}-{byte_range.end}/{media.file_size}"
 
-    if request.method == "HEAD":
+    if request.method == "HEAD" or byte_range.content_length == 0:
         return Response(status_code=status_code, media_type=media.media_type, headers=headers)
 
     return StreamingResponse(

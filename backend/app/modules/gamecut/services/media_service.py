@@ -184,7 +184,9 @@ def resolve_candidate_media(
 def parse_byte_range(range_header: str | None, file_size: int) -> ByteRange:
     """Parse a single RFC 9110 HTTP byte Range header against file_size."""
     if not range_header:
-        return ByteRange(start=0, end=max(file_size - 1, 0), is_partial=False)
+        if file_size == 0:
+            return ByteRange(start=0, end=-1, is_partial=False)
+        return ByteRange(start=0, end=file_size - 1, is_partial=False)
 
     match = _RANGE_HEADER_RE.fullmatch(range_header.strip())
     if match is None:

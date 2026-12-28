@@ -20,7 +20,7 @@ _candidate_locks: dict[str, threading.Lock] = {}
 
 
 def get_candidate_lock(candidate_key: str) -> threading.Lock:
-    """Return a per-candidate threading lock to serialize local concurrent updates."""
+    """Return a process-local lock for a candidate; requires a single backend worker process."""
     with _locks_guard:
         lock = _candidate_locks.get(candidate_key)
         if lock is None:

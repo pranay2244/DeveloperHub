@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings
 from app.db.session import get_db
 from app.main import create_app
+from app.modules.gamecut.models import VisionReviewCandidate
 from app.modules.gamecut.services import annotation_store
 
 
@@ -72,6 +73,129 @@ def test_review_state_includes_candidates_recordings_and_links(client: TestClien
     assert data["candidates"][0]["deliverable"]["id"] == deliverable["id"]
     assert data["recordings"][0]["id"] == recording["id"]
     assert data["media_roots_configured"] == 1
+
+
+def test_review_state_filters_status_counts_and_uses_true_total_over_cap(
+    client: TestClient,
+    db_session_factory: sessionmaker[Session],
+) -> None:
+    proj_a = client.post(
+        "/api/gamecut/projects",
+        json={"name": "Project A", "status": "in_review"},
+    ).json()
+    proj_b = client.post(
+        "/api/gamecut/projects",
+        json={"name": "Project B", "status": "in_review"},
+    ).json()
+    rec_1 = client.post(
+        "/api/gamecut/recordings",
+        json={"filename": "r1.mp4", "relative_path": "r1.mp4", "duration_seconds": 60.0},
+    ).json()
+    rec_2 = client.post(
+        "/api/gamecut/recordings",
+        json={"filename": "r2.mp4", "relative_path": "r2.mp4", "duration_seconds": 60.0},
+    ).json()
+
+    # Seed 205 candidates total:
+    # - proj_a + rec_1: 199 pending, 3 approved (202 total, exceeds 200 cap)
+    # - proj_a + rec_2: 1 in_review
+    # - proj_b + rec_1: 2 rejected
+    with db_session_factory() as db:
+        rows: list[VisionReviewCandidate] = []
+        for idx in range(199):
+            rows.append(
+                VisionReviewCandidate(
+                    candidate_key=f"PA_R1_P_{idx:03d}",
+                    recording_id=rec_1["id"],
+                    project_id=proj_a["id"],
+                    title=f"Pending {idx}",
+                    review_status="pending",
+                    decision="candidate",
+                )
+            )
+        for idx in range(3):
+            rows.append(
+                VisionReviewCandidate(
+                    candidate_key=f"PA_R1_A_{idx}",
+                    recording_id=rec_1["id"],
+                    project_id=proj_a["id"],
+                    title=f"Approved {idx}",
+                    review_status="approved",
+                    decision="keep",
+                )
+            )
+        rows.append(
+            VisionReviewCandidate(
+                candidate_key="PA_R2_IR_0",
+                recording_id=rec_2["id"],
+                project_id=proj_a["id"],
+                title="In Review",
+                review_status="in_review",
+                decision="candidate",
+            )
+        )
+        for idx in range(2):
+            rows.append(
+                VisionReviewCandidate(
+                    candidate_key=f"PB_R1_RJ_{idx}",
+                    recording_id=rec_1["id"],
+                    project_id=proj_b["id"],
+                    title=f"Rejected {idx}",
+                    review_status="rejected",
+                    decision="remove",
+                )
+            )
+        db.add_all(rows)
+        db.commit()
+
+    # Unfiltered: candidate list capped at 200, total_candidates and status_counts reflect all 205.
+    all_state = client.get("/api/gamecut/vision-review/state")
+    assert all_state.status_code == 200
+    all_data = all_state.json()
+    assert len(all_data["candidates"]) == 200
+    assert all_data["total_candidates"] == 205
+    assert all_data["status_counts"] == {
+        "pending": 199,
+        "approved": 3,
+        "in_review": 1,
+        "rejected": 2,
+    }
+
+    # Filter by project_id only.
+    proj_a_state = client.get(
+        "/api/gamecut/vision-review/state",
+        params={"project_id": proj_a["id"]},
+    ).json()
+    assert len(proj_a_state["candidates"]) == 200
+    assert proj_a_state["total_candidates"] == 203
+    assert proj_a_state["status_counts"] == {"pending": 199, "approved": 3, "in_review": 1}
+
+    # Filter by recording_id only.
+    rec_2_state = client.get(
+        "/api/gamecut/vision-review/state",
+        params={"recording_id": rec_2["id"]},
+    ).json()
+    assert len(rec_2_state["candidates"]) == 1
+    assert rec_2_state["total_candidates"] == 1
+    assert rec_2_state["status_counts"] == {"in_review": 1}
+
+    # Combined project_id + recording_id filter.
+    combined_state = client.get(
+        "/api/gamecut/vision-review/state",
+        params={"project_id": proj_a["id"], "recording_id": rec_1["id"]},
+    ).json()
+    assert len(combined_state["candidates"]) == 200
+    assert combined_state["total_candidates"] == 202
+    assert combined_state["status_counts"] == {"pending": 199, "approved": 3}
+
+    # Project with smaller count and no rejected leakage from other projects.
+    proj_b_state = client.get(
+        "/api/gamecut/vision-review/state",
+        params={"project_id": proj_b["id"]},
+    ).json()
+    assert len(proj_b_state["candidates"]) == 2
+    assert proj_b_state["total_candidates"] == 2
+    assert proj_b_state["status_counts"] == {"rejected": 2}
 
 
 def test_annotation_create_update_validation_backup_and_revisions(
@@ -336,6 +460,51 @@ def test_media_streaming_range_requests_and_errors(
         )
         assert r416.status_code == 416, bad_range
         assert r416.headers["content-range"] == f"bytes */{len(payload)}"
+
+
+def test_zero_byte_media_get_head_and_range(
+    client: TestClient,
+    test_media_root: Path,
+) -> None:
+    empty_file = test_media_root / "empty.mp4"
+    empty_file.write_bytes(b"")
+
+    _, _, recording, _ = _setup_recording_and_candidate(
+        client,
+        filename="empty.mp4",
+        relative_path="empty.mp4",
+        candidate_key="C_EMPTY",
+        review_clip_rel_path="empty.mp4",
+    )
+
+    get_resp = client.get(f"/api/gamecut/vision-review/media/recordings/{recording['id']}")
+    assert get_resp.status_code == 200
+    assert get_resp.content == b""
+    assert get_resp.headers["content-length"] == "0"
+    assert get_resp.headers["accept-ranges"] == "bytes"
+
+    head_resp = client.head(f"/api/gamecut/vision-review/media/recordings/{recording['id']}")
+    assert head_resp.status_code == 200
+    assert head_resp.content == b""
+    assert head_resp.headers["content-length"] == get_resp.headers["content-length"]
+    assert head_resp.headers["accept-ranges"] == get_resp.headers["accept-ranges"]
+    assert head_resp.headers["content-type"] == get_resp.headers["content-type"]
+    assert head_resp.headers["content-disposition"] == get_resp.headers["content-disposition"]
+
+    for range_hdr in ("bytes=0-0", "bytes=0-", "bytes=-1", "bytes=-0", "bytes=-", "items=0-1"):
+        r416 = client.get(
+            f"/api/gamecut/vision-review/media/recordings/{recording['id']}",
+            headers={"Range": range_hdr},
+        )
+        assert r416.status_code == 416, range_hdr
+        assert r416.headers["content-range"] == "bytes */0"
+
+    clip_r416 = client.get(
+        "/api/gamecut/vision-review/media/candidates/C_EMPTY/clip",
+        headers={"Range": "bytes=0-0"},
+    )
+    assert clip_r416.status_code == 416
+    assert clip_r416.headers["content-range"] == "bytes */0"
 
 
 def test_media_security_traversal_missing_file_and_offline_volume(

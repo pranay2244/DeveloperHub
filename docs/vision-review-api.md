@@ -53,12 +53,13 @@ Base prefix: **`/api/gamecut/vision-review`** (mounted inside the unified Develo
 
 ## Atomic Writes, Backups & Corruption Protection
 
-1. Candidate updates are serialized per `candidate_key` via an in-process lock.
-2. When replacing an existing file, its exact prior bytes are backed up atomically under `backups/<candidate_key>/` before replacement.
-3. The canonical JSON payload is hashed with SHA-256 and saved as an immutable snapshot under `revisions/<candidate_key>/`.
-4. The active annotation file is replaced using `NamedTemporaryFile` (same directory) → `flush()` → `os.fsync()` → `os.replace()`. Failed writes remove the temp file without altering the existing file.
-5. If the DB commit fails after file replacement, the prior file bytes are restored (best-effort rollback).
-6. If the stored annotation file contains invalid or non-object JSON, the backend returns **HTTP `409` (`code: "corrupted_annotation"`)** instead of silently overwriting it.
+1. Candidate updates are serialized per `candidate_key` via a **process-local** in-memory lock (`threading.Lock`).
+2. **Deployment constraint (single worker required):** Because annotation locks are process-local, the current implementation **requires running a single backend worker process** (for example, `uvicorn --workers 1`). Multi-process write safety across multiple workers or instances is **not** guaranteed.
+3. When replacing an existing file, its exact prior bytes are backed up atomically under `backups/<candidate_key>/` before replacement.
+4. The canonical JSON payload is hashed with SHA-256 and saved as an immutable snapshot under `revisions/<candidate_key>/`.
+5. The active annotation file is replaced using `NamedTemporaryFile` (same directory) → `flush()` → `os.fsync()` → `os.replace()`. Failed writes remove the temp file without altering the existing file.
+6. If the DB commit fails after file replacement, the prior file bytes are restored (best-effort rollback).
+7. If the stored annotation file contains invalid or non-object JSON, the backend returns **HTTP `409` (`code: "corrupted_annotation"`)** instead of silently overwriting it.
 
 ## Media Streaming, Range Requests & Security
 
@@ -67,3 +68,4 @@ Base prefix: **`/api/gamecut/vision-review`** (mounted inside the unified Develo
 - **Volume availability**: Offline volumes (`is_online = false`) or missing/inaccessible mount directories return **HTTP `503` (`code: "volume_unavailable"`)**. Missing files inside an accessible approved root return **HTTP `404`**.
 - **Bounded streaming**: Files are streamed in `MEDIA_STREAM_CHUNK_SIZE` chunks using `StreamingResponse` (never read wholly into memory).
 - **HTTP Range support**: Supports `bytes=start-end`, `bytes=start-`, and `bytes=-suffix`, returning `206 Partial Content` with `Content-Range`, `Accept-Ranges: bytes`, and `Content-Length`. Malformed or unsatisfiable ranges return `416 Range Not Satisfiable` with `Content-Range: bytes */<size>`.
+- **Zero-byte files**: A non-range `GET` on an empty media file returns `200` with `Content-Length: 0` and an empty body; `HEAD` returns the same headers with no body. Any `Range` request against an empty file returns `416 Range Not Satisfiable` with `Content-Range: bytes */0`.

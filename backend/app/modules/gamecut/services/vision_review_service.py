@@ -165,7 +165,7 @@ def get_review_state(
     project_id: int | None = None,
     recording_id: int | None = None,
 ) -> dict[str, Any]:
-    candidates, _ = list_candidates(
+    candidates, total_candidates = list_candidates(
         db,
         project_id=project_id,
         recording_id=recording_id,
@@ -177,18 +177,19 @@ def get_review_state(
         rec_stmt = rec_stmt.where(Recording.id == recording_id)
     recordings = list(db.execute(rec_stmt.order_by(Recording.id.asc()).limit(200)).scalars().all())
 
-    status_rows = db.execute(
-        select(VisionReviewCandidate.review_status, func.count(VisionReviewCandidate.id)).group_by(
-            VisionReviewCandidate.review_status
-        )
-    ).all()
+    status_stmt = select(VisionReviewCandidate.review_status, func.count(VisionReviewCandidate.id))
+    if project_id is not None:
+        status_stmt = status_stmt.where(VisionReviewCandidate.project_id == project_id)
+    if recording_id is not None:
+        status_stmt = status_stmt.where(VisionReviewCandidate.recording_id == recording_id)
+    status_rows = db.execute(status_stmt.group_by(VisionReviewCandidate.review_status)).all()
     status_counts = {str(st): int(cnt) for st, cnt in status_rows}
 
     return {
         "candidates": candidates,
         "recordings": recordings,
         "status_counts": status_counts,
-        "total_candidates": len(candidates),
+        "total_candidates": total_candidates,
         "media_roots_configured": len(settings.effective_vision_review_media_roots),
     }
 
