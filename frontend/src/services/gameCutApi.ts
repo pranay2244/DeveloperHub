@@ -1,10 +1,17 @@
-import { apiRequest, gameCutPath, type PaginatedResponse } from './apiClient.ts'
+import {
+  apiRequest,
+  buildApiErrorFromPayload,
+  gameCutPath,
+  type PaginatedResponse,
+} from './apiClient.ts'
 import {
   adaptDeliverable,
+  adaptImportResponse,
   adaptProduction,
   adaptProductionJob,
   adaptProject,
   adaptRecording,
+  adaptStorageVolume,
   normalizeNullableText,
   toBackendDeliverableCreatePayload,
   toBackendDeliverableUpdatePayload,
@@ -23,6 +30,7 @@ import {
   type ProjectRecordingAttachInput,
   type ProjectUpdateInput,
   type ProjectWriteInput,
+  type RawRecordingImportResponse,
 } from './gameCutAdapter.ts'
 import type {
   BackendDeliverable,
@@ -33,6 +41,7 @@ import type {
   BackendProject,
   BackendProjectRecording,
   BackendRecording,
+  BackendStorageVolume,
   GameCutDeliverableLifecycle,
   GameCutDeliverableType,
   GameCutJobAttemptStatus,
@@ -44,6 +53,10 @@ import type {
   GameCutRecordingReviewStatus,
   Project,
   Recording,
+  RecordingImportRequest,
+  RecordingImportResponse,
+  StorageFileListResponse,
+  UploadRecordingInput,
 } from '../types/domain'
 
 const DEFAULT_PAGE_LIMIT = 100
@@ -97,6 +110,19 @@ export interface ListRecordingsParams {
   sortDir?: 'asc' | 'desc'
   limit?: number
   offset?: number
+}
+
+export interface ListStorageVolumesParams {
+  isOnline?: boolean
+  isDefault?: boolean
+  limit?: number
+  offset?: number
+}
+
+export interface ListStorageFilesParams {
+  storageVolumeId?: number | null
+  subpath?: string
+  limit?: number
 }
 
 export interface ListProjectsParams {
@@ -527,4 +553,145 @@ export const gameCutApi = {
         body: JSON.stringify(input),
       },
     ),
+
+  listStorageVolumes: async (
+    params: ListStorageVolumesParams = {},
+  ): Promise<PaginatedResponse<BackendStorageVolume>> => {
+    const query = buildQuery({
+      is_online: params.isOnline,
+      is_default: params.isDefault,
+      limit: params.limit ?? DEFAULT_PAGE_LIMIT,
+      offset: params.offset ?? 0,
+    })
+    const response = await apiRequest<PaginatedResponse<BackendStorageVolume>>(
+      gameCutPath(`/storage-volumes${query}`),
+    )
+    return {
+      ...response,
+      items: response.items.map(adaptStorageVolume),
+    }
+  },
+
+  listAllStorageVolumes: (params: Omit<ListStorageVolumesParams, 'limit' | 'offset'> = {}) =>
+    fetchAllPages((limit, offset) =>
+      gameCutApi.listStorageVolumes({ ...params, limit, offset }),
+    ),
+
+  listStorageFiles: (params: ListStorageFilesParams = {}): Promise<StorageFileListResponse> => {
+    const query = buildQuery({
+      storage_volume_id: params.storageVolumeId ?? undefined,
+      subpath: params.subpath,
+      limit: params.limit ?? 200,
+    })
+    return apiRequest<StorageFileListResponse>(gameCutPath(`/recordings/storage-files${query}`))
+  },
+
+  importRecordings: async (input: RecordingImportRequest): Promise<RecordingImportResponse> => {
+    const response = await apiRequest<RawRecordingImportResponse>(gameCutPath('/recordings/import'), {
+      method: 'POST',
+      body: JSON.stringify({
+        storage_volume_id: input.storage_volume_id ?? null,
+        game_id: input.game_id ?? null,
+        relative_paths: input.relative_paths,
+        notes: normalizeNullableText(input.notes),
+        probe_metadata: input.probe_metadata ?? true,
+      }),
+    })
+    return adaptImportResponse(response)
+  },
+
+  uploadRecording: (input: UploadRecordingInput): Promise<Recording> =>
+    new Promise<Recording>((resolve, reject) => {
+      if (input.signal?.aborted) {
+        const abortError = new Error('Upload cancelled.')
+        abortError.name = 'AbortError'
+        reject(abortError)
+        return
+      }
+
+      const formData = new FormData()
+      formData.append('file', input.file, input.file.name)
+      if (input.storage_volume_id !== undefined && input.storage_volume_id !== null) {
+        formData.append('storage_volume_id', String(input.storage_volume_id))
+      }
+      if (input.game_id !== undefined && input.game_id !== null) {
+        formData.append('game_id', String(input.game_id))
+      }
+      const subdir = normalizeNullableText(input.subdir)
+      if (subdir) {
+        formData.append('subdir', subdir)
+      }
+      const notes = normalizeNullableText(input.notes)
+      if (notes) {
+        formData.append('notes', notes)
+      }
+      if (input.probe_metadata !== undefined) {
+        formData.append('probe_metadata', input.probe_metadata ? 'true' : 'false')
+      }
+
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', gameCutPath('/recordings/upload'))
+
+      const cleanupAbort = () => {
+        if (input.signal) {
+          input.signal.removeEventListener('abort', handleAbort)
+        }
+      }
+
+      const handleAbort = () => {
+        xhr.abort()
+      }
+
+      if (input.signal) {
+        input.signal.addEventListener('abort', handleAbort, { once: true })
+      }
+
+      xhr.upload.onprogress = (event) => {
+        if (!input.onProgress) return
+        const total = event.lengthComputable && event.total > 0 ? event.total : input.file.size
+        const loaded = Math.min(event.loaded, total || event.loaded)
+        const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0
+        input.onProgress({ loaded, total, percent })
+      }
+
+      xhr.onload = () => {
+        cleanupAbort()
+        let parsed: unknown = null
+        if (xhr.responseText) {
+          try {
+            parsed = JSON.parse(xhr.responseText)
+          } catch {
+            parsed = null
+          }
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          if (parsed && typeof parsed === 'object') {
+            input.onProgress?.({
+              loaded: input.file.size,
+              total: input.file.size,
+              percent: 100,
+            })
+            resolve(adaptRecording(parsed as BackendRecording))
+            return
+          }
+          reject(buildApiErrorFromPayload(xhr.status, { detail: 'Invalid JSON response from upload endpoint.' }))
+          return
+        }
+        reject(buildApiErrorFromPayload(xhr.status, parsed))
+      }
+
+      xhr.onerror = () => {
+        cleanupAbort()
+        reject(new Error('Network error while uploading recording. Please retry.'))
+      }
+
+      xhr.onabort = () => {
+        cleanupAbort()
+        const abortError = new Error('Upload cancelled.')
+        abortError.name = 'AbortError'
+        reject(abortError)
+      }
+
+      xhr.send(formData)
+    }),
 }

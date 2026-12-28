@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     vision_review_media_roots: str = ""
     # Bounded streaming chunk size (bytes) so large media files are never loaded into memory.
     media_stream_chunk_size: int = Field(default=1024 * 1024, ge=65536, le=8 * 1024 * 1024)
+    # Maximum single recording upload size in bytes (default 10 GiB).
+    max_recording_upload_bytes: int = Field(default=10 * 1024 * 1024 * 1024, ge=1024)
 
     @property
     def effective_database_url(self) -> str:

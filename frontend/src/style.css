@@ -3287,3 +3287,238 @@ code {
     font-size: 11px;
   }
 }
+
+.gc-file-input-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.gc-dropzone {
+  position: relative;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  padding: 18px 16px;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.gc-dropzone.is-dragging {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.gc-dropzone.has-file {
+  border-style: solid;
+  border-color: var(--accent-border);
+}
+
+.gc-dropzone-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
+.gc-dropzone-selected {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.gc-dropzone-file-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.gc-dropzone-file-info strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gc-checkbox-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.gc-checkbox-align {
+  align-self: end;
+  padding-bottom: 8px;
+}
+
+.gc-upload-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+}
+
+.gc-upload-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.gc-upload-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.gc-upload-bar {
+  height: 100%;
+  background: var(--accent);
+  transition: width 120ms linear;
+}
+
+.gc-notice-ok {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.gc-storage-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gc-storage-toolbar input {
+  flex: 1;
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.gc-storage-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gc-storage-meta-bar .vr-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gc-storage-select-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.gc-storage-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.gc-storage-empty {
+  padding: 18px 14px;
+  text-align: center;
+  margin: 0;
+}
+
+.gc-storage-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.gc-storage-row:last-child {
+  border-bottom: 0;
+}
+
+.gc-storage-row:hover:not(.is-imported) {
+  background: var(--surface-hover);
+}
+
+.gc-storage-row.is-imported {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.gc-storage-row-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.gc-storage-filename {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gc-storage-row-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.gc-status-tag {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+}
+
+.gc-status-tag.is-ready {
+  color: var(--ok);
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+}
+
+.gc-status-tag.is-muted {
+  color: var(--text-muted);
+  background: var(--surface-raised);
+}
+
+.gc-import-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gc-import-results ul {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}

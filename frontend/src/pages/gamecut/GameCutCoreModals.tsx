@@ -134,7 +134,7 @@ export function RecordingDetailModal({
               <span>
                 {recording.file_verified
                   ? 'File presence verified by backend.'
-                  : 'Disk presence not verified by backend (file_verified: false). Upload and filesystem scanning are pending.'}
+                  : 'Disk presence not verified by backend (file_verified: false). Use Import or Upload to ingest verified files.'}
               </span>
             </div>
 

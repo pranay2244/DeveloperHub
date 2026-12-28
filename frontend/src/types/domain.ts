@@ -140,6 +140,87 @@ export type GameCutJobAttemptStatus =
   | 'failed'
   | 'cancelled'
   | 'timed_out'
+export type GameCutVolumeType = 'local' | 'external' | 'nas' | 'cloud' | 'archive' | 'other'
+export type RecordingImportItemStatus = 'imported' | 'skipped_duplicate' | 'error'
+
+export interface BackendStorageVolume {
+  id: number
+  name: string
+  volume_key: string
+  mount_path: string
+  volume_type: GameCutVolumeType
+  is_online: boolean
+  is_default: boolean
+  mount_verified: boolean
+  total_bytes: number | null
+  free_bytes: number | null
+  last_scanned_at: string | null
+  notes: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface StorageMediaFile {
+  relative_path: string
+  filename: string
+  extension: string
+  file_size_bytes: number
+  modified_at: string
+  storage_volume_id: number | null
+  already_imported: boolean
+  existing_recording_id: number | null
+}
+
+export interface StorageFileListResponse {
+  storage_volume_id: number | null
+  volume_name: string
+  subpath: string | null
+  items: StorageMediaFile[]
+  total: number
+  truncated: boolean
+  allowed_extensions: string[]
+}
+
+export interface RecordingImportRequest {
+  storage_volume_id?: number | null
+  game_id?: number | null
+  relative_paths: string[]
+  notes?: string | null
+  probe_metadata?: boolean
+}
+
+export interface RecordingImportItemResult {
+  relative_path: string
+  filename: string
+  status: RecordingImportItemStatus
+  recording_id: number | null
+  recording: Recording | null
+  reason: string | null
+}
+
+export interface RecordingImportResponse {
+  imported_count: number
+  skipped_count: number
+  error_count: number
+  results: RecordingImportItemResult[]
+}
+
+export interface UploadProgressInfo {
+  loaded: number
+  total: number
+  percent: number
+}
+
+export interface UploadRecordingInput {
+  file: File
+  storage_volume_id?: number | null
+  game_id?: number | null
+  subdir?: string | null
+  notes?: string | null
+  probe_metadata?: boolean
+  onProgress?: (progress: UploadProgressInfo) => void
+  signal?: AbortSignal
+}
 
 export interface BackendGame {
   id: number

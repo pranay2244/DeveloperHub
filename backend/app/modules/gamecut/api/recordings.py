@@ -1,19 +1,31 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings, get_settings
 from app.db.session import get_db
-from app.modules.gamecut.schemas.catalog import RecordingCreate, RecordingResponse, RecordingUpdate
+from app.modules.gamecut.schemas.catalog import (
+    RecordingCreate,
+    RecordingImportRequest,
+    RecordingImportResponse,
+    RecordingResponse,
+    RecordingUpdate,
+    StorageFileListResponse,
+)
 from app.modules.gamecut.schemas.common import (
     PaginatedResponse,
     RecordingAvailability,
     RecordingReviewStatus,
     SortDirection,
 )
-from app.modules.gamecut.services import catalog_service
+from app.modules.gamecut.services import catalog_service, ingest_service
 
 router = APIRouter(prefix="/recordings", tags=["gamecut-recordings"])
+
+
+def _get_app_settings(request: Request) -> Settings:
+    return getattr(request.app.state, "settings", get_settings())
 
 
 @router.post(
@@ -58,6 +70,68 @@ def list_recordings(
         total=total,
         limit=limit,
         offset=offset,
+    )
+
+
+@router.get(
+    "/storage-files",
+    response_model=StorageFileListResponse,
+    summary="List video files available in configured media storage",
+)
+def list_storage_files(
+    storage_volume_id: int | None = Query(default=None, ge=1),
+    subpath: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=500),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(_get_app_settings),
+) -> StorageFileListResponse:
+    return ingest_service.list_storage_files(
+        db,
+        settings,
+        storage_volume_id=storage_volume_id,
+        subpath=subpath,
+        limit=limit,
+    )
+
+
+@router.post(
+    "/import",
+    response_model=RecordingImportResponse,
+    summary="Import existing recordings from configured media storage",
+)
+def import_recordings(
+    payload: RecordingImportRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(_get_app_settings),
+) -> RecordingImportResponse:
+    return ingest_service.import_recordings(db, settings, payload)
+
+
+@router.post(
+    "/upload",
+    response_model=RecordingResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Upload a video recording into configured media storage",
+)
+async def upload_recording(
+    file: UploadFile = File(...),
+    storage_volume_id: int | None = Form(default=None),
+    game_id: int | None = Form(default=None),
+    subdir: str | None = Form(default=None),
+    notes: str | None = Form(default=None),
+    probe_metadata: bool = Form(default=True),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(_get_app_settings),
+) -> RecordingResponse:
+    return await ingest_service.upload_recording(
+        db,
+        settings,
+        file=file,
+        storage_volume_id=storage_volume_id,
+        game_id=game_id,
+        subdir=subdir,
+        notes=notes,
+        probe_metadata=probe_metadata,
     )
 
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -245,3 +245,54 @@ class RecordingResponse(BaseModel):
     file_versions: list[RecordingFileVersionResponse] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
+
+
+# --- Recording Import & Storage Discovery ---
+
+
+class StorageMediaFileResponse(BaseModel):
+    relative_path: str
+    filename: str
+    extension: str
+    file_size_bytes: int
+    modified_at: datetime
+    storage_volume_id: int | None
+    already_imported: bool
+    existing_recording_id: int | None = None
+
+
+class StorageFileListResponse(BaseModel):
+    storage_volume_id: int | None
+    volume_name: str
+    subpath: str | None = None
+    items: list[StorageMediaFileResponse] = Field(default_factory=list)
+    total: int
+    truncated: bool = False
+    allowed_extensions: list[str] = Field(default_factory=list)
+
+
+class RecordingImportRequest(OrmSchema):
+    storage_volume_id: int | None = Field(default=None, ge=1)
+    relative_paths: list[str] = Field(..., min_length=1, max_length=200)
+    game_id: int | None = Field(default=None, ge=1)
+    notes: str | None = None
+    probe_metadata: bool = True
+
+
+ImportItemStatus = Literal["imported", "skipped_duplicate", "error"]
+
+
+class RecordingImportItemResult(BaseModel):
+    relative_path: str
+    filename: str
+    status: ImportItemStatus
+    recording_id: int | None = None
+    reason: str | None = None
+    recording: RecordingResponse | None = None
+
+
+class RecordingImportResponse(BaseModel):
+    imported_count: int
+    skipped_count: int
+    error_count: int
+    results: list[RecordingImportItemResult] = Field(default_factory=list)

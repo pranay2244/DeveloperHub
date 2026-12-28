@@ -8,8 +8,10 @@ from app.modules.gamecut.services.exceptions import (
     CorruptedAnnotationError,
     GameCutServiceError,
     NotFoundError,
+    PayloadTooLargeError,
     RangeNotSatisfiableError,
     RevisionConflictError,
+    UnsupportedMediaTypeError,
     ValidationError,
     VolumeUnavailableError,
 )
@@ -79,6 +81,23 @@ def register_gamecut_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content=_error_payload("volume_unavailable", exc.message),
+        )
+
+    @app.exception_handler(PayloadTooLargeError)
+    async def _handle_payload_too_large(_request: Request, exc: PayloadTooLargeError) -> JSONResponse:
+        return JSONResponse(
+            status_code=413,
+            content=_error_payload("payload_too_large", exc.message),
+        )
+
+    @app.exception_handler(UnsupportedMediaTypeError)
+    async def _handle_unsupported_media_type(
+        _request: Request,
+        exc: UnsupportedMediaTypeError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            content=_error_payload("unsupported_media_type", exc.message),
         )
 
     @app.exception_handler(GameCutServiceError)

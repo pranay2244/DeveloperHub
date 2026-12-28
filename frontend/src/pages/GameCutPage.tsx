@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUpRight, Eye, Film, FileJson, History, Pencil, Plus, Trash2, Upload, Video } from 'lucide-react'
+import { ArrowUpRight, Eye, Film, FileJson, FolderOpen, History, Pencil, Plus, Trash2, Upload, Video } from 'lucide-react'
 import { PageHeader } from '../components/layout/PageHeader'
 import { EmptyState, MetricCard, Modal, Panel } from '../components/ui/UiPrimitives'
 import { ApiError } from '../services/apiClient'
@@ -30,6 +30,7 @@ import {
   ProjectFormModal,
   RecordingDetailModal,
 } from './gamecut/GameCutCoreModals'
+import { RecordingIngestModal, type RecordingIngestTab } from './gamecut/RecordingIngestModal'
 import { NewReviewModal } from './vision-review/NewReviewModal'
 import { PublishingWizardModal } from './vision-review/PublishingWizardModal'
 import { RendersExportsView } from './vision-review/RendersExportsView'
@@ -77,7 +78,10 @@ export function GameCutPage({
   onCreateCalendarEvent: (input: CreateCalendarEventInput) => string | Promise<string>
   onNavigate: (next: RouteState) => void
 }) {
-  const [importModalOpen, setImportModalOpen] = useState(false)
+  const [ingestModal, setIngestModal] = useState<{ open: boolean; tab: RecordingIngestTab }>({
+    open: false,
+    tab: 'upload',
+  })
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false)
   const [coreProjectFormTarget, setCoreProjectFormTarget] = useState<{
     open: boolean
@@ -330,10 +334,17 @@ export function GameCutPage({
               </button>
               <button
                 type="button"
-                className="btn btn-primary"
-                onClick={() => setImportModalOpen(true)}
+                className="btn btn-secondary"
+                onClick={() => setIngestModal({ open: true, tab: 'import' })}
               >
-                <Upload size={14} /> Import / Upload
+                <FolderOpen size={14} /> Import
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setIngestModal({ open: true, tab: 'upload' })}
+              >
+                <Upload size={14} /> Upload
               </button>
             </>
           }
@@ -395,7 +406,14 @@ export function GameCutPage({
             onClose={() => setSelectedRecordingId(null)}
           />
         ) : null}
-        {importModalOpen ? <ImportPendingModal onClose={() => setImportModalOpen(false)} /> : null}
+        {ingestModal.open ? (
+          <RecordingIngestModal
+            initialTab={ingestModal.tab}
+            games={games}
+            onSuccess={onRefreshWorkspace}
+            onClose={() => setIngestModal((prev) => ({ ...prev, open: false }))}
+          />
+        ) : null}
       </div>
     )
   }
@@ -688,10 +706,10 @@ export function GameCutPage({
       step: 1,
       title: 'Import / Upload recordings',
       description: 'Add raw captures into GameCut media storage and index metadata.',
-      statusLabel: 'Pending API',
-      statusTone: 'pending' as const,
-      actionLabel: 'View details',
-      onAction: () => setImportModalOpen(true),
+      statusLabel: 'Active',
+      statusTone: 'ready' as const,
+      actionLabel: 'Import / Upload',
+      onAction: () => setIngestModal({ open: true, tab: 'upload' }),
       icon: Upload,
     },
     {
@@ -738,9 +756,16 @@ export function GameCutPage({
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => setImportModalOpen(true)}
+              onClick={() => setIngestModal({ open: true, tab: 'import' })}
             >
-              <Upload size={14} /> Import
+              <FolderOpen size={14} /> Import
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setIngestModal({ open: true, tab: 'upload' })}
+            >
+              <Upload size={14} /> Upload
             </button>
             <button
               type="button"
@@ -1006,37 +1031,15 @@ export function GameCutPage({
           </div>
         </Modal>
       ) : null}
-      {importModalOpen ? <ImportPendingModal onClose={() => setImportModalOpen(false)} /> : null}
+      {ingestModal.open ? (
+        <RecordingIngestModal
+          initialTab={ingestModal.tab}
+          games={games}
+          onSuccess={onRefreshWorkspace}
+          onClose={() => setIngestModal((prev) => ({ ...prev, open: false }))}
+        />
+      ) : null}
       {renderPublishingModal}
     </div>
-  )
-}
-
-function ImportPendingModal({ onClose }: { onClose: () => void }) {
-  return (
-    <Modal
-      title="Import / Upload recordings"
-      subtitle="Pending GameCut backend endpoint"
-      onClose={onClose}
-    >
-      <div className="gc-modal-stack">
-        <p className="body-copy">
-          The unified GameCut Core backend exposes <code>GET /api/gamecut/recordings</code> and{' '}
-          <code>GET /api/gamecut/recordings/{'{id}'}</code> for catalog metadata. File upload and
-          filesystem-scanning endpoints are not implemented yet, so this UI does not simulate
-          uploads or disk scans.
-        </p>
-        <p className="vr-note">
-          Once the backend adds an upload or local-import endpoint, this dialog can submit directly
-          to it and refresh the recordings library.
-        </p>
-      </div>
-      <div className="modal-actions">
-        <div className="modal-actions-spacer" />
-        <button type="button" className="btn btn-primary" onClick={onClose}>
-          Close
-        </button>
-      </div>
-    </Modal>
   )
 }

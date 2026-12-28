@@ -432,6 +432,33 @@ type MockCoreProduction = {
   updated_at: string
 }
 
+type MockStorageVolume = {
+  id: number
+  name: string
+  volume_key: string
+  mount_path: string
+  volume_type: 'local' | 'external' | 'nas' | 'cloud' | 'archive' | 'other'
+  is_online: boolean
+  is_default: boolean
+  mount_verified: boolean
+  total_bytes: number | null
+  free_bytes: number | null
+  last_scanned_at: string | null
+  notes: string | null
+  created_at: string
+  updated_at: string
+}
+
+type MockStorageMediaFile = {
+  relative_path: string
+  filename: string
+  extension: string
+  file_size_bytes: number
+  modified_at: string
+  storage_volume_id: number | null
+  sha256: string
+}
+
 export type MockRequest = {
   method?: string
   url?: string
@@ -480,6 +507,203 @@ function readJson(req: MockRequest): Promise<Record<string, unknown>> {
       }
     })
   })
+}
+
+const MOCK_ALLOWED_VIDEO_EXTENSIONS = [
+  '.mp4',
+  '.mkv',
+  '.mov',
+  '.webm',
+  '.avi',
+  '.m4v',
+  '.ts',
+  '.m2ts',
+  '.mpg',
+  '.mpeg',
+] as const
+
+function encodeUtf8(str: string): Uint8Array {
+  const bytes: number[] = []
+  for (let i = 0; i < str.length; i += 1) {
+    let code = str.charCodeAt(i)
+    if (code < 0x80) {
+      bytes.push(code)
+    } else if (code < 0x800) {
+      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f))
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        code = 0x10000 + (((code & 0x3ff) << 10) | (next & 0x3ff))
+        i += 1
+        bytes.push(
+          0xf0 | (code >> 18),
+          0x80 | ((code >> 12) & 0x3f),
+          0x80 | ((code >> 6) & 0x3f),
+          0x80 | (code & 0x3f),
+        )
+      } else {
+        bytes.push(0xef, 0xbf, 0xbd)
+      }
+    } else {
+      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f))
+    }
+  }
+  return new Uint8Array(bytes)
+}
+
+function decodeUtf8(bytes: Uint8Array): string {
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 1) {
+    const b1 = bytes[i]
+    if (b1 < 0x80) {
+      out += String.fromCharCode(b1)
+    } else if ((b1 & 0xe0) === 0xc0 && i + 1 < bytes.length) {
+      const b2 = bytes[++i] & 0x3f
+      out += String.fromCharCode(((b1 & 0x1f) << 6) | b2)
+    } else if ((b1 & 0xf0) === 0xe0 && i + 2 < bytes.length) {
+      const b2 = bytes[++i] & 0x3f
+      const b3 = bytes[++i] & 0x3f
+      out += String.fromCharCode(((b1 & 0x0f) << 12) | (b2 << 6) | b3)
+    } else if ((b1 & 0xf8) === 0xf0 && i + 3 < bytes.length) {
+      const b2 = bytes[++i] & 0x3f
+      const b3 = bytes[++i] & 0x3f
+      const b4 = bytes[++i] & 0x3f
+      const cp = (((b1 & 0x07) << 18) | (b2 << 12) | (b3 << 6) | b4) - 0x10000
+      out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff))
+    } else {
+      out += '\ufffd'
+    }
+  }
+  return out
+}
+
+function readRawBytes(req: MockRequest): Promise<Uint8Array> {
+  return new Promise((resolve) => {
+    const chunks: Uint8Array[] = []
+    let total = 0
+    req.on('data', (chunk) => {
+      if (!chunk) return
+      let bytes: Uint8Array
+      if (chunk instanceof Uint8Array) {
+        bytes = chunk
+      } else if (typeof chunk === 'string') {
+        bytes = encodeUtf8(chunk)
+      } else {
+        bytes = encodeUtf8(String(chunk))
+      }
+      chunks.push(bytes)
+      total += bytes.length
+    })
+    req.on('end', () => {
+      const merged = new Uint8Array(total)
+      let offset = 0
+      for (const c of chunks) {
+        merged.set(c, offset)
+        offset += c.length
+      }
+      resolve(merged)
+    })
+  })
+}
+
+function indexOfBytes(haystack: Uint8Array, needle: Uint8Array, fromIndex: number): number {
+  outer: for (let i = fromIndex; i <= haystack.length - needle.length; i += 1) {
+    for (let j = 0; j < needle.length; j += 1) {
+      if (haystack[i + j] !== needle[j]) continue outer
+    }
+    return i
+  }
+  return -1
+}
+
+type ParsedMultipart = {
+  fields: Record<string, string>
+  file: { filename: string; contentType: string; bytes: Uint8Array } | null
+}
+
+function parseMultipartBody(body: Uint8Array, contentTypeHeader: string): ParsedMultipart | null {
+  const boundaryMatch = contentTypeHeader.match(/boundary=(?:"([^"]+)"|([^;\s]+))/i)
+  if (!boundaryMatch) return null
+  const boundary = boundaryMatch[1] ?? boundaryMatch[2]
+  if (!boundary) return null
+
+  const delimiter = encodeUtf8(`--${boundary}`)
+  const headerSep = encodeUtf8('\r\n\r\n')
+  const fields: Record<string, string> = {}
+  let file: ParsedMultipart['file'] = null
+
+  let pos = indexOfBytes(body, delimiter, 0)
+  while (pos !== -1) {
+    pos += delimiter.length
+    if (body[pos] === 45 && body[pos + 1] === 45) break // "--" closing boundary
+    if (body[pos] === 13 && body[pos + 1] === 10) pos += 2 // skip CRLF
+    const nextPos = indexOfBytes(body, delimiter, pos)
+    if (nextPos === -1) break
+    let partEnd = nextPos
+    if (body[partEnd - 2] === 13 && body[partEnd - 1] === 10) partEnd -= 2
+    const part = body.subarray(pos, partEnd)
+    const sepIdx = indexOfBytes(part, headerSep, 0)
+    if (sepIdx !== -1) {
+      const headerText = decodeUtf8(part.subarray(0, sepIdx))
+      const payloadBytes = part.subarray(sepIdx + headerSep.length)
+      const dispMatch = headerText.match(/content-disposition:\s*form-data;\s*([^\r\n]+)/i)
+      const nameMatch = dispMatch?.[1].match(/name="([^"]+)"/i)
+      const fileMatch = dispMatch?.[1].match(/filename="([^"]*)"/i)
+      const ctMatch = headerText.match(/content-type:\s*([^\r\n]+)/i)
+      const fieldName = nameMatch?.[1]
+      if (fieldName) {
+        if (fileMatch) {
+          file = {
+            filename: fileMatch[1],
+            contentType: (ctMatch?.[1] ?? 'application/octet-stream').trim(),
+            bytes: payloadBytes,
+          }
+        } else {
+          fields[fieldName] = decodeUtf8(payloadBytes).trim()
+        }
+      }
+    }
+    pos = nextPos
+  }
+  return { fields, file }
+}
+
+function validateMockRelativePath(raw: string, allowEmpty = false): string | null {
+  const cleaned = raw.trim()
+  if (!cleaned) return allowEmpty ? '' : null
+  if (cleaned.includes('\0') || cleaned.includes('\\')) return null
+  if (/^[A-Za-z]:/.test(cleaned) || cleaned.startsWith('/')) return null
+  const parts = cleaned.split('/').filter((segment) => segment && segment !== '.')
+  if (parts.some((segment) => segment === '..')) return null
+  return parts.join('/')
+}
+
+function sanitizeMockUploadFilename(raw: string): string | null {
+  const base = raw.trim().replace(/\\/g, '/').split('/').pop()?.trim() ?? ''
+  if (!base || base === '.' || base === '..') return null
+  const dotIdx = base.lastIndexOf('.')
+  if (dotIdx <= 0) return null
+  const ext = base.slice(dotIdx).toLowerCase()
+  if (!(MOCK_ALLOWED_VIDEO_EXTENSIONS as readonly string[]).includes(ext)) return null
+  const stem = base
+    .slice(0, dotIdx)
+    .replace(/[^A-Za-z0-9._-]+/g, '_')
+    .replace(/^[._-]+|[._-]+$/g, '')
+  return `${stem || 'recording'}${ext}`
+}
+
+function computeMockBytesHash(bytes: Uint8Array): string {
+  const seeds = [0x811c9dc5, 0x01000193, 0x9e3779b1, 0x85ebca77, 0xc2b2ae3d, 0x27d4eb2f, 0x165667b1, 0x7f4a7c15]
+  return seeds
+    .map((seed, idx) => {
+      let h = seed >>> 0
+      for (let i = 0; i < bytes.length; i += 1) {
+        h ^= (bytes[i] + idx * 31) & 0xff
+        h = Math.imul(h, 0x01000193) >>> 0
+      }
+      return h.toString(16).padStart(8, '0')
+    })
+    .join('')
 }
 
 function getQueryParam(queryString: string, key: string): string | null {
@@ -1427,6 +1651,62 @@ function createInitialMockStore() {
     projects,
     coreGames,
     coreRecordings,
+    coreStorageVolumes: [
+      {
+        id: 1,
+        name: 'Primary Captures (Mock)',
+        volume_key: 'mock-primary-captures',
+        mount_path: '/mock-media/captures',
+        volume_type: 'local',
+        is_online: true,
+        is_default: true,
+        mount_verified: true,
+        total_bytes: 2_000_000_000_000,
+        free_bytes: 1_240_000_000_000,
+        last_scanned_at: seedTimestamp,
+        notes: 'Mock online media volume for preview mode.',
+        created_at: seedTimestamp,
+        updated_at: seedTimestamp,
+      },
+    ] as MockStorageVolume[],
+    mockStorageFiles: [
+      {
+        relative_path: 'captures/sample-game/mock-session-01.mp4',
+        filename: 'mock-session-01.mp4',
+        extension: '.mp4',
+        file_size_bytes: 2_684_354_560,
+        modified_at: seedTimestamp,
+        storage_volume_id: 1,
+        sha256: 'mocksha01',
+      },
+      {
+        relative_path: 'captures/sample-game/mock-session-02.mp4',
+        filename: 'mock-session-02.mp4',
+        extension: '.mp4',
+        file_size_bytes: 1_288_490_188,
+        modified_at: seedTimestamp,
+        storage_volume_id: 1,
+        sha256: 'mocksha02',
+      },
+      {
+        relative_path: 'captures/sample-game/new-boss-run.mkv',
+        filename: 'new-boss-run.mkv',
+        extension: '.mkv',
+        file_size_bytes: 486_539_264,
+        modified_at: nowIso,
+        storage_volume_id: 1,
+        sha256: 'mocksha-new-boss-run-003',
+      },
+      {
+        relative_path: '2026/highlight-clip-04.mp4',
+        filename: 'highlight-clip-04.mp4',
+        extension: '.mp4',
+        file_size_bytes: 142_606_336,
+        modified_at: nowIso,
+        storage_volume_id: 1,
+        sha256: 'mocksha-highlight-clip-004',
+      },
+    ] as MockStorageMediaFile[],
     coreProjects,
     coreProjectRecordingLinks,
     coreDeliverables,
@@ -1453,6 +1733,8 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
   let nextWorkflowId = 1
   let nextStageId = 1
   let nextCoreGameId = store.coreGames.length + 1
+  let nextCoreRecordingId = store.coreRecordings.length + 1
+  let nextCoreFileVersionId = 1
   let nextCoreProjectId = store.coreProjects.length + 1
   let nextCoreProjectRecLinkId = store.coreProjectRecordingLinks.length + 1
   let nextCoreDeliverableId = store.coreDeliverables.length + 1
@@ -1846,6 +2128,406 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
         const game = store.coreGames.find((g) => g.id === Number(gameIdMatch[1]))
         if (!game) return sendJson(res, 404, { code: 'not_found', detail: 'Game not found.' })
         return sendJson(res, 200, game)
+      }
+
+      if (sub === '/storage-volumes' && method === 'GET') {
+        const isOnlineParam = getQueryParam(queryString, 'is_online')
+        const isDefaultParam = getQueryParam(queryString, 'is_default')
+        const filtered = store.coreStorageVolumes.filter((v) => {
+          if (isOnlineParam === 'true' && !v.is_online) return false
+          if (isOnlineParam === 'false' && v.is_online) return false
+          if (isDefaultParam === 'true' && !v.is_default) return false
+          if (isDefaultParam === 'false' && v.is_default) return false
+          return true
+        })
+        return sendJson(res, 200, paginateCore(filtered))
+      }
+
+      if (sub === '/recordings/storage-files' && method === 'GET') {
+        const volIdParam = getQueryParam(queryString, 'storage_volume_id')
+        const volId = volIdParam ? Number(volIdParam) : null
+        const subpathRaw = getQueryParam(queryString, 'subpath') ?? ''
+        const limitParam = Number(getQueryParam(queryString, 'limit') ?? '200')
+        const normalizedSub = validateMockRelativePath(subpathRaw, true)
+        if (normalizedSub === null) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail: 'Absolute paths and parent directory traversal are not allowed.',
+          })
+        }
+        const selectedVol =
+          volId !== null
+            ? store.coreStorageVolumes.find((v) => v.id === volId)
+            : store.coreStorageVolumes.find((v) => v.is_default && v.is_online)
+        if (volId !== null && !selectedVol) {
+          return sendJson(res, 404, { code: 'not_found', detail: 'Storage volume not found.' })
+        }
+        if (selectedVol && !selectedVol.is_online) {
+          return sendJson(res, 503, {
+            code: 'volume_unavailable',
+            detail: `Storage volume '${selectedVol.name}' is marked offline.`,
+          })
+        }
+        const effectiveVolId = selectedVol?.id ?? null
+        const items = store.mockStorageFiles
+          .filter((f) => {
+            if (normalizedSub && !f.relative_path.startsWith(`${normalizedSub}/`)) return false
+            return true
+          })
+          .slice(0, Math.max(1, Math.min(Number.isFinite(limitParam) ? limitParam : 200, 500)))
+          .map((f) => {
+            const existing = store.coreRecordings.find(
+              (r) =>
+                !r.is_deleted &&
+                r.relative_path === f.relative_path &&
+                (effectiveVolId === null ? true : r.storage_volume_id === effectiveVolId),
+            )
+            return {
+              relative_path: f.relative_path,
+              filename: f.filename,
+              extension: f.extension,
+              file_size_bytes: f.file_size_bytes,
+              modified_at: f.modified_at,
+              storage_volume_id: effectiveVolId,
+              already_imported: Boolean(existing),
+              existing_recording_id: existing?.id ?? null,
+            }
+          })
+        return sendJson(res, 200, {
+          storage_volume_id: effectiveVolId,
+          volume_name: selectedVol?.name ?? 'Default media storage',
+          subpath: normalizedSub || null,
+          items,
+          total: items.length,
+          truncated: false,
+          allowed_extensions: [...MOCK_ALLOWED_VIDEO_EXTENSIONS],
+        })
+      }
+
+      if (sub === '/recordings/import' && method === 'POST') {
+        const body = await readJson(req)
+        const rawPaths = Array.isArray(body.relative_paths) ? body.relative_paths : []
+        if (!rawPaths.length) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail: 'Select at least one recording to import.',
+          })
+        }
+        const gameId = typeof body.game_id === 'number' ? body.game_id : null
+        if (gameId !== null && !store.coreGames.some((g) => g.id === gameId)) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Game ${gameId} not found.` })
+        }
+        const volId = typeof body.storage_volume_id === 'number' ? body.storage_volume_id : null
+        const selectedVol =
+          volId !== null
+            ? store.coreStorageVolumes.find((v) => v.id === volId)
+            : store.coreStorageVolumes.find((v) => v.is_default && v.is_online)
+        if (volId !== null && !selectedVol) {
+          return sendJson(res, 404, { code: 'not_found', detail: 'Storage volume not found.' })
+        }
+        if (selectedVol && !selectedVol.is_online) {
+          return sendJson(res, 503, {
+            code: 'volume_unavailable',
+            detail: `Storage volume '${selectedVol.name}' is marked offline.`,
+          })
+        }
+        const notes = typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim() : null
+        const seen = new Set<string>()
+        const results: Array<Record<string, unknown>> = []
+        let importedCount = 0
+        let skippedCount = 0
+        let errorCount = 0
+
+        for (const entry of rawPaths) {
+          const raw = typeof entry === 'string' ? entry : ''
+          const normalized = validateMockRelativePath(raw, false)
+          const fallbackName = raw.split('/').pop() || raw
+          if (!normalized) {
+            errorCount += 1
+            results.push({
+              relative_path: raw,
+              filename: fallbackName,
+              status: 'error',
+              recording_id: null,
+              recording: null,
+              reason: 'Absolute paths and parent directory traversal are not allowed.',
+            })
+            continue
+          }
+          if (seen.has(normalized)) {
+            skippedCount += 1
+            results.push({
+              relative_path: normalized,
+              filename: normalized.split('/').pop() || normalized,
+              status: 'skipped_duplicate',
+              recording_id: null,
+              recording: null,
+              reason: 'Duplicate path in import request.',
+            })
+            continue
+          }
+          seen.add(normalized)
+          const storageItem = store.mockStorageFiles.find((f) => f.relative_path === normalized)
+          if (!storageItem) {
+            errorCount += 1
+            results.push({
+              relative_path: normalized,
+              filename: normalized.split('/').pop() || normalized,
+              status: 'error',
+              recording_id: null,
+              recording: null,
+              reason: `File '${normalized}' does not exist in storage.`,
+            })
+            continue
+          }
+          const dupByPath = store.coreRecordings.find(
+            (r) =>
+              !r.is_deleted &&
+              (r.relative_path === storageItem.relative_path || r.sha256 === storageItem.sha256),
+          )
+          if (dupByPath) {
+            skippedCount += 1
+            results.push({
+              relative_path: normalized,
+              filename: storageItem.filename,
+              status: 'skipped_duplicate',
+              recording_id: dupByPath.id,
+              recording: null,
+              reason: `Already imported as recording #${dupByPath.id}.`,
+            })
+            continue
+          }
+          const now = new Date().toISOString()
+          const id = nextCoreRecordingId++
+          const versionId = nextCoreFileVersionId++
+          const created: MockCoreRecording = {
+            id,
+            game_id: gameId,
+            storage_volume_id: selectedVol?.id ?? null,
+            filename: storageItem.filename,
+            original_filename: storageItem.filename,
+            relative_path: storageItem.relative_path,
+            sha256: storageItem.sha256,
+            duration_seconds: null,
+            file_size_bytes: storageItem.file_size_bytes,
+            availability: 'available',
+            review_status: 'unreviewed',
+            recorded_at: null,
+            ingested_at: now,
+            is_deleted: false,
+            file_verified: true,
+            notes,
+            media_metadata: {
+              id,
+              recording_id: id,
+              container_format: storageItem.extension.replace(/^\./, ''),
+              video_codec: null,
+              video_profile: null,
+              width: null,
+              height: null,
+              fps: null,
+              frame_count: null,
+              bit_rate_bps: null,
+              pixel_format: null,
+              color_space: null,
+              color_transfer: null,
+              color_primaries: null,
+              is_hdr: false,
+              hdr_format: null,
+              audio_codec: null,
+              audio_sample_rate_hz: null,
+              audio_channels: null,
+              audio_track_count: null,
+              subtitle_track_count: null,
+              raw_probe_json: null,
+              probed_at: null,
+              created_at: now,
+              updated_at: now,
+            },
+            file_versions: [
+              {
+                id: versionId,
+                recording_id: id,
+                storage_volume_id: selectedVol?.id ?? null,
+                version_number: 1,
+                role: 'source',
+                relative_path: storageItem.relative_path,
+                filename: storageItem.filename,
+                sha256: storageItem.sha256,
+                file_size_bytes: storageItem.file_size_bytes,
+                duration_seconds: null,
+                is_current: true,
+                is_available: true,
+                file_verified: true,
+                notes,
+                created_at: now,
+                updated_at: now,
+              },
+            ],
+            created_at: now,
+            updated_at: now,
+          }
+          store.coreRecordings.push(created)
+          importedCount += 1
+          results.push({
+            relative_path: normalized,
+            filename: storageItem.filename,
+            status: 'imported',
+            recording_id: id,
+            recording: created,
+            reason: null,
+          })
+        }
+
+        return sendJson(res, 200, {
+          imported_count: importedCount,
+          skipped_count: skippedCount,
+          error_count: errorCount,
+          results,
+        })
+      }
+
+      if (sub === '/recordings/upload' && method === 'POST') {
+        const contentType = getHeaderValue(req, 'content-type') ?? ''
+        const rawBytes = await readRawBytes(req)
+        const parsed = parseMultipartBody(rawBytes, contentType)
+        if (!parsed || !parsed.file) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail: 'Multipart upload must include a video file field named "file".',
+          })
+        }
+        const safeFilename = sanitizeMockUploadFilename(parsed.file.filename)
+        if (!safeFilename) {
+          return sendJson(res, 415, {
+            code: 'unsupported_media_type',
+            detail: `Unsupported video format. Allowed extensions: ${MOCK_ALLOWED_VIDEO_EXTENSIONS.join(', ')}.`,
+          })
+        }
+        const fileMime = parsed.file.contentType.split(';', 1)[0].trim().toLowerCase()
+        if (
+          fileMime &&
+          !fileMime.startsWith('video/') &&
+          fileMime !== 'application/octet-stream' &&
+          fileMime !== 'binary/octet-stream'
+        ) {
+          return sendJson(res, 415, {
+            code: 'unsupported_media_type',
+            detail: `Unsupported Content-Type '${fileMime}'. Expected a video/* media file.`,
+          })
+        }
+        if (parsed.file.bytes.length === 0) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail: 'Uploaded file is empty (0 bytes).',
+          })
+        }
+        const subdirNorm = validateMockRelativePath(parsed.fields.subdir ?? '', true)
+        if (subdirNorm === null) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail: 'Upload destination folder escapes approved media storage.',
+          })
+        }
+        const gameId = parsed.fields.game_id ? Number(parsed.fields.game_id) : null
+        if (gameId !== null && !store.coreGames.some((g) => g.id === gameId)) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Game ${gameId} not found.` })
+        }
+        const sha256 = computeMockBytesHash(parsed.file.bytes)
+        const existingDup = store.coreRecordings.find((r) => !r.is_deleted && r.sha256 === sha256)
+        if (existingDup) {
+          return sendJson(res, 409, {
+            code: 'conflict',
+            detail: `This recording is already stored as recording #${existingDup.id} (${existingDup.filename}).`,
+          })
+        }
+        const volId = parsed.fields.storage_volume_id
+          ? Number(parsed.fields.storage_volume_id)
+          : store.coreStorageVolumes.find((v) => v.is_default && v.is_online)?.id ?? null
+        const relPath = subdirNorm ? `${subdirNorm}/${safeFilename}` : safeFilename
+        const ext = safeFilename.slice(safeFilename.lastIndexOf('.') + 1).toLowerCase()
+        const now = new Date().toISOString()
+        const id = nextCoreRecordingId++
+        const versionId = nextCoreFileVersionId++
+        const notes = parsed.fields.notes?.trim() || null
+        const created: MockCoreRecording = {
+          id,
+          game_id: gameId,
+          storage_volume_id: volId,
+          filename: safeFilename,
+          original_filename: parsed.file.filename,
+          relative_path: relPath,
+          sha256,
+          duration_seconds: null,
+          file_size_bytes: parsed.file.bytes.length,
+          availability: 'available',
+          review_status: 'unreviewed',
+          recorded_at: null,
+          ingested_at: now,
+          is_deleted: false,
+          file_verified: true,
+          notes,
+          media_metadata: {
+            id,
+            recording_id: id,
+            container_format: ext,
+            video_codec: null,
+            video_profile: null,
+            width: null,
+            height: null,
+            fps: null,
+            frame_count: null,
+            bit_rate_bps: null,
+            pixel_format: null,
+            color_space: null,
+            color_transfer: null,
+            color_primaries: null,
+            is_hdr: false,
+            hdr_format: null,
+            audio_codec: null,
+            audio_sample_rate_hz: null,
+            audio_channels: null,
+            audio_track_count: null,
+            subtitle_track_count: null,
+            raw_probe_json: null,
+            probed_at: null,
+            created_at: now,
+            updated_at: now,
+          },
+          file_versions: [
+            {
+              id: versionId,
+              recording_id: id,
+              storage_volume_id: volId,
+              version_number: 1,
+              role: 'source',
+              relative_path: relPath,
+              filename: safeFilename,
+              sha256,
+              file_size_bytes: parsed.file.bytes.length,
+              duration_seconds: null,
+              is_current: true,
+              is_available: true,
+              file_verified: true,
+              notes,
+              created_at: now,
+              updated_at: now,
+            },
+          ],
+          created_at: now,
+          updated_at: now,
+        }
+        store.coreRecordings.push(created)
+        store.mockStorageFiles.push({
+          relative_path: relPath,
+          filename: safeFilename,
+          extension: `.${ext}`,
+          file_size_bytes: parsed.file.bytes.length,
+          modified_at: now,
+          storage_volume_id: volId,
+          sha256,
+        })
+        return sendJson(res, 201, created)
       }
 
       if (sub === '/recordings' && method === 'GET') {

@@ -81,51 +81,57 @@ function isHealthResponse(value: unknown): value is HealthResponse {
   return dbStatus === 'ok' || dbStatus === 'error'
 }
 
-async function buildApiError(response: Response): Promise<ApiError> {
-  let message = `Request failed (${response.status})`
+export function buildApiErrorFromPayload(status: number, payload: unknown): ApiError {
+  let message = `Request failed (${status})`
   let code: string | undefined
   let detail: ApiErrorDetail | undefined
   let errors: string[] | undefined
   let data: Record<string, unknown> | undefined
 
-  try {
-    const payload = (await response.json()) as {
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const record = payload as {
       code?: unknown
       detail?: unknown
       error?: unknown
       errors?: unknown
     }
-    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-      data = payload as Record<string, unknown>
-    }
-    if (typeof payload.code === 'string' && payload.code.trim()) {
-      code = payload.code.trim()
+    data = payload as Record<string, unknown>
+    if (typeof record.code === 'string' && record.code.trim()) {
+      code = record.code.trim()
     }
 
-    if (isValidationDetailArray(payload.detail)) {
-      detail = payload.detail
-      errors = payload.detail.map(formatValidationIssue)
+    if (isValidationDetailArray(record.detail)) {
+      detail = record.detail
+      errors = record.detail.map(formatValidationIssue)
       message = errors.join('; ')
-    } else if (typeof payload.detail === 'string' && payload.detail.trim()) {
-      detail = payload.detail
-      message = payload.detail
-    } else if (Array.isArray(payload.errors) && payload.errors.length > 0) {
-      errors = payload.errors.map((entry) =>
+    } else if (typeof record.detail === 'string' && record.detail.trim()) {
+      detail = record.detail
+      message = record.detail
+    } else if (Array.isArray(record.errors) && record.errors.length > 0) {
+      errors = record.errors.map((entry) =>
         typeof entry === 'string' ? entry : formatValidationIssue(entry as ValidationErrorDetail),
       )
       message = errors.join(' ')
-    } else if (typeof payload.error === 'string' && payload.error.trim()) {
-      detail = payload.error
-      message = payload.error
-    } else if (payload.detail && typeof payload.detail === 'object' && !Array.isArray(payload.detail)) {
-      detail = payload.detail as Record<string, unknown>
-      message = JSON.stringify(payload.detail)
+    } else if (typeof record.error === 'string' && record.error.trim()) {
+      detail = record.error
+      message = record.error
+    } else if (record.detail && typeof record.detail === 'object' && !Array.isArray(record.detail)) {
+      detail = record.detail as Record<string, unknown>
+      message = JSON.stringify(record.detail)
     }
-  } catch {
-    // Keep status fallback message
   }
 
-  return new ApiError(response.status, message, { code, detail, errors, data })
+  return new ApiError(status, message, { code, detail, errors, data })
+}
+
+async function buildApiError(response: Response): Promise<ApiError> {
+  let payload: unknown = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+  return buildApiErrorFromPayload(response.status, payload)
 }
 
 const inFlightGetRequests = new Map<string, Promise<unknown>>()

@@ -52,3 +52,11 @@ class RangeNotSatisfiableError(GameCutServiceError):
 
 class VolumeUnavailableError(GameCutServiceError):
     """Raised when a registered storage volume is offline or inaccessible."""
+
+
+class PayloadTooLargeError(GameCutServiceError):
+    """Raised when an uploaded recording exceeds the configured maximum byte size."""
+
+
+class UnsupportedMediaTypeError(GameCutServiceError):
+    """Raised when an uploaded file has a disallowed extension or conflicting MIME type."""

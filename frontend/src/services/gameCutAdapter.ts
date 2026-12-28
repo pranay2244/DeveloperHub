@@ -4,6 +4,7 @@ import type {
   BackendProductionJob,
   BackendProject,
   BackendRecording,
+  BackendStorageVolume,
   GameCutAspectRatio,
   GameCutDeliverableLifecycle,
   GameCutDeliverableType,
@@ -14,6 +15,7 @@ import type {
   GameCutProjectStatus,
   Project,
   Recording,
+  RecordingImportResponse,
 } from '../types/domain'
 
 export interface ProjectWriteInput {
@@ -545,5 +547,90 @@ export function getProductionStatusTone(
       return 'danger'
     default:
       return 'muted'
+  }
+}
+
+export const ALLOWED_VIDEO_EXTENSIONS = [
+  '.mp4',
+  '.mkv',
+  '.mov',
+  '.webm',
+  '.avi',
+  '.m4v',
+  '.ts',
+  '.m2ts',
+  '.mpg',
+  '.mpeg',
+] as const
+
+export const VIDEO_ACCEPT_ATTRIBUTE = ALLOWED_VIDEO_EXTENSIONS.join(',')
+
+export function formatFileSizeBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return '—'
+  if (bytes === 0) return '0 B'
+  if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toFixed(2)} GB`
+  if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(1)} MB`
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${bytes} B`
+}
+
+export function validateVideoFile(
+  file: Pick<File, 'name' | 'size' | 'type'>,
+  maxBytes?: number,
+): string | null {
+  const name = file.name?.trim() ?? ''
+  if (!name) return 'Selected file must have a filename.'
+  const dotIndex = name.lastIndexOf('.')
+  const ext = dotIndex >= 0 ? name.slice(dotIndex).toLowerCase() : ''
+  if (!ext || !(ALLOWED_VIDEO_EXTENSIONS as readonly string[]).includes(ext)) {
+    return `Unsupported video format (${ext || 'no extension'}). Allowed: ${ALLOWED_VIDEO_EXTENSIONS.join(', ')}.`
+  }
+  const normalizedType = (file.type ?? '').split(';', 1)[0].trim().toLowerCase()
+  if (
+    normalizedType &&
+    !normalizedType.startsWith('video/') &&
+    normalizedType !== 'application/octet-stream' &&
+    normalizedType !== 'binary/octet-stream'
+  ) {
+    return `Unsupported file type (${normalizedType}). Please choose a video file.`
+  }
+  if (!Number.isFinite(file.size) || file.size <= 0) {
+    return 'Selected file is empty (0 bytes).'
+  }
+  if (typeof maxBytes === 'number' && maxBytes > 0 && file.size > maxBytes) {
+    return `File exceeds maximum upload size (${formatFileSizeBytes(maxBytes)}).`
+  }
+  return null
+}
+
+export function adaptStorageVolume(volume: BackendStorageVolume): BackendStorageVolume {
+  return {
+    ...volume,
+    mount_verified: Boolean(volume.mount_verified),
+    is_online: Boolean(volume.is_online),
+    is_default: Boolean(volume.is_default),
+  }
+}
+
+export interface RawRecordingImportResponse {
+  imported_count: number
+  skipped_count: number
+  error_count: number
+  results: Array<
+    Omit<RecordingImportResponse['results'][number], 'recording'> & {
+      recording: BackendRecording | null
+    }
+  >
+}
+
+export function adaptImportResponse(
+  response: RawRecordingImportResponse,
+): RecordingImportResponse {
+  return {
+    ...response,
+    results: response.results.map((item) => ({
+      ...item,
+      recording: item.recording ? adaptRecording(item.recording) : null,
+    })),
   }
 }
