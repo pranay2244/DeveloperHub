@@ -244,10 +244,13 @@ def get_revision(
     return VisionReviewRevisionResponse.model_validate(revision)
 
 
-@router.api_route(
+@router.get(
     "/media/recordings/{recording_id}",
-    methods=["GET", "HEAD"],
     summary="Stream a recording media file with HTTP Range support",
+)
+@router.head(
+    "/media/recordings/{recording_id}",
+    summary="Retrieve recording media headers with HTTP Range support",
 )
 def stream_recording_media(
     recording_id: int,
@@ -260,10 +263,13 @@ def stream_recording_media(
     return _build_media_response(request, media, range_header, settings.media_stream_chunk_size)
 
 
-@router.api_route(
+@router.get(
     "/media/candidates/{candidate_key}/{asset_kind}",
-    methods=["GET", "HEAD"],
     summary="Stream a candidate clip or thumbnail with HTTP Range support",
+)
+@router.head(
+    "/media/candidates/{candidate_key}/{asset_kind}",
+    summary="Retrieve candidate media headers with HTTP Range support",
 )
 def stream_candidate_media(
     candidate_key: str,
