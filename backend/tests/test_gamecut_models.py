@@ -70,7 +70,7 @@ def test_alembic_upgrades_fresh_db_with_all_gamecut_tables(
 
     with migrated_engine.connect() as conn:
         revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-    assert revision == "0004_codeacademy_models"
+    assert revision == "0005_calendar_events"
 
 
 def test_alembic_downgrade_to_phase1_and_reupgrade(

@@ -6,6 +6,7 @@ register on the single shared Base.metadata.
 """
 
 from app.db.base import Base
+from app.modules.calendar.models import CalendarEvent
 from app.modules.codeacademy.models import (
     ContentPiece,
     ProductionRun,
@@ -73,4 +74,6 @@ __all__ = [
     "WorkflowStageInstance",
     "WorkflowStageInstanceDependency",
     "WorkflowActivityEvent",
+    # Calendar
+    "CalendarEvent",
 ]
