@@ -81,6 +81,268 @@ export interface ContentPiece {
   updated_at?: string
 }
 
+export type GameCutRecordingAvailability =
+  | 'available'
+  | 'missing'
+  | 'offline'
+  | 'archived'
+  | 'pending_ingest'
+export type GameCutRecordingReviewStatus =
+  | 'unreviewed'
+  | 'in_review'
+  | 'reviewed'
+  | 'flagged'
+  | 'archived'
+export type GameCutFileVersionRole = 'source' | 'proxy' | 'remux' | 'trimmed' | 'archive' | 'backup'
+export type GameCutProjectStatus = 'draft' | 'active' | 'in_review' | 'completed' | 'archived'
+export type GameCutProjectRecordingRole =
+  | 'primary'
+  | 'b_roll'
+  | 'audio_only'
+  | 'reference'
+  | 'supplemental'
+export type GameCutDeliverableType = 'full_video' | 'short' | 'clip' | 'teaser' | 'compilation'
+export type GameCutAspectRatio = '16:9' | '9:16' | '1:1' | '4:5'
+export type GameCutDeliverableLifecycle =
+  | 'planned'
+  | 'in_review'
+  | 'done'
+  | 'rendering'
+  | 'rendered'
+  | 'ready_to_upload'
+  | 'scheduled'
+  | 'published'
+  | 'archived'
+export type GameCutProductionStatus =
+  | 'queued'
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+export type GameCutJobType =
+  | 'probe'
+  | 'transcribe'
+  | 'visual_sample'
+  | 'analyze'
+  | 'plan'
+  | 'render'
+  | 'encode'
+  | 'thumbnail'
+  | 'export'
+  | 'upload'
+  | 'custom'
+export type GameCutJobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped'
+export type GameCutJobAttemptStatus =
+  | 'queued'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'timed_out'
+
+export interface BackendGame {
+  id: number
+  slug: string
+  title: string
+  platform: string | null
+  genre: string | null
+  developer: string | null
+  release_year: number | null
+  description: string | null
+  default_tags: string[] | null
+  created_at: string
+  updated_at: string
+}
+
+export interface BackendMediaMetadata {
+  id: number
+  recording_id: number
+  container_format: string | null
+  video_codec: string | null
+  video_profile: string | null
+  width: number | null
+  height: number | null
+  fps: number | null
+  frame_count: number | null
+  bit_rate_bps: number | null
+  pixel_format: string | null
+  color_space: string | null
+  color_transfer: string | null
+  color_primaries: string | null
+  is_hdr: boolean
+  hdr_format: string | null
+  audio_codec: string | null
+  audio_sample_rate_hz: number | null
+  audio_channels: number | null
+  audio_track_count: number | null
+  subtitle_track_count: number | null
+  raw_probe_json: Record<string, unknown> | null
+  probed_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface BackendRecordingFileVersion {
+  id: number
+  recording_id: number
+  storage_volume_id: number | null
+  version_number: number
+  role: GameCutFileVersionRole
+  relative_path: string
+  filename: string
+  sha256: string | null
+  file_size_bytes: number | null
+  duration_seconds: number | null
+  is_current: boolean
+  is_available: boolean
+  file_verified: boolean
+  notes: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface BackendRecordingSummary {
+  id: number
+  game_id: number | null
+  storage_volume_id: number | null
+  filename: string
+  relative_path: string
+  duration_seconds: number | null
+  file_size_bytes: number | null
+  availability: GameCutRecordingAvailability
+  review_status: GameCutRecordingReviewStatus
+  file_verified: boolean
+}
+
+export interface BackendRecording {
+  id: number
+  game_id: number | null
+  storage_volume_id: number | null
+  filename: string
+  original_filename: string | null
+  relative_path: string
+  sha256: string | null
+  file_size_bytes: number | null
+  duration_seconds: number | null
+  availability: GameCutRecordingAvailability
+  review_status: GameCutRecordingReviewStatus
+  recorded_at: string | null
+  ingested_at: string | null
+  is_deleted: boolean
+  file_verified: boolean
+  notes: string | null
+  media_metadata: BackendMediaMetadata | null
+  file_versions: BackendRecordingFileVersion[]
+  created_at: string
+  updated_at: string
+}
+
+export interface BackendDeliverable {
+  id: number
+  project_id: number
+  title: string
+  deliverable_type: GameCutDeliverableType
+  description: string | null
+  editing_instructions: string | null
+  aspect_ratio: GameCutAspectRatio
+  target_duration_seconds: number | null
+  target_resolution: string | null
+  lifecycle: GameCutDeliverableLifecycle
+  review_done: boolean
+  platform: string
+  sort_order: number
+  scheduled_for: string | null
+  published_at: string | null
+  external_video_id: string | null
+  external_url: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface BackendProjectRecording {
+  id: number
+  project_id: number
+  recording_id: number
+  sort_order: number
+  role: GameCutProjectRecordingRole
+  notes: string | null
+  created_at: string
+  recording: BackendRecordingSummary
+}
+
+export interface BackendProject {
+  id: number
+  game_id: number | null
+  name: string
+  slug: string | null
+  description: string | null
+  creative_direction: string | null
+  editing_preferences: string | null
+  status: GameCutProjectStatus
+  target_publish_at: string | null
+  recordings: BackendProjectRecording[]
+  deliverables: BackendDeliverable[]
+  created_at: string
+  updated_at: string
+}
+
+export interface BackendProductionJobAttempt {
+  id: number
+  production_job_id: number
+  attempt_number: number
+  status: GameCutJobAttemptStatus
+  worker_id: string | null
+  exit_code: number | null
+  error_code: string | null
+  error_message: string | null
+  log_path: string | null
+  metrics_json: Record<string, unknown> | null
+  duration_ms: number | null
+  started_at: string
+  finished_at: string | null
+  created_at: string
+}
+
+export interface BackendProductionJob {
+  id: number
+  production_id: number
+  job_key: string
+  job_type: GameCutJobType
+  status: GameCutJobStatus
+  sort_order: number
+  priority: number
+  max_attempts: number
+  progress_pct: number
+  payload_json: Record<string, unknown> | null
+  result_json: Record<string, unknown> | null
+  last_error: string | null
+  started_at: string | null
+  completed_at: string | null
+  attempts: BackendProductionJobAttempt[]
+  created_at: string
+  updated_at: string
+}
+
+export interface BackendProduction {
+  id: number
+  project_id: number
+  deliverable_id: number | null
+  analysis_plan_id: number | null
+  run_number: number
+  name: string
+  status: GameCutProductionStatus
+  progress_pct: number
+  output_path: string | null
+  output_size_bytes: number | null
+  error_message: string | null
+  started_at: string | null
+  completed_at: string | null
+  jobs: BackendProductionJob[]
+  created_at: string
+  updated_at: string
+}
+
 export interface Recording {
   id: number
   filename: string
@@ -95,6 +357,21 @@ export interface Recording {
   hdr?: {
     type?: string
   }
+  game_id?: number | null
+  storage_volume_id?: number | null
+  original_filename?: string | null
+  relative_path?: string
+  sha256?: string | null
+  review_status?: GameCutRecordingReviewStatus
+  recorded_at?: string | null
+  ingested_at?: string | null
+  is_deleted?: boolean
+  file_verified?: boolean
+  notes?: string | null
+  media_metadata?: BackendMediaMetadata | null
+  file_versions?: BackendRecordingFileVersion[]
+  created_at?: string
+  updated_at?: string
 }
 
 export interface Project {
@@ -103,6 +380,16 @@ export interface Project {
   description?: string
   game_title?: string
   recordings_count: number
+  game_id?: number | null
+  slug?: string | null
+  creative_direction?: string | null
+  editing_preferences?: string | null
+  status?: GameCutProjectStatus
+  target_publish_at?: string | null
+  recordings?: BackendProjectRecording[]
+  deliverables?: BackendDeliverable[]
+  created_at?: string
+  updated_at?: string
 }
 
 export interface WorkflowTemplateStage {

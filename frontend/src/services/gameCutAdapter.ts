@@ -1,0 +1,549 @@
+import type {
+  BackendDeliverable,
+  BackendProduction,
+  BackendProductionJob,
+  BackendProject,
+  BackendRecording,
+  GameCutAspectRatio,
+  GameCutDeliverableLifecycle,
+  GameCutDeliverableType,
+  GameCutJobStatus,
+  GameCutJobType,
+  GameCutProductionStatus,
+  GameCutProjectRecordingRole,
+  GameCutProjectStatus,
+  Project,
+  Recording,
+} from '../types/domain'
+
+export interface ProjectWriteInput {
+  game_id?: number | null
+  name: string
+  slug?: string | null
+  description?: string | null
+  creative_direction?: string | null
+  editing_preferences?: string | null
+  status?: GameCutProjectStatus
+  target_publish_at?: string | null
+}
+
+export interface ProjectUpdateInput {
+  game_id?: number | null
+  name?: string
+  slug?: string | null
+  description?: string | null
+  creative_direction?: string | null
+  editing_preferences?: string | null
+  status?: GameCutProjectStatus
+  target_publish_at?: string | null
+}
+
+export interface ProjectRecordingAttachInput {
+  recording_id: number
+  sort_order?: number
+  role?: GameCutProjectRecordingRole
+  notes?: string | null
+}
+
+export interface DeliverableWriteInput {
+  title: string
+  deliverable_type?: GameCutDeliverableType
+  description?: string | null
+  editing_instructions?: string | null
+  aspect_ratio?: GameCutAspectRatio
+  target_duration_seconds?: number | string | null
+  target_resolution?: string | null
+  lifecycle?: GameCutDeliverableLifecycle
+  review_done?: boolean
+  platform?: string
+  sort_order?: number
+  scheduled_for?: string | null
+  published_at?: string | null
+  external_video_id?: string | null
+  external_url?: string | null
+}
+
+export interface DeliverableUpdateInput {
+  title?: string
+  deliverable_type?: GameCutDeliverableType
+  description?: string | null
+  editing_instructions?: string | null
+  aspect_ratio?: GameCutAspectRatio
+  target_duration_seconds?: number | string | null
+  target_resolution?: string | null
+  lifecycle?: GameCutDeliverableLifecycle
+  review_done?: boolean
+  platform?: string
+  sort_order?: number
+  scheduled_for?: string | null
+  published_at?: string | null
+  external_video_id?: string | null
+  external_url?: string | null
+}
+
+export interface ProductionCreateInput {
+  project_id: number
+  deliverable_id?: number | null
+  analysis_plan_id?: number | null
+  run_number?: number | null
+  name: string
+  status?: GameCutProductionStatus
+  progress_pct?: number
+  output_path?: string | null
+  output_size_bytes?: number | null
+  error_message?: string | null
+  jobs?: ProductionJobCreateInput[]
+}
+
+export interface ProductionUpdateInput {
+  deliverable_id?: number | null
+  analysis_plan_id?: number | null
+  name?: string
+  status?: GameCutProductionStatus
+  progress_pct?: number
+  output_path?: string | null
+  output_size_bytes?: number | null
+  error_message?: string | null
+  started_at?: string | null
+  completed_at?: string | null
+}
+
+export interface ProductionJobCreateInput {
+  job_key: string
+  job_type: GameCutJobType
+  status?: GameCutJobStatus
+  sort_order?: number
+  priority?: number
+  max_attempts?: number
+  progress_pct?: number
+  payload_json?: Record<string, unknown> | null
+  result_json?: Record<string, unknown> | null
+  last_error?: string | null
+}
+
+export interface ProductionJobUpdateInput {
+  status?: GameCutJobStatus
+  sort_order?: number
+  priority?: number
+  max_attempts?: number
+  progress_pct?: number
+  payload_json?: Record<string, unknown> | null
+  result_json?: Record<string, unknown> | null
+  last_error?: string | null
+  started_at?: string | null
+  completed_at?: string | null
+}
+
+export const PROJECT_STATUS_LABELS: Record<GameCutProjectStatus, string> = {
+  draft: 'Draft',
+  active: 'Active',
+  in_review: 'In review',
+  completed: 'Completed',
+  archived: 'Archived',
+}
+
+export const CORE_DELIVERABLE_TYPE_LABELS: Record<GameCutDeliverableType, string> = {
+  full_video: 'Full video',
+  short: 'Short',
+  clip: 'Clip',
+  teaser: 'Teaser',
+  compilation: 'Compilation',
+}
+
+export const CORE_LIFECYCLE_LABELS: Record<GameCutDeliverableLifecycle, string> = {
+  planned: 'Planned',
+  in_review: 'In review',
+  done: 'Done',
+  rendering: 'Rendering',
+  rendered: 'Rendered',
+  ready_to_upload: 'Ready to upload',
+  scheduled: 'Scheduled',
+  published: 'Published',
+  archived: 'Archived',
+}
+
+export const PRODUCTION_STATUS_LABELS: Record<GameCutProductionStatus, string> = {
+  queued: 'Queued',
+  running: 'Running',
+  paused: 'Paused',
+  completed: 'Completed',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+}
+
+export const JOB_STATUS_LABELS: Record<GameCutJobStatus, string> = {
+  queued: 'Queued',
+  running: 'Running',
+  succeeded: 'Succeeded',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+  skipped: 'Skipped',
+}
+
+export const JOB_TYPE_LABELS: Record<GameCutJobType, string> = {
+  probe: 'Probe',
+  transcribe: 'Transcribe',
+  visual_sample: 'Visual sample',
+  analyze: 'Analyze',
+  plan: 'Plan',
+  render: 'Render',
+  encode: 'Encode',
+  thumbnail: 'Thumbnail',
+  export: 'Export',
+  upload: 'Upload',
+  custom: 'Custom',
+}
+
+export function normalizeNullableText(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed ? trimmed : null
+}
+
+export function normalizePositiveInt(
+  value: number | string | null | undefined,
+  fieldLabel = 'Target duration',
+): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const parsed = typeof value === 'number' ? value : Number(String(value).trim())
+  if (!Number.isFinite(parsed) || parsed <= 0 || !Number.isInteger(parsed)) {
+    throw new Error(`${fieldLabel} must be a positive whole number.`)
+  }
+  return parsed
+}
+
+export function normalizeProgressPct(value: number): number {
+  if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0 || value > 100) {
+    throw new Error('Progress percentage must be a whole number between 0 and 100.')
+  }
+  return value
+}
+
+export function adaptRecording(backend: BackendRecording): Recording {
+  const meta = backend.media_metadata
+  const hasVideo =
+    meta !== null &&
+    (meta.width !== null || meta.height !== null || (typeof meta.video_codec === 'string' && meta.video_codec.length > 0))
+  const hdrType = meta
+    ? meta.hdr_format || (meta.is_hdr ? 'HDR' : undefined)
+    : undefined
+
+  return {
+    id: backend.id,
+    filename: backend.filename,
+    duration_seconds: backend.duration_seconds ?? undefined,
+    file_size_bytes: backend.file_size_bytes ?? undefined,
+    availability: backend.availability,
+    video: hasVideo && meta
+      ? {
+          width: meta.width ?? undefined,
+          height: meta.height ?? undefined,
+          codec: meta.video_codec ?? undefined,
+        }
+      : undefined,
+    hdr: hdrType ? { type: hdrType } : undefined,
+    game_id: backend.game_id,
+    storage_volume_id: backend.storage_volume_id,
+    original_filename: backend.original_filename,
+    relative_path: backend.relative_path,
+    sha256: backend.sha256,
+    review_status: backend.review_status,
+    recorded_at: backend.recorded_at,
+    ingested_at: backend.ingested_at,
+    is_deleted: backend.is_deleted,
+    file_verified: backend.file_verified,
+    notes: backend.notes,
+    media_metadata: meta,
+    file_versions: [...(backend.file_versions ?? [])].sort(
+      (a, b) => b.version_number - a.version_number || b.id - a.id,
+    ),
+    created_at: backend.created_at,
+    updated_at: backend.updated_at,
+  }
+}
+
+export function adaptProject(
+  backend: BackendProject,
+  gameTitleById?: ReadonlyMap<number, string>,
+): Project {
+  const recordings = [...(backend.recordings ?? [])].sort(
+    (a, b) => a.sort_order - b.sort_order || a.id - b.id,
+  )
+  const deliverables = [...(backend.deliverables ?? [])].sort(
+    (a, b) => a.sort_order - b.sort_order || a.id - b.id,
+  )
+  const derivedGameTitle =
+    backend.game_id !== null && gameTitleById ? gameTitleById.get(backend.game_id) : undefined
+
+  return {
+    id: backend.id,
+    name: backend.name,
+    description: backend.description ?? undefined,
+    game_title: derivedGameTitle,
+    recordings_count: recordings.length,
+    game_id: backend.game_id,
+    slug: backend.slug,
+    creative_direction: backend.creative_direction,
+    editing_preferences: backend.editing_preferences,
+    status: backend.status,
+    target_publish_at: backend.target_publish_at,
+    recordings,
+    deliverables,
+    created_at: backend.created_at,
+    updated_at: backend.updated_at,
+  }
+}
+
+export function adaptProduction(backend: BackendProduction): BackendProduction {
+  return {
+    ...backend,
+    jobs: [...(backend.jobs ?? [])]
+      .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+      .map(adaptProductionJob),
+  }
+}
+
+export function adaptProductionJob(backend: BackendProductionJob): BackendProductionJob {
+  return {
+    ...backend,
+    attempts: [...(backend.attempts ?? [])].sort(
+      (a, b) => b.attempt_number - a.attempt_number || b.id - a.id,
+    ),
+  }
+}
+
+export function adaptDeliverable(backend: BackendDeliverable): BackendDeliverable {
+  return { ...backend }
+}
+
+export function toBackendProjectCreatePayload(input: ProjectWriteInput): Record<string, unknown> {
+  const name = input.name.trim()
+  if (!name) throw new Error('Project name is required.')
+  const payload: Record<string, unknown> = {
+    name,
+    game_id: input.game_id ?? null,
+    slug: normalizeNullableText(input.slug),
+    description: normalizeNullableText(input.description),
+    creative_direction: normalizeNullableText(input.creative_direction),
+    editing_preferences: normalizeNullableText(input.editing_preferences),
+    status: input.status ?? 'draft',
+    target_publish_at: normalizeNullableText(input.target_publish_at),
+  }
+  return payload
+}
+
+export function toBackendProjectUpdatePayload(input: ProjectUpdateInput): Record<string, unknown> {
+  const payload: Record<string, unknown> = {}
+  if (input.name !== undefined) {
+    const trimmed = input.name.trim()
+    if (!trimmed) throw new Error('Project name is required.')
+    payload.name = trimmed
+  }
+  if (input.game_id !== undefined) payload.game_id = input.game_id
+  if (input.slug !== undefined) payload.slug = normalizeNullableText(input.slug)
+  if (input.description !== undefined) payload.description = normalizeNullableText(input.description)
+  if (input.creative_direction !== undefined) {
+    payload.creative_direction = normalizeNullableText(input.creative_direction)
+  }
+  if (input.editing_preferences !== undefined) {
+    payload.editing_preferences = normalizeNullableText(input.editing_preferences)
+  }
+  if (input.status !== undefined) payload.status = input.status
+  if (input.target_publish_at !== undefined) {
+    payload.target_publish_at = normalizeNullableText(input.target_publish_at)
+  }
+  return payload
+}
+
+export function toBackendDeliverableCreatePayload(
+  input: DeliverableWriteInput,
+): Record<string, unknown> {
+  const title = input.title.trim()
+  if (!title) throw new Error('Deliverable title is required.')
+  const payload: Record<string, unknown> = {
+    title,
+    deliverable_type: input.deliverable_type ?? 'full_video',
+    description: normalizeNullableText(input.description),
+    editing_instructions: normalizeNullableText(input.editing_instructions),
+    aspect_ratio: input.aspect_ratio ?? (input.deliverable_type === 'short' ? '9:16' : '16:9'),
+    target_duration_seconds: normalizePositiveInt(input.target_duration_seconds, 'Target duration'),
+    target_resolution: normalizeNullableText(input.target_resolution),
+    lifecycle: input.lifecycle ?? 'planned',
+    review_done: input.review_done ?? false,
+    platform: input.platform?.trim() || 'youtube',
+    sort_order: input.sort_order ?? 0,
+    scheduled_for: normalizeNullableText(input.scheduled_for),
+    published_at: normalizeNullableText(input.published_at),
+    external_video_id: normalizeNullableText(input.external_video_id),
+    external_url: normalizeNullableText(input.external_url),
+  }
+  return payload
+}
+
+export function toBackendDeliverableUpdatePayload(
+  input: DeliverableUpdateInput,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {}
+  if (input.title !== undefined) {
+    const trimmed = input.title.trim()
+    if (!trimmed) throw new Error('Deliverable title is required.')
+    payload.title = trimmed
+  }
+  if (input.deliverable_type !== undefined) payload.deliverable_type = input.deliverable_type
+  if (input.description !== undefined) payload.description = normalizeNullableText(input.description)
+  if (input.editing_instructions !== undefined) {
+    payload.editing_instructions = normalizeNullableText(input.editing_instructions)
+  }
+  if (input.aspect_ratio !== undefined) payload.aspect_ratio = input.aspect_ratio
+  if (input.target_duration_seconds !== undefined) {
+    payload.target_duration_seconds = normalizePositiveInt(
+      input.target_duration_seconds,
+      'Target duration',
+    )
+  }
+  if (input.target_resolution !== undefined) {
+    payload.target_resolution = normalizeNullableText(input.target_resolution)
+  }
+  if (input.lifecycle !== undefined) payload.lifecycle = input.lifecycle
+  if (input.review_done !== undefined) payload.review_done = input.review_done
+  if (input.platform !== undefined && input.platform.trim()) {
+    payload.platform = input.platform.trim()
+  }
+  if (input.sort_order !== undefined) payload.sort_order = input.sort_order
+  if (input.scheduled_for !== undefined) {
+    payload.scheduled_for = normalizeNullableText(input.scheduled_for)
+  }
+  if (input.published_at !== undefined) {
+    payload.published_at = normalizeNullableText(input.published_at)
+  }
+  if (input.external_video_id !== undefined) {
+    payload.external_video_id = normalizeNullableText(input.external_video_id)
+  }
+  if (input.external_url !== undefined) {
+    payload.external_url = normalizeNullableText(input.external_url)
+  }
+  return payload
+}
+
+export function toBackendProductionCreatePayload(
+  input: ProductionCreateInput,
+): Record<string, unknown> {
+  const name = input.name.trim()
+  if (!name) throw new Error('Production name is required.')
+  const payload: Record<string, unknown> = {
+    project_id: input.project_id,
+    deliverable_id: input.deliverable_id ?? null,
+    analysis_plan_id: input.analysis_plan_id ?? null,
+    run_number: input.run_number ?? null,
+    name,
+    status: input.status ?? 'queued',
+    progress_pct: normalizeProgressPct(input.progress_pct ?? 0),
+    output_path: normalizeNullableText(input.output_path),
+    output_size_bytes: input.output_size_bytes ?? null,
+    error_message: normalizeNullableText(input.error_message),
+  }
+  if (input.jobs) {
+    payload.jobs = input.jobs.map(toBackendProductionJobCreatePayload)
+  }
+  return payload
+}
+
+export function toBackendProductionUpdatePayload(
+  input: ProductionUpdateInput,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {}
+  if (input.deliverable_id !== undefined) payload.deliverable_id = input.deliverable_id
+  if (input.analysis_plan_id !== undefined) payload.analysis_plan_id = input.analysis_plan_id
+  if (input.name !== undefined) {
+    const trimmed = input.name.trim()
+    if (!trimmed) throw new Error('Production name is required.')
+    payload.name = trimmed
+  }
+  if (input.status !== undefined) payload.status = input.status
+  if (input.progress_pct !== undefined) payload.progress_pct = normalizeProgressPct(input.progress_pct)
+  if (input.output_path !== undefined) payload.output_path = normalizeNullableText(input.output_path)
+  if (input.output_size_bytes !== undefined) payload.output_size_bytes = input.output_size_bytes
+  if (input.error_message !== undefined) payload.error_message = normalizeNullableText(input.error_message)
+  if (input.started_at !== undefined) payload.started_at = normalizeNullableText(input.started_at)
+  if (input.completed_at !== undefined) payload.completed_at = normalizeNullableText(input.completed_at)
+  return payload
+}
+
+export function toBackendProductionJobCreatePayload(
+  input: ProductionJobCreateInput,
+): Record<string, unknown> {
+  const jobKey = input.job_key.trim()
+  if (!jobKey) throw new Error('Job key is required.')
+  return {
+    job_key: jobKey,
+    job_type: input.job_type,
+    status: input.status ?? 'queued',
+    sort_order: input.sort_order ?? 0,
+    priority: input.priority ?? 0,
+    max_attempts: input.max_attempts ?? 3,
+    progress_pct: normalizeProgressPct(input.progress_pct ?? 0),
+    payload_json: input.payload_json ?? null,
+    result_json: input.result_json ?? null,
+    last_error: normalizeNullableText(input.last_error),
+  }
+}
+
+export function toBackendProductionJobUpdatePayload(
+  input: ProductionJobUpdateInput,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {}
+  if (input.status !== undefined) payload.status = input.status
+  if (input.sort_order !== undefined) payload.sort_order = input.sort_order
+  if (input.priority !== undefined) payload.priority = input.priority
+  if (input.max_attempts !== undefined) payload.max_attempts = input.max_attempts
+  if (input.progress_pct !== undefined) payload.progress_pct = normalizeProgressPct(input.progress_pct)
+  if (input.payload_json !== undefined) payload.payload_json = input.payload_json
+  if (input.result_json !== undefined) payload.result_json = input.result_json
+  if (input.last_error !== undefined) payload.last_error = normalizeNullableText(input.last_error)
+  if (input.started_at !== undefined) payload.started_at = normalizeNullableText(input.started_at)
+  if (input.completed_at !== undefined) payload.completed_at = normalizeNullableText(input.completed_at)
+  return payload
+}
+
+export function getCoreLifecycleTone(
+  lifecycle: GameCutDeliverableLifecycle,
+): 'muted' | 'warn' | 'info' | 'ok' | 'accent' {
+  switch (lifecycle) {
+    case 'planned':
+    case 'archived':
+      return 'muted'
+    case 'in_review':
+      return 'warn'
+    case 'done':
+      return 'accent'
+    case 'rendering':
+    case 'rendered':
+    case 'scheduled':
+      return 'info'
+    case 'ready_to_upload':
+    case 'published':
+      return 'ok'
+  }
+}
+
+export function getProductionStatusTone(
+  status: GameCutProductionStatus | GameCutJobStatus,
+): 'muted' | 'warn' | 'info' | 'ok' | 'danger' {
+  switch (status) {
+    case 'queued':
+    case 'cancelled':
+    case 'skipped' as GameCutJobStatus:
+      return 'muted'
+    case 'paused' as GameCutProductionStatus:
+      return 'warn'
+    case 'running':
+      return 'info'
+    case 'completed' as GameCutProductionStatus:
+    case 'succeeded' as GameCutJobStatus:
+      return 'ok'
+    case 'failed':
+      return 'danger'
+    default:
+      return 'muted'
+  }
+}

@@ -2999,6 +2999,30 @@ code {
   gap: 5px;
 }
 
+.gc-panel-pad {
+  padding: 12px;
+}
+
+.gc-panel-pad-x {
+  padding: 0 12px 12px;
+}
+
+.gc-panel-note {
+  padding: 10px 12px;
+}
+
+.gc-inline-notice-inset {
+  margin: 12px;
+}
+
+.gc-row-gap-top {
+  margin-top: 8px;
+}
+
+.gc-actions-gap-top {
+  margin-top: 12px;
+}
+
 /* Responsive */
 @media (max-width: 1180px) {
   .kpi-grid-6 {

@@ -10,10 +10,11 @@ import { CalendarPage, computeMonthGridRange } from './pages/CalendarPage'
 import { CodeAcademyPage } from './pages/CodeAcademyPage'
 import { GameCutPage } from './pages/GameCutPage'
 import { OverviewPage } from './pages/OverviewPage'
-import { gameCutApi, healthApi } from './services/apiClient'
+import { healthApi } from './services/apiClient'
 import { isStatusOnlyUpdate, toBackendStatus } from './services/calendarAdapter.ts'
 import { calendarApi } from './services/calendarApi.ts'
 import { codeAcademyApi } from './services/codeAcademyApi.ts'
+import { gameCutApi } from './services/gameCutApi.ts'
 import {
   calendarRepository,
   todayIsoDate,
@@ -22,6 +23,7 @@ import {
   type UpdateCalendarEventInput,
 } from './services/calendarRepository'
 import type {
+  BackendGame,
   CalendarEvent,
   CodeAcademyStageAction,
   ContentPiece,
@@ -70,6 +72,7 @@ export default function App() {
   const [error, setError] = useState('')
 
   const [recordings, setRecordings] = useState<Recording[]>([])
+  const [games, setGames] = useState<BackendGame[]>([])
   const [projects, setProjects] = useState<Project[]>([])
   const [topics, setTopics] = useState<Topic[]>([])
   const [content, setContent] = useState<ContentPiece[]>([])
@@ -172,15 +175,31 @@ export default function App() {
     setIsRefreshing(true)
     setError('')
     try {
-      const results = await Promise.allSettled([
-        healthApi.check(),
-        gameCutApi.listRecordings(100),
-        gameCutApi.listProjects(),
-        codeAcademyApi.listAllTopics(),
-        codeAcademyApi.listAllContentPieces(),
-      ])
+      const [healthResult, recordingsResult, gamesResult, topicsResult, contentResult] =
+        await Promise.allSettled([
+          healthApi.check(),
+          gameCutApi.listAllRecordings(),
+          gameCutApi.listAllGames(),
+          codeAcademyApi.listAllTopics(),
+          codeAcademyApi.listAllContentPieces(),
+        ])
 
-      const healthResult = results[0]
+      const gameTitleById = new Map<number, string>()
+      if (gamesResult.status === 'fulfilled') {
+        setGames(gamesResult.value)
+        for (const game of gamesResult.value) {
+          gameTitleById.set(game.id, game.title)
+        }
+      }
+
+      let projectsFailed = false
+      try {
+        const projectList = await gameCutApi.listAllProjects({}, gameTitleById)
+        setProjects(projectList)
+      } catch {
+        projectsFailed = true
+      }
+
       let degradedMessage = ''
       if (healthResult.status === 'fulfilled') {
         const { health, isMockMode: mockHeader } = healthResult.value
@@ -199,14 +218,19 @@ export default function App() {
         setHealthChecked(true)
       }
 
-      if (results[1].status === 'fulfilled') setRecordings(results[1].value.items || [])
-      if (results[2].status === 'fulfilled') setProjects(results[2].value)
-      if (results[3].status === 'fulfilled') setTopics(results[3].value)
-      if (results[4].status === 'fulfilled') setContent(results[4].value)
+      if (recordingsResult.status === 'fulfilled') setRecordings(recordingsResult.value)
+      if (topicsResult.status === 'fulfilled') setTopics(topicsResult.value)
+      if (contentResult.status === 'fulfilled') setContent(contentResult.value)
 
       if (degradedMessage) {
         setError(degradedMessage)
-      } else if (results.slice(1).some((res) => res.status === 'rejected')) {
+      } else if (
+        projectsFailed ||
+        recordingsResult.status === 'rejected' ||
+        gamesResult.status === 'rejected' ||
+        topicsResult.status === 'rejected' ||
+        contentResult.status === 'rejected'
+      ) {
         setError('Some module data could not be loaded. Check the backend services.')
       }
       setCalendarRefreshKey((prev) => prev + 1)
@@ -616,11 +640,13 @@ export default function App() {
           selectedProjectId={route.projectId}
           selectedDeliverableId={route.deliverableId}
           recordings={recordings}
+          games={games}
           projects={projects}
           gameCutState={gameCutState}
           isMockMode={isGameCutMockMode}
           initialNewProjectOpen={openNewProjectModal}
           onConsumedInitialNewProject={consumeInitialNewProject}
+          onRefreshWorkspace={refresh}
           onCreateCalendarEvent={handleCreateEvent}
           onNavigate={navigate}
         />

@@ -1,4 +1,4 @@
-import type { HealthResponse, Project, Recording } from '../types/domain'
+import type { HealthResponse } from '../types/domain'
 
 export interface PaginatedResponse<T> {
   items: T[]
@@ -186,10 +186,4 @@ export const healthApi = {
     inFlightHealthCheck = request
     return request
   },
-}
-
-export const gameCutApi = {
-  listRecordings: (limit = 100) =>
-    apiRequest<{ items: Recording[] }>(gameCutPath(`/api/recordings?limit=${limit}`)),
-  listProjects: () => apiRequest<Project[]>(gameCutPath('/api/projects')),
 }

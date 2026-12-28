@@ -1,0 +1,1440 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  Check,
+  Download,
+  Film,
+  Link2,
+  Pencil,
+  Play,
+  Plus,
+  RotateCcw,
+  Trash2,
+  Unlink,
+} from 'lucide-react'
+import { PageHeader } from '../../components/layout/PageHeader'
+import { CustomSelect } from '../../components/ui/SelectControls'
+import { EmptyState, Modal, Panel } from '../../components/ui/UiPrimitives'
+import {
+  CORE_DELIVERABLE_TYPE_LABELS,
+  CORE_LIFECYCLE_LABELS,
+  JOB_STATUS_LABELS,
+  JOB_TYPE_LABELS,
+  PRODUCTION_STATUS_LABELS,
+  PROJECT_STATUS_LABELS,
+  getCoreLifecycleTone,
+  getProductionStatusTone,
+} from '../../services/gameCutAdapter'
+import { gameCutApi } from '../../services/gameCutApi'
+import type {
+  BackendDeliverable,
+  BackendGame,
+  BackendProduction,
+  GameCutAspectRatio,
+  GameCutDeliverableLifecycle,
+  GameCutDeliverableType,
+  GameCutJobStatus,
+  GameCutJobType,
+  GameCutProjectRecordingRole,
+  GameCutProjectStatus,
+  Project,
+  Recording,
+} from '../../types/domain'
+
+function formatDuration(seconds?: number | null): string {
+  if (!seconds) return '—'
+  if (seconds < 60) return `${Math.round(seconds)}s`
+  return `${Math.round(seconds / 60)} min`
+}
+
+function formatSize(bytes?: number | null): string {
+  if (!bytes) return '—'
+  if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toFixed(2)} GB`
+  return `${Math.round(bytes / 1_048_576)} MB`
+}
+
+function formatDateTime(iso?: string | null): string {
+  if (!iso) return '—'
+  const parsed = new Date(iso)
+  return Number.isNaN(parsed.getTime()) ? iso : parsed.toLocaleString()
+}
+
+function toDatetimeLocalValue(iso?: string | null): string {
+  if (!iso) return ''
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`
+}
+
+function fromDatetimeLocalValue(value: string): string | null {
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  const parsed = new Date(trimmed)
+  return Number.isNaN(parsed.getTime()) ? trimmed : parsed.toISOString()
+}
+
+export function RecordingDetailModal({
+  recordingId,
+  gameTitleById,
+  onClose,
+}: {
+  recordingId: number
+  gameTitleById: ReadonlyMap<number, string>
+  onClose: () => void
+}) {
+  const [recording, setRecording] = useState<Recording | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    setLoading(true)
+    setError('')
+    gameCutApi
+      .getRecording(recordingId)
+      .then((data) => {
+        if (!active) return
+        setRecording(data)
+      })
+      .catch((err) => {
+        if (!active) return
+        setError(err instanceof Error ? err.message : String(err))
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [recordingId])
+
+  const meta = recording?.media_metadata ?? null
+  const gameTitle =
+    recording?.game_id !== null && recording?.game_id !== undefined
+      ? gameTitleById.get(recording.game_id)
+      : undefined
+
+  return (
+    <Modal
+      title={recording ? recording.filename : `Recording #${recordingId}`}
+      subtitle="GameCut Core metadata record · GET /api/gamecut/recordings/{id}"
+      onClose={onClose}
+    >
+      <div className="gc-modal-stack">
+        {loading ? <p className="vr-note">Loading recording details...</p> : null}
+        {error ? (
+          <div className="inline-notice notice-error" role="alert">
+            <span>{error}</span>
+          </div>
+        ) : null}
+
+        {recording ? (
+          <>
+            <div className="inline-notice" role="status">
+              <span>
+                {recording.file_verified
+                  ? 'File presence verified by backend.'
+                  : 'Disk presence not verified by backend (file_verified: false). Upload and filesystem scanning are pending.'}
+              </span>
+            </div>
+
+            <div className="gc-history-facts">
+              <div>
+                <span className="vr-subtle-label">Availability</span>
+                <p>{recording.availability || '—'}</p>
+              </div>
+              <div>
+                <span className="vr-subtle-label">Review status</span>
+                <p>{recording.review_status || '—'}</p>
+              </div>
+              <div>
+                <span className="vr-subtle-label">Game</span>
+                <p>{gameTitle || (recording.game_id ? `Game #${recording.game_id}` : '—')}</p>
+              </div>
+              <div>
+                <span className="vr-subtle-label">Duration</span>
+                <p className="tabular">{formatDuration(recording.duration_seconds)}</p>
+              </div>
+              <div>
+                <span className="vr-subtle-label">File size</span>
+                <p className="tabular">{formatSize(recording.file_size_bytes)}</p>
+              </div>
+              <div>
+                <span className="vr-subtle-label">Recorded at</span>
+                <p className="tabular">{formatDateTime(recording.recorded_at)}</p>
+              </div>
+            </div>
+
+            <div className="form-grid">
+              <div className="form-field form-span-2">
+                <span>Relative path</span>
+                <p className="vr-note tabular">{recording.relative_path || '—'}</p>
+              </div>
+              <div className="form-field">
+                <span>Original filename</span>
+                <p className="vr-note">{recording.original_filename || '—'}</p>
+              </div>
+              <div className="form-field">
+                <span>SHA-256</span>
+                <p className="vr-note tabular">{recording.sha256 || '—'}</p>
+              </div>
+            </div>
+
+            {meta ? (
+              <details className="vr-meta-disclosure" open>
+                <summary>Media metadata</summary>
+                <div className="vr-disclosure-body">
+                  <div className="gc-history-facts">
+                    <div>
+                      <span className="vr-subtle-label">Container</span>
+                      <p>{meta.container_format || '—'}</p>
+                    </div>
+                    <div>
+                      <span className="vr-subtle-label">Video</span>
+                      <p className="tabular">
+                        {meta.width && meta.height ? `${meta.width} × ${meta.height}` : '—'}
+                        {meta.fps ? ` · ${meta.fps} fps` : ''}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="vr-subtle-label">Codec</span>
+                      <p>
+                        {meta.video_codec || '—'}
+                        {meta.video_profile ? ` (${meta.video_profile})` : ''}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="vr-subtle-label">Dynamic range</span>
+                      <p>{meta.hdr_format || (meta.is_hdr ? 'HDR' : 'SDR')}</p>
+                    </div>
+                    <div>
+                      <span className="vr-subtle-label">Audio</span>
+                      <p className="tabular">
+                        {meta.audio_codec || '—'}
+                        {meta.audio_channels ? ` · ${meta.audio_channels}ch` : ''}
+                        {meta.audio_sample_rate_hz ? ` · ${meta.audio_sample_rate_hz} Hz` : ''}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="vr-subtle-label">Probed at</span>
+                      <p className="tabular">{formatDateTime(meta.probed_at)}</p>
+                    </div>
+                  </div>
+                </div>
+              </details>
+            ) : (
+              <p className="vr-note">No probed media metadata recorded for this file.</p>
+            )}
+
+            {recording.file_versions && recording.file_versions.length ? (
+              <details className="vr-meta-disclosure">
+                <summary>File versions ({recording.file_versions.length})</summary>
+                <div className="vr-disclosure-body">
+                  <div className="list-table">
+                    {recording.file_versions.map((ver) => (
+                      <div key={ver.id} className="list-row">
+                        <div className="list-row-main">
+                          <span className="list-row-title">
+                            v{ver.version_number} · {ver.filename}
+                          </span>
+                          <span className="list-row-meta tabular">
+                            {ver.role} · {ver.relative_path} · {formatSize(ver.file_size_bytes)}
+                            {ver.is_current ? ' · current' : ''}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </details>
+            ) : null}
+
+            {recording.notes ? (
+              <div className="form-field">
+                <span>Notes</span>
+                <p className="body-copy">{recording.notes}</p>
+              </div>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+
+      <div className="modal-actions">
+        <div className="modal-actions-spacer" />
+        <button type="button" className="btn btn-primary" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </Modal>
+  )
+}
+
+export function ProjectFormModal({
+  project,
+  games,
+  recordings,
+  gameTitleById,
+  onClose,
+  onSaved,
+}: {
+  project: Project | null
+  games: BackendGame[]
+  recordings: Recording[]
+  gameTitleById: ReadonlyMap<number, string>
+  onClose: () => void
+  onSaved: (saved: Project) => Promise<void>
+}) {
+  const [name, setName] = useState(project?.name ?? '')
+  const [gameId, setGameId] = useState(
+    project?.game_id !== null && project?.game_id !== undefined ? String(project.game_id) : '',
+  )
+  const [slug, setSlug] = useState(project?.slug ?? '')
+  const [status, setStatus] = useState<GameCutProjectStatus>(project?.status ?? 'draft')
+  const [targetPublishAt, setTargetPublishAt] = useState(
+    toDatetimeLocalValue(project?.target_publish_at),
+  )
+  const [description, setDescription] = useState(project?.description ?? '')
+  const [creativeDirection, setCreativeDirection] = useState(project?.creative_direction ?? '')
+  const [editingPreferences, setEditingPreferences] = useState(project?.editing_preferences ?? '')
+  const [selectedRecIds, setSelectedRecIds] = useState<number[]>([])
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+
+  const toggleRecording = (id: number) => {
+    setSelectedRecIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    )
+  }
+
+  const handleSubmit = async () => {
+    if (!name.trim()) return
+    setSubmitting(true)
+    setError('')
+    try {
+      const payload = {
+        name: name.trim(),
+        game_id: gameId ? Number(gameId) : null,
+        slug: slug.trim() || null,
+        status,
+        target_publish_at: fromDatetimeLocalValue(targetPublishAt),
+        description: description.trim() || null,
+        creative_direction: creativeDirection.trim() || null,
+        editing_preferences: editingPreferences.trim() || null,
+      }
+      const saved = project
+        ? await gameCutApi.updateProject(project.id, payload, gameTitleById)
+        : await gameCutApi.createProject(payload, gameTitleById)
+
+      if (!project && selectedRecIds.length > 0) {
+        const attachResults = await Promise.allSettled(
+          selectedRecIds.map((recId, idx) =>
+            gameCutApi.attachProjectRecording(saved.id, {
+              recording_id: recId,
+              sort_order: idx,
+              role: 'primary',
+            }),
+          ),
+        )
+        const failed = attachResults.filter((r) => r.status === 'rejected').length
+        if (failed > 0) {
+          await onSaved(saved)
+          setError(`Project saved, but ${failed} recording link(s) could not be attached.`)
+          return
+        }
+      }
+
+      await onSaved(saved)
+      onClose()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <Modal
+      title={project ? 'Edit project' : 'New project'}
+      subtitle="Unified GameCut Core · /api/gamecut/projects"
+      onClose={onClose}
+    >
+      <div className="gc-modal-stack">
+        {error ? (
+          <div className="inline-notice notice-error" role="alert">
+            <span>{error}</span>
+          </div>
+        ) : null}
+
+        <div className="form-grid">
+          <label className="form-field form-span-2">
+            <span>Project name</span>
+            <input
+              value={name}
+              placeholder="e.g. Boss Rush Breakdown"
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          <div className="form-field">
+            <span>Game (optional)</span>
+            <CustomSelect
+              id="gc-project-game"
+              ariaLabel="Select game"
+              value={gameId}
+              onChange={setGameId}
+              options={[
+                { value: '', label: 'None linked' },
+                ...games.map((g) => ({ value: String(g.id), label: g.title })),
+              ]}
+            />
+          </div>
+          <div className="form-field">
+            <span>Status</span>
+            <CustomSelect
+              id="gc-project-status"
+              ariaLabel="Select project status"
+              value={status}
+              onChange={(next) => setStatus(next as GameCutProjectStatus)}
+              options={(Object.keys(PROJECT_STATUS_LABELS) as GameCutProjectStatus[]).map(
+                (key) => ({ value: key, label: PROJECT_STATUS_LABELS[key] }),
+              )}
+            />
+          </div>
+          <label className="form-field">
+            <span>Slug (optional)</span>
+            <input
+              value={slug}
+              placeholder="boss-rush-breakdown"
+              onChange={(e) => setSlug(e.target.value)}
+            />
+          </label>
+          <label className="form-field">
+            <span>Target publish time (optional)</span>
+            <input
+              type="datetime-local"
+              value={targetPublishAt}
+              onChange={(e) => setTargetPublishAt(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <label className="form-field">
+          <span>Description (optional)</span>
+          <textarea
+            rows={2}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </label>
+
+        <div className="form-grid">
+          <label className="form-field">
+            <span>Creative direction (optional)</span>
+            <input
+              value={creativeDirection}
+              placeholder="e.g. Fast-paced opening hook"
+              onChange={(e) => setCreativeDirection(e.target.value)}
+            />
+          </label>
+          <label className="form-field">
+            <span>Editing preferences (optional)</span>
+            <input
+              value={editingPreferences}
+              placeholder="e.g. Trim idle menus"
+              onChange={(e) => setEditingPreferences(e.target.value)}
+            />
+          </label>
+        </div>
+
+        {!project && recordings.length > 0 ? (
+          <div className="form-field">
+            <span>Attach recordings ({selectedRecIds.length} selected, optional)</span>
+            <div className="gc-rec-picker gc-rec-picker-sm" role="group" aria-label="Attach recordings">
+              {recordings.map((rec) => {
+                const selected = selectedRecIds.includes(rec.id)
+                return (
+                  <button
+                    key={rec.id}
+                    type="button"
+                    role="checkbox"
+                    aria-checked={selected}
+                    className={`gc-rec-option${selected ? ' selected' : ''}`}
+                    onClick={() => toggleRecording(rec.id)}
+                  >
+                    <span className={`check-btn${selected ? ' checked' : ''}`} aria-hidden="true">
+                      {selected ? <Check size={11} /> : null}
+                    </span>
+                    <span className="gc-rec-option-main">
+                      <strong>{rec.filename}</strong>
+                      <small className="tabular">
+                        {rec.video?.width && rec.video?.height
+                          ? `${rec.video.width}×${rec.video.height}`
+                          : 'Resolution unknown'}{' '}
+                        · {rec.availability || 'unknown'}
+                      </small>
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="modal-actions">
+          <div className="modal-actions-spacer" />
+          <button type="button" className="btn btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={submitting || !name.trim()}
+            onClick={() => void handleSubmit()}
+          >
+            {submitting ? 'Saving...' : project ? 'Save project' : 'Create project'}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+export function ProjectDetailModal({
+  projectId,
+  recordings,
+  gameTitleById,
+  onEditProject,
+  onDeleteProject,
+  onChanged,
+  onClose,
+}: {
+  projectId: number
+  recordings: Recording[]
+  gameTitleById: ReadonlyMap<number, string>
+  onEditProject: (project: Project) => void
+  onDeleteProject: (project: Project) => void
+  onChanged: () => Promise<void>
+  onClose: () => void
+}) {
+  const [project, setProject] = useState<Project | null>(null)
+  const [productions, setProductions] = useState<BackendProduction[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const [attachRecId, setAttachRecId] = useState('')
+  const [attachRole, setAttachRole] = useState<GameCutProjectRecordingRole>('primary')
+
+  const [deliverableFormOpen, setDeliverableFormOpen] = useState(false)
+  const [editingDeliverable, setEditingDeliverable] = useState<BackendDeliverable | null>(null)
+  const [delForm, setDelForm] = useState({
+    title: '',
+    deliverable_type: 'full_video' as GameCutDeliverableType,
+    aspect_ratio: '16:9' as GameCutAspectRatio,
+    target_duration_seconds: '',
+    target_resolution: '',
+    lifecycle: 'planned' as GameCutDeliverableLifecycle,
+    platform: 'youtube',
+    editing_instructions: '',
+    description: '',
+  })
+
+  const [productionName, setProductionName] = useState('')
+  const [productionDeliverableId, setProductionDeliverableId] = useState('')
+  const [jobFormByProd, setJobFormByProd] = useState<
+    Record<number, { job_key: string; job_type: GameCutJobType }>
+  >({})
+
+  const loadDetails = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const [proj, prods] = await Promise.all([
+        gameCutApi.getProject(projectId, gameTitleById),
+        gameCutApi.listAllProductions({ projectId }),
+      ])
+      setProject(proj)
+      setProductions(prods)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
+    }
+  }, [projectId, gameTitleById])
+
+  useEffect(() => {
+    void loadDetails()
+  }, [loadDetails])
+
+  const attachedIds = useMemo(
+    () => new Set((project?.recordings ?? []).map((link) => link.recording_id)),
+    [project],
+  )
+  const availableRecordings = useMemo(
+    () => recordings.filter((rec) => !attachedIds.has(rec.id)),
+    [recordings, attachedIds],
+  )
+
+  const handleAttachRecording = async () => {
+    if (!project || !attachRecId) return
+    setBusy(true)
+    setError('')
+    try {
+      await gameCutApi.attachProjectRecording(project.id, {
+        recording_id: Number(attachRecId),
+        role: attachRole,
+        sort_order: project.recordings?.length ?? 0,
+      })
+      setAttachRecId('')
+      await loadDetails()
+      await onChanged()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleDetachRecording = async (recordingId: number) => {
+    if (!project) return
+    setBusy(true)
+    setError('')
+    try {
+      await gameCutApi.detachProjectRecording(project.id, recordingId)
+      await loadDetails()
+      await onChanged()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const openNewDeliverable = () => {
+    setEditingDeliverable(null)
+    setDelForm({
+      title: '',
+      deliverable_type: 'full_video',
+      aspect_ratio: '16:9',
+      target_duration_seconds: '',
+      target_resolution: '',
+      lifecycle: 'planned',
+      platform: 'youtube',
+      editing_instructions: '',
+      description: '',
+    })
+    setDeliverableFormOpen(true)
+  }
+
+  const openEditDeliverable = (del: BackendDeliverable) => {
+    setEditingDeliverable(del)
+    setDelForm({
+      title: del.title,
+      deliverable_type: del.deliverable_type,
+      aspect_ratio: del.aspect_ratio,
+      target_duration_seconds: del.target_duration_seconds
+        ? String(del.target_duration_seconds)
+        : '',
+      target_resolution: del.target_resolution ?? '',
+      lifecycle: del.lifecycle,
+      platform: del.platform,
+      editing_instructions: del.editing_instructions ?? '',
+      description: del.description ?? '',
+    })
+    setDeliverableFormOpen(true)
+  }
+
+  const handleSaveDeliverable = async () => {
+    if (!project || !delForm.title.trim()) return
+    setBusy(true)
+    setError('')
+    try {
+      const payload = {
+        title: delForm.title.trim(),
+        deliverable_type: delForm.deliverable_type,
+        aspect_ratio: delForm.aspect_ratio,
+        target_duration_seconds: delForm.target_duration_seconds || null,
+        target_resolution: delForm.target_resolution || null,
+        lifecycle: delForm.lifecycle,
+        platform: delForm.platform || 'youtube',
+        editing_instructions: delForm.editing_instructions || null,
+        description: delForm.description || null,
+      }
+      if (editingDeliverable) {
+        await gameCutApi.updateDeliverable(editingDeliverable.id, payload)
+      } else {
+        await gameCutApi.createProjectDeliverable(project.id, payload)
+      }
+      setDeliverableFormOpen(false)
+      setEditingDeliverable(null)
+      await loadDetails()
+      await onChanged()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleToggleDeliverableDone = async (del: BackendDeliverable) => {
+    setBusy(true)
+    setError('')
+    try {
+      await gameCutApi.updateDeliverable(del.id, { review_done: !del.review_done })
+      await loadDetails()
+      await onChanged()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleDeleteDeliverable = async (deliverableId: number) => {
+    setBusy(true)
+    setError('')
+    try {
+      await gameCutApi.deleteDeliverable(deliverableId)
+      await loadDetails()
+      await onChanged()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleCreateProduction = async () => {
+    if (!project || !productionName.trim()) return
+    setBusy(true)
+    setError('')
+    try {
+      await gameCutApi.createProduction({
+        project_id: project.id,
+        deliverable_id: productionDeliverableId ? Number(productionDeliverableId) : null,
+        name: productionName.trim(),
+      })
+      setProductionName('')
+      setProductionDeliverableId('')
+      await loadDetails()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleAddJob = async (productionId: number) => {
+    const draft = jobFormByProd[productionId]
+    if (!draft?.job_key.trim()) return
+    setBusy(true)
+    setError('')
+    try {
+      await gameCutApi.createProductionJob(productionId, {
+        job_key: draft.job_key.trim(),
+        job_type: draft.job_type,
+      })
+      setJobFormByProd((prev) => ({
+        ...prev,
+        [productionId]: { job_key: '', job_type: draft.job_type },
+      }))
+      await loadDetails()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleJobStatusChange = async (jobId: number, nextStatus: GameCutJobStatus) => {
+    setBusy(true)
+    setError('')
+    try {
+      await gameCutApi.updateProductionJob(jobId, { status: nextStatus })
+      await loadDetails()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal
+      title={project ? project.name : `Project #${projectId}`}
+      subtitle={
+        project
+          ? `${PROJECT_STATUS_LABELS[project.status ?? 'draft']}${project.game_title ? ` · ${project.game_title}` : ''}${project.slug ? ` · ${project.slug}` : ''}`
+          : 'Loading project details...'
+      }
+      onClose={onClose}
+    >
+      <div className="gc-modal-stack">
+        {error ? (
+          <div className="inline-notice notice-error" role="alert">
+            <span>{error}</span>
+          </div>
+        ) : null}
+        {loading && !project ? <p className="vr-note">Loading project...</p> : null}
+
+        {project ? (
+          <>
+            <div className="gc-history-facts">
+              <div>
+                <span className="vr-subtle-label">Game</span>
+                <p>{project.game_title || '—'}</p>
+              </div>
+              <div>
+                <span className="vr-subtle-label">Status</span>
+                <p>{PROJECT_STATUS_LABELS[project.status ?? 'draft']}</p>
+              </div>
+              <div>
+                <span className="vr-subtle-label">Target publish</span>
+                <p className="tabular">{formatDateTime(project.target_publish_at)}</p>
+              </div>
+              <div>
+                <span className="vr-subtle-label">Description</span>
+                <p>{project.description || '—'}</p>
+              </div>
+              <div>
+                <span className="vr-subtle-label">Creative direction</span>
+                <p>{project.creative_direction || '—'}</p>
+              </div>
+              <div>
+                <span className="vr-subtle-label">Editing preferences</span>
+                <p>{project.editing_preferences || '—'}</p>
+              </div>
+            </div>
+
+            <Panel
+              title="Attached recordings"
+              meta={`${project.recordings?.length ?? 0} linked`}
+              flush
+            >
+              {project.recordings && project.recordings.length > 0 ? (
+                <div className="list-table">
+                  {project.recordings.map((link) => (
+                    <div key={link.id} className="list-row">
+                      <div className="list-row-main">
+                        <span className="list-row-title">{link.recording.filename}</span>
+                        <span className="list-row-meta tabular">
+                          {link.role} · {formatDuration(link.recording.duration_seconds)} ·{' '}
+                          {link.recording.availability}
+                          {link.recording.file_verified ? '' : ' · unverified on disk'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={busy}
+                        onClick={() => void handleDetachRecording(link.recording_id)}
+                      >
+                        <Unlink size={12} /> Detach
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState title="No recordings attached." />
+              )}
+              {availableRecordings.length > 0 ? (
+                <div className="form-grid gc-panel-pad">
+                  <div className="form-field">
+                    <CustomSelect
+                      id="attach-rec-select"
+                      ariaLabel="Select recording to attach"
+                      value={attachRecId}
+                      onChange={setAttachRecId}
+                      options={[
+                        { value: '', label: 'Select recording...' },
+                        ...availableRecordings.map((rec) => ({
+                          value: String(rec.id),
+                          label: rec.filename,
+                        })),
+                      ]}
+                    />
+                  </div>
+                  <div className="row-actions">
+                    <CustomSelect
+                      id="attach-role-select"
+                      ariaLabel="Select recording role"
+                      compact
+                      value={attachRole}
+                      onChange={(next) => setAttachRole(next as GameCutProjectRecordingRole)}
+                      options={[
+                        { value: 'primary', label: 'primary' },
+                        { value: 'b_roll', label: 'b_roll' },
+                        { value: 'audio_only', label: 'audio_only' },
+                        { value: 'reference', label: 'reference' },
+                        { value: 'supplemental', label: 'supplemental' },
+                      ]}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={busy || !attachRecId}
+                      onClick={() => void handleAttachRecording()}
+                    >
+                      <Link2 size={12} /> Attach
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </Panel>
+
+            <Panel
+              title="Deliverables"
+              meta={`${project.deliverables?.length ?? 0} planned`}
+              action={
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={openNewDeliverable}
+                >
+                  <Plus size={12} /> Add deliverable
+                </button>
+              }
+              flush
+            >
+              {deliverableFormOpen ? (
+                <div className="gc-modal-stack gc-panel-pad">
+                  <div className="form-grid">
+                    <label className="form-field form-span-2">
+                      <span>Title</span>
+                      <input
+                        value={delForm.title}
+                        onChange={(e) => setDelForm({ ...delForm, title: e.target.value })}
+                      />
+                    </label>
+                    <div className="form-field">
+                      <span>Type</span>
+                      <CustomSelect
+                        id="core-del-type"
+                        ariaLabel="Deliverable type"
+                        value={delForm.deliverable_type}
+                        onChange={(next) => {
+                          const dtype = next as GameCutDeliverableType
+                          setDelForm({
+                            ...delForm,
+                            deliverable_type: dtype,
+                            aspect_ratio: dtype === 'short' ? '9:16' : delForm.aspect_ratio,
+                          })
+                        }}
+                        options={(
+                          Object.keys(CORE_DELIVERABLE_TYPE_LABELS) as GameCutDeliverableType[]
+                        ).map((key) => ({ value: key, label: CORE_DELIVERABLE_TYPE_LABELS[key] }))}
+                      />
+                    </div>
+                    <div className="form-field">
+                      <span>Aspect ratio</span>
+                      <CustomSelect
+                        id="core-del-aspect"
+                        ariaLabel="Deliverable aspect ratio"
+                        value={delForm.aspect_ratio}
+                        onChange={(next) =>
+                          setDelForm({ ...delForm, aspect_ratio: next as GameCutAspectRatio })
+                        }
+                        options={[
+                          { value: '16:9', label: '16:9' },
+                          { value: '9:16', label: '9:16' },
+                          { value: '1:1', label: '1:1' },
+                          { value: '4:5', label: '4:5' },
+                        ]}
+                      />
+                    </div>
+                    <div className="form-field">
+                      <span>Lifecycle</span>
+                      <CustomSelect
+                        id="core-del-lifecycle"
+                        ariaLabel="Deliverable lifecycle"
+                        value={delForm.lifecycle}
+                        onChange={(next) =>
+                          setDelForm({
+                            ...delForm,
+                            lifecycle: next as GameCutDeliverableLifecycle,
+                          })
+                        }
+                        options={(
+                          Object.keys(CORE_LIFECYCLE_LABELS) as GameCutDeliverableLifecycle[]
+                        ).map((key) => ({ value: key, label: CORE_LIFECYCLE_LABELS[key] }))}
+                      />
+                    </div>
+                    <label className="form-field">
+                      <span>Target duration (s)</span>
+                      <input
+                        type="number"
+                        min="1"
+                        value={delForm.target_duration_seconds}
+                        onChange={(e) =>
+                          setDelForm({ ...delForm, target_duration_seconds: e.target.value })
+                        }
+                      />
+                    </label>
+                    <label className="form-field form-span-2">
+                      <span>Editing instructions (optional)</span>
+                      <textarea
+                        rows={2}
+                        value={delForm.editing_instructions}
+                        onChange={(e) =>
+                          setDelForm({ ...delForm, editing_instructions: e.target.value })
+                        }
+                      />
+                    </label>
+                  </div>
+                  <div className="row-actions row-actions-end">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setDeliverableFormOpen(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={busy || !delForm.title.trim()}
+                      onClick={() => void handleSaveDeliverable()}
+                    >
+                      {editingDeliverable ? 'Save deliverable' : 'Create deliverable'}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {project.deliverables && project.deliverables.length > 0 ? (
+                <div className="list-table">
+                  {project.deliverables.map((del) => (
+                    <div key={del.id} className="list-row">
+                      <div className="list-row-main">
+                        <div className="gc-history-title-row">
+                          <span
+                            className={`gc-format-tag${del.deliverable_type === 'short' ? ' is-short' : ''}`}
+                          >
+                            {del.aspect_ratio} {CORE_DELIVERABLE_TYPE_LABELS[del.deliverable_type]}
+                          </span>
+                          <span className="list-row-title">{del.title}</span>
+                        </div>
+                        <span className="list-row-meta tabular">
+                          {del.platform}
+                          {del.target_duration_seconds ? ` · ${del.target_duration_seconds}s` : ''}
+                          {del.review_done ? ' · review done' : ' · pending review'}
+                        </span>
+                      </div>
+                      <div className="row-actions">
+                        <span className={`gc-lifecycle gc-lc-${getCoreLifecycleTone(del.lifecycle)}`}>
+                          {CORE_LIFECYCLE_LABELS[del.lifecycle]}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={busy}
+                          onClick={() => void handleToggleDeliverableDone(del)}
+                        >
+                          <Check size={12} /> {del.review_done ? 'Undo done' : 'Mark done'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          aria-label={`Edit ${del.title}`}
+                          onClick={() => openEditDeliverable(del)}
+                        >
+                          <Pencil size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          aria-label={`Delete ${del.title}`}
+                          disabled={busy}
+                          onClick={() => void handleDeleteDeliverable(del.id)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState title="No deliverables yet." />
+              )}
+              <p className="vr-note gc-panel-note">
+                Revision history, highlight moments, and automated YouTube publishing are not
+                available on the unified GameCut Core API yet.
+              </p>
+            </Panel>
+
+            <Panel
+              title="Production runs & jobs"
+              meta={`${productions.length} tracked · metadata only`}
+              flush
+            >
+              <div className="inline-notice gc-inline-notice-inset" role="status">
+                <span>
+                  Production jobs track state metadata only. Real FFmpeg execution, file downloads,
+                  and automated retries are pending backend worker support.
+                </span>
+              </div>
+
+              <div className="form-grid gc-panel-pad-x">
+                <label className="form-field">
+                  <input
+                    placeholder="New production run name"
+                    value={productionName}
+                    onChange={(e) => setProductionName(e.target.value)}
+                  />
+                </label>
+                <div className="row-actions">
+                  <CustomSelect
+                    id="prod-deliverable-select"
+                    ariaLabel="Link deliverable"
+                    compact
+                    value={productionDeliverableId}
+                    onChange={setProductionDeliverableId}
+                    options={[
+                      { value: '', label: 'All / unlinked' },
+                      ...(project.deliverables ?? []).map((d) => ({
+                        value: String(d.id),
+                        label: d.title,
+                      })),
+                    ]}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={busy || !productionName.trim()}
+                    onClick={() => void handleCreateProduction()}
+                  >
+                    <Plus size={12} /> Add run
+                  </button>
+                </div>
+              </div>
+
+              {productions.length > 0 ? (
+                <div className="list-table">
+                  {productions.map((prod) => {
+                    const draft = jobFormByProd[prod.id] ?? { job_key: '', job_type: 'probe' as GameCutJobType }
+                    return (
+                      <div key={prod.id} className="gc-panel-pad">
+                        <div className="list-row-main">
+                          <span className="list-row-title">
+                            Run #{prod.run_number} · {prod.name}
+                          </span>
+                          <span className="list-row-meta tabular">
+                            {PRODUCTION_STATUS_LABELS[prod.status]} · {prod.progress_pct}% ·{' '}
+                            {prod.jobs.length} {prod.jobs.length === 1 ? 'job' : 'jobs'}
+                            {prod.output_path ? ` · ${prod.output_path}` : ''}
+                          </span>
+                        </div>
+
+                        {prod.jobs.length > 0 ? (
+                          <div className="table-scroll gc-row-gap-top">
+                            <table className="data-table">
+                              <thead>
+                                <tr>
+                                  <th>Key</th>
+                                  <th>Type</th>
+                                  <th>Status</th>
+                                  <th className="num">Attempts</th>
+                                  <th>Track</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {prod.jobs.map((job) => (
+                                  <tr key={job.id}>
+                                    <td className="cell-strong">{job.job_key}</td>
+                                    <td>{JOB_TYPE_LABELS[job.job_type]}</td>
+                                    <td>
+                                      <span
+                                        className={`gc-lifecycle gc-lc-${getProductionStatusTone(job.status)}`}
+                                      >
+                                        {JOB_STATUS_LABELS[job.status]}
+                                      </span>
+                                    </td>
+                                    <td className="num tabular">{job.attempts.length}</td>
+                                    <td>
+                                      <CustomSelect
+                                        id={`job-status-${job.id}`}
+                                        ariaLabel={`Update status for ${job.job_key}`}
+                                        compact
+                                        value={job.status}
+                                        onChange={(next) =>
+                                          void handleJobStatusChange(job.id, next as GameCutJobStatus)
+                                        }
+                                        options={(Object.keys(JOB_STATUS_LABELS) as GameCutJobStatus[]).map(
+                                          (key) => ({ value: key, label: JOB_STATUS_LABELS[key] }),
+                                        )}
+                                      />
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        ) : null}
+
+                        <div className="row-actions gc-row-gap-top">
+                          <input
+                            placeholder="Job key (e.g. probe-source)"
+                            value={draft.job_key}
+                            onChange={(e) =>
+                              setJobFormByProd((prev) => ({
+                                ...prev,
+                                [prod.id]: { ...draft, job_key: e.target.value },
+                              }))
+                            }
+                          />
+                          <CustomSelect
+                            id={`new-job-type-${prod.id}`}
+                            ariaLabel="Select job type"
+                            compact
+                            value={draft.job_type}
+                            onChange={(next) =>
+                              setJobFormByProd((prev) => ({
+                                ...prev,
+                                [prod.id]: { ...draft, job_type: next as GameCutJobType },
+                              }))
+                            }
+                            options={(Object.keys(JOB_TYPE_LABELS) as GameCutJobType[]).map(
+                              (key) => ({ value: key, label: JOB_TYPE_LABELS[key] }),
+                            )}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={busy || !draft.job_key.trim()}
+                            onClick={() => void handleAddJob(prod.id)}
+                          >
+                            <Plus size={12} /> Add job
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : (
+                <EmptyState title="No production runs tracked for this project yet." />
+              )}
+            </Panel>
+          </>
+        ) : null}
+      </div>
+
+      <div className="modal-actions">
+        {project ? (
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => onEditProject(project)}
+            >
+              <Pencil size={13} /> Edit
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => onDeleteProject(project)}
+            >
+              <Trash2 size={13} /> Delete
+            </button>
+          </>
+        ) : null}
+        <div className="modal-actions-spacer" />
+        <button type="button" className="btn btn-primary" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </Modal>
+  )
+}
+
+export function ProductionsCoreView({
+  projects,
+  isMockMode,
+}: {
+  projects: Project[]
+  isMockMode: boolean
+}) {
+  const [productions, setProductions] = useState<BackendProduction[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [selectedProjectId, setSelectedProjectId] = useState('')
+  const [runName, setRunName] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const projectNameById = useMemo(
+    () => new Map(projects.map((p) => [p.id, p.name])),
+    [projects],
+  )
+
+  const loadProductions = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const list = await gameCutApi.listAllProductions()
+      setProductions(list)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadProductions()
+  }, [loadProductions])
+
+  const totalJobs = productions.reduce((sum, prod) => sum + prod.jobs.length, 0)
+
+  const handleCreateRun = async () => {
+    if (!selectedProjectId || !runName.trim()) return
+    setBusy(true)
+    setError('')
+    try {
+      await gameCutApi.createProduction({
+        project_id: Number(selectedProjectId),
+        name: runName.trim(),
+      })
+      setRunName('')
+      await loadProductions()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="page-stack">
+      <PageHeader
+        title="Renders & Exports"
+        meta={`${productions.length} production runs · ${totalJobs} tracked jobs · Metadata only${isMockMode ? ' · Mock mode' : ''}`}
+        actions={
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled
+            title="Real FFmpeg render execution is not implemented on the backend yet."
+          >
+            <Play size={14} /> Render video (pending)
+          </button>
+        }
+      />
+
+      <div className="inline-notice" role="status">
+        <span>
+          Connected to unified GameCut Core routes (<code>/api/gamecut/productions</code> and{' '}
+          <code>/api/gamecut/production-jobs</code>). Production jobs track state metadata only —
+          real FFmpeg execution, video downloads, and automated retries are pending backend worker
+          implementation.
+        </span>
+      </div>
+
+      {error ? (
+        <div className="inline-notice notice-error" role="alert">
+          <span>{error}</span>
+        </div>
+      ) : null}
+
+      <Panel title="Track production run" meta="Metadata record only">
+        <div className="form-grid">
+          <div className="form-field">
+            <span>Project</span>
+            <CustomSelect
+              id="renders-project-select"
+              ariaLabel="Select project for production run"
+              value={selectedProjectId}
+              onChange={setSelectedProjectId}
+              options={[
+                { value: '', label: 'Select a project...' },
+                ...projects.map((p) => ({ value: String(p.id), label: p.name })),
+              ]}
+            />
+          </div>
+          <label className="form-field">
+            <span>Run name</span>
+            <input
+              value={runName}
+              placeholder="e.g. Initial assembly pass"
+              onChange={(e) => setRunName(e.target.value)}
+            />
+          </label>
+        </div>
+        <div className="row-actions row-actions-end gc-actions-gap-top">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={busy || !selectedProjectId || !runName.trim()}
+            onClick={() => void handleCreateRun()}
+          >
+            <Plus size={14} /> Create metadata run
+          </button>
+        </div>
+      </Panel>
+
+      <Panel title="Production runs" meta={`${productions.length} total`} flush>
+        {loading ? (
+          <EmptyState title="Loading production runs..." />
+        ) : productions.length ? (
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Run</th>
+                  <th>Project</th>
+                  <th>Status</th>
+                  <th className="num">Progress</th>
+                  <th className="num">Jobs</th>
+                  <th>Output</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {productions.map((prod) => (
+                  <tr key={prod.id}>
+                    <td className="cell-strong">
+                      #{prod.run_number} · {prod.name}
+                    </td>
+                    <td>{projectNameById.get(prod.project_id) || `Project #${prod.project_id}`}</td>
+                    <td>
+                      <span className={`gc-lifecycle gc-lc-${getProductionStatusTone(prod.status)}`}>
+                        {PRODUCTION_STATUS_LABELS[prod.status]}
+                      </span>
+                    </td>
+                    <td className="num tabular">{prod.progress_pct}%</td>
+                    <td className="num tabular">{prod.jobs.length}</td>
+                    <td className="muted-cell">
+                      <Film size={12} className="inline-icon" /> {prod.output_path || 'None recorded'}
+                    </td>
+                    <td>
+                      <div className="row-actions">
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled
+                          title="Automated job retry requires a backend worker."
+                        >
+                          <RotateCcw size={12} /> Retry
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled
+                          title="File download/export is not implemented on the backend yet."
+                        >
+                          <Download size={12} /> Download
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState
+            title="No production runs tracked yet"
+            description="Create a metadata run above or inside a project to track planned processing jobs."
+          />
+        )}
+      </Panel>
+    </div>
+  )
+}

@@ -40,9 +40,27 @@ import {
   toBackendTopicPayload,
 } from '../src/services/codeAcademyAdapter.ts'
 import { codeAcademyApi } from '../src/services/codeAcademyApi.ts'
+import {
+  adaptDeliverable,
+  adaptProduction,
+  adaptProject,
+  adaptRecording,
+  normalizePositiveInt,
+  normalizeProgressPct,
+  toBackendDeliverableCreatePayload,
+  toBackendProductionCreatePayload,
+  toBackendProjectCreatePayload,
+  toBackendProjectUpdatePayload,
+} from '../src/services/gameCutAdapter.ts'
+import { gameCutApi } from '../src/services/gameCutApi.ts'
 import type {
   BackendCalendarEvent,
+  BackendDeliverable,
+  BackendGame,
+  BackendProduction,
   BackendProductionRun,
+  BackendProject,
+  BackendRecording,
   BackendWorkflowInstance,
   BackendWorkflowStageInstance,
   ContentPiece,
@@ -1570,6 +1588,614 @@ test('codeAcademyApi uses unified paths, paginates lists, handles 404 workflows,
         err instanceof ApiError &&
         err.status === 422 &&
         err.message === 'status: Prerequisite not completed',
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('mock API handler supports unified GameCut Core routes, constraints, and isolated legacy Vision Review routes', async () => {
+  const handler = createMockApiHandler()
+
+  // Games & Recordings paginated list/detail (file_verified defaults to false)
+  const gamesRes = await invoke(handler, 'GET', '/api/gamecut/games?limit=10&offset=0')
+  assert.equal(gamesRes.status, 200)
+  const gamesPage = gamesRes.body as PaginatedResponse<BackendGame>
+  assert.ok(gamesPage.total >= 1)
+  const firstGame = gamesPage.items[0]
+
+  const recsRes = await invoke(handler, 'GET', '/api/gamecut/recordings?limit=2&offset=0')
+  assert.equal(recsRes.status, 200)
+  const recsPage = recsRes.body as PaginatedResponse<BackendRecording>
+  assert.ok(recsPage.total >= 1)
+  assert.equal(recsPage.limit, 2)
+  assert.equal(recsPage.offset, 0)
+  const firstRec = recsPage.items[0]
+  assert.equal(firstRec.file_verified, false)
+
+  const recDetail = await invoke(handler, 'GET', `/api/gamecut/recordings/${firstRec.id}`)
+  assert.equal(recDetail.status, 200)
+  assert.equal((recDetail.body as BackendRecording).id, firstRec.id)
+
+  const missingRec = await invoke(handler, 'GET', '/api/gamecut/recordings/999999')
+  assert.equal(missingRec.status, 404)
+
+  // Filtered recordings query
+  const filteredRecs = await invoke(
+    handler,
+    'GET',
+    `/api/gamecut/recordings?availability=${firstRec.availability}&search=${encodeURIComponent(firstRec.filename.slice(0, 4))}`,
+  )
+  assert.equal(filteredRecs.status, 200)
+  assert.ok((filteredRecs.body as PaginatedResponse<BackendRecording>).items.some((r) => r.id === firstRec.id))
+
+  // Project CRUD with 404 missing game & 409 slug conflict
+  const missingGameProj = await invoke(handler, 'POST', '/api/gamecut/projects', {
+    name: 'Orphan Project',
+    game_id: 999999,
+  })
+  assert.equal(missingGameProj.status, 404)
+
+  const createdProj = await invoke(handler, 'POST', '/api/gamecut/projects', {
+    name: 'Core Integration Pack',
+    slug: 'core-integration-pack',
+    game_id: firstGame.id,
+    status: 'active',
+  })
+  assert.equal(createdProj.status, 201)
+  const projBody = createdProj.body as BackendProject
+  assert.equal(projBody.slug, 'core-integration-pack')
+
+  const dupSlugProj = await invoke(handler, 'POST', '/api/gamecut/projects', {
+    name: 'Duplicate Slug',
+    slug: 'core-integration-pack',
+  })
+  assert.equal(dupSlugProj.status, 409)
+
+  const secondProjRes = await invoke(handler, 'POST', '/api/gamecut/projects', {
+    name: 'Sibling Project',
+    slug: 'sibling-project-core',
+  })
+  assert.equal(secondProjRes.status, 201)
+  const secondProj = secondProjRes.body as BackendProject
+
+  const patchedProj = await invoke(handler, 'PATCH', `/api/gamecut/projects/${projBody.id}`, {
+    name: 'Core Integration Pack Updated',
+  })
+  assert.equal(patchedProj.status, 200)
+  assert.equal((patchedProj.body as BackendProject).name, 'Core Integration Pack Updated')
+
+  // Attach/list/detach recordings (nested GET returns bare array, duplicate attach returns 409)
+  const attachRes = await invoke(handler, 'POST', `/api/gamecut/projects/${projBody.id}/recordings`, {
+    recording_id: firstRec.id,
+    role: 'primary',
+    sort_order: 1,
+  })
+  assert.equal(attachRes.status, 201)
+
+  const dupAttach = await invoke(handler, 'POST', `/api/gamecut/projects/${projBody.id}/recordings`, {
+    recording_id: firstRec.id,
+  })
+  assert.equal(dupAttach.status, 409)
+
+  const projRecsRes = await invoke(handler, 'GET', `/api/gamecut/projects/${projBody.id}/recordings`)
+  assert.equal(projRecsRes.status, 200)
+  assert.equal(Array.isArray(projRecsRes.body), true)
+  assert.equal((projRecsRes.body as Array<{ recording_id: number }>).length, 1)
+
+  // Deliverables nested + top-level CRUD
+  const nestedDel = await invoke(handler, 'POST', `/api/gamecut/projects/${projBody.id}/deliverables`, {
+    title: 'Core Main Cut',
+    deliverable_type: 'full_video',
+    aspect_ratio: '16:9',
+  })
+  assert.equal(nestedDel.status, 201)
+  const delBody = nestedDel.body as BackendDeliverable
+
+  const projDelsRes = await invoke(handler, 'GET', `/api/gamecut/projects/${projBody.id}/deliverables`)
+  assert.equal(projDelsRes.status, 200)
+  assert.equal(Array.isArray(projDelsRes.body), true)
+  assert.equal((projDelsRes.body as BackendDeliverable[]).length, 1)
+
+  const topDelsRes = await invoke(handler, 'GET', `/api/gamecut/deliverables?project_id=${projBody.id}`)
+  assert.equal(topDelsRes.status, 200)
+  assert.equal((topDelsRes.body as PaginatedResponse<BackendDeliverable>).total, 1)
+
+  const patchedDel = await invoke(handler, 'PATCH', `/api/gamecut/deliverables/${delBody.id}`, {
+    review_done: true,
+    lifecycle: 'done',
+  })
+  assert.equal(patchedDel.status, 200)
+  assert.equal((patchedDel.body as BackendDeliverable).review_done, true)
+
+  // Productions: auto-increment run_number, duplicate run_number 409, cross-project deliverable 422
+  const crossDelProd = await invoke(handler, 'POST', '/api/gamecut/productions', {
+    project_id: secondProj.id,
+    deliverable_id: delBody.id,
+    name: 'Invalid Cross-Project Run',
+  })
+  assert.equal(crossDelProd.status, 422)
+
+  const prod1Res = await invoke(handler, 'POST', '/api/gamecut/productions', {
+    project_id: projBody.id,
+    deliverable_id: delBody.id,
+    name: 'Metadata Run 1',
+  })
+  assert.equal(prod1Res.status, 201)
+  const prod1 = prod1Res.body as BackendProduction
+  assert.equal(prod1.run_number, 1)
+
+  const prod2Res = await invoke(handler, 'POST', '/api/gamecut/productions', {
+    project_id: projBody.id,
+    name: 'Metadata Run 2',
+  })
+  assert.equal(prod2Res.status, 201)
+  assert.equal((prod2Res.body as BackendProduction).run_number, 2)
+
+  const dupRunNum = await invoke(handler, 'POST', '/api/gamecut/productions', {
+    project_id: projBody.id,
+    run_number: 1,
+    name: 'Duplicate Run Number',
+  })
+  assert.equal(dupRunNum.status, 409)
+
+  // Production jobs & attempts (metadata tracking only)
+  const jobRes = await invoke(handler, 'POST', `/api/gamecut/productions/${prod1.id}/jobs`, {
+    job_key: 'encode-main',
+    job_type: 'encode',
+  })
+  assert.equal(jobRes.status, 201)
+  const jobId = (jobRes.body as { id: number }).id
+
+  const dupJobKey = await invoke(handler, 'POST', `/api/gamecut/productions/${prod1.id}/jobs`, {
+    job_key: 'encode-main',
+    job_type: 'encode',
+  })
+  assert.equal(dupJobKey.status, 409)
+
+  const patchedJob = await invoke(handler, 'PATCH', `/api/gamecut/production-jobs/${jobId}`, {
+    status: 'running',
+    progress_pct: 40,
+  })
+  assert.equal(patchedJob.status, 200)
+  assert.equal((patchedJob.body as { status: string; progress_pct: number }).progress_pct, 40)
+
+  const attemptRes = await invoke(handler, 'POST', `/api/gamecut/production-jobs/${jobId}/attempts`, {
+    status: 'running',
+    worker_id: 'mock-worker-1',
+  })
+  assert.equal(attemptRes.status, 201)
+  assert.equal((attemptRes.body as { attempt_number: number }).attempt_number, 1)
+
+  const jobsList = await invoke(handler, 'GET', `/api/gamecut/production-jobs?production_id=${prod1.id}`)
+  assert.equal(jobsList.status, 200)
+  assert.equal((jobsList.body as PaginatedResponse<unknown>).total, 1)
+
+  // Detach recording and cascade delete project
+  const detachRes = await invoke(
+    handler,
+    'DELETE',
+    `/api/gamecut/projects/${projBody.id}/recordings/${firstRec.id}`,
+  )
+  assert.equal(detachRes.status, 204)
+
+  const delProjRes = await invoke(handler, 'DELETE', `/api/gamecut/projects/${projBody.id}`)
+  assert.equal(delProjRes.status, 204)
+  assert.equal((await invoke(handler, 'GET', `/api/gamecut/deliverables/${delBody.id}`)).status, 404)
+  assert.equal((await invoke(handler, 'GET', `/api/gamecut/productions/${prod1.id}`)).status, 404)
+
+  // Legacy mock Vision Review routes remain intact for mock mode
+  assert.equal((await invoke(handler, 'GET', '/api/gamecut/api/vision-review/state')).status, 200)
+  assert.equal((await invoke(handler, 'GET', '/api/gamecut/api/review-projects')).status, 200)
+  assert.equal((await invoke(handler, 'GET', '/api/gamecut/api/renders')).status, 200)
+})
+
+test('gameCutAdapter maps media metadata, avoids fabricating game_title, sorts collections, and validates payloads', () => {
+  const baseRec: BackendRecording = {
+    id: 1,
+    game_id: 10,
+    storage_volume_id: 2,
+    filename: 'boss_fight.mkv',
+    original_filename: 'boss_fight.mkv',
+    relative_path: 'clips/boss_fight.mkv',
+    duration_seconds: 120,
+    file_size_bytes: 500_000,
+    sha256: 'abc',
+    availability: 'online',
+    review_status: 'unreviewed',
+    recorded_at: null,
+    ingested_at: null,
+    is_deleted: false,
+    file_verified: false,
+    notes: null,
+    media_metadata: {
+      id: 1,
+      recording_id: 1,
+      container_format: 'mkv',
+      video_codec: 'hevc',
+      width: 3840,
+      height: 2160,
+      fps_num: 60,
+      fps_den: 1,
+      fps: 60,
+      pixel_format: 'yuv420p10le',
+      color_space: 'bt2020nc',
+      color_transfer: 'smpte2084',
+      color_primaries: 'bt2020',
+      bit_depth: 10,
+      is_hdr: true,
+      hdr_format: 'HDR10',
+      video_bitrate_bps: null,
+      audio_codec: 'aac',
+      audio_channels: 2,
+      audio_sample_rate: 48000,
+      audio_bitrate_bps: null,
+      audio_track_count: 1,
+      subtitle_track_count: 0,
+      probe_tool: 'ffprobe',
+      probe_version: '7.0',
+      probed_at: '2026-12-27T00:00:00Z',
+    },
+    file_versions: [
+      {
+        id: 1,
+        recording_id: 1,
+        version_number: 1,
+        role: 'source',
+        storage_volume_id: 2,
+        relative_path: 'clips/boss_fight.mkv',
+        file_size_bytes: 500_000,
+        sha256: 'abc',
+        availability: 'online',
+        notes: null,
+        created_at: '2026-12-27T00:00:00Z',
+      },
+      {
+        id: 2,
+        recording_id: 1,
+        version_number: 2,
+        role: 'proxy',
+        storage_volume_id: 2,
+        relative_path: 'proxies/boss_fight.mp4',
+        file_size_bytes: 50_000,
+        sha256: 'def',
+        availability: 'online',
+        notes: null,
+        created_at: '2026-12-27T01:00:00Z',
+      },
+    ],
+    created_at: '2026-12-27T00:00:00Z',
+    updated_at: '2026-12-27T00:00:00Z',
+  }
+
+  const adaptedHdr = adaptRecording(baseRec)
+  assert.deepEqual(adaptedHdr.video, { width: 3840, height: 2160, codec: 'hevc' })
+  assert.deepEqual(adaptedHdr.hdr, { type: 'HDR10' })
+  assert.deepEqual(
+    adaptedHdr.file_versions?.map((v) => v.version_number),
+    [2, 1],
+  )
+
+  const adaptedFallbackHdr = adaptRecording({
+    ...baseRec,
+    media_metadata: { ...baseRec.media_metadata!, hdr_format: null, is_hdr: true },
+  })
+  assert.deepEqual(adaptedFallbackHdr.hdr, { type: 'HDR' })
+
+  const adaptedNoMeta = adaptRecording({ ...baseRec, media_metadata: null })
+  assert.equal(adaptedNoMeta.video, undefined)
+  assert.equal(adaptedNoMeta.hdr, undefined)
+
+  // adaptProject: derives game_title strictly from lookup map, recordings_count from recordings.length, sorts lists
+  const backendProject: BackendProject = {
+    id: 5,
+    game_id: 10,
+    name: 'Elden Run',
+    slug: 'elden-run',
+    description: null,
+    creative_direction: null,
+    editing_preferences: null,
+    status: 'active',
+    target_publish_at: null,
+    recordings: [
+      { id: 2, project_id: 5, recording_id: 102, sort_order: 2, role: 'b_roll', notes: null, created_at: '2026-12-27T00:00:00Z' },
+      { id: 1, project_id: 5, recording_id: 101, sort_order: 1, role: 'primary', notes: null, created_at: '2026-12-27T00:00:00Z' },
+    ],
+    deliverables: [
+      {
+        id: 20,
+        project_id: 5,
+        title: 'Short',
+        deliverable_type: 'short',
+        description: null,
+        editing_instructions: null,
+        aspect_ratio: '9:16',
+        target_duration_seconds: 55,
+        target_resolution: null,
+        lifecycle: 'planned',
+        review_done: false,
+        platform: 'youtube',
+        sort_order: 2,
+        scheduled_for: null,
+        published_at: null,
+        external_video_id: null,
+        external_url: null,
+        created_at: '2026-12-27T00:00:00Z',
+        updated_at: '2026-12-27T00:00:00Z',
+      },
+      {
+        id: 10,
+        project_id: 5,
+        title: 'Full Cut',
+        deliverable_type: 'full_video',
+        description: null,
+        editing_instructions: null,
+        aspect_ratio: '16:9',
+        target_duration_seconds: 600,
+        target_resolution: null,
+        lifecycle: 'planned',
+        review_done: false,
+        platform: 'youtube',
+        sort_order: 1,
+        scheduled_for: null,
+        published_at: null,
+        external_video_id: null,
+        external_url: null,
+        created_at: '2026-12-27T00:00:00Z',
+        updated_at: '2026-12-27T00:00:00Z',
+      },
+    ],
+    created_at: '2026-12-27T00:00:00Z',
+    updated_at: '2026-12-27T00:00:00Z',
+  }
+
+  const withoutLookup = adaptProject(backendProject)
+  assert.equal(withoutLookup.game_title, undefined)
+  assert.equal(withoutLookup.recordings_count, 2)
+  assert.deepEqual(
+    withoutLookup.recordings?.map((r) => r.id),
+    [1, 2],
+  )
+  assert.deepEqual(
+    withoutLookup.deliverables?.map((d) => d.id),
+    [10, 20],
+  )
+
+  const withLookup = adaptProject(backendProject, new Map([[10, 'Elden Ring']]))
+  assert.equal(withLookup.game_title, 'Elden Ring')
+
+  // adaptProduction sorts jobs ascending and attempts descending
+  const adaptedProd = adaptProduction({
+    id: 1,
+    project_id: 5,
+    deliverable_id: 10,
+    analysis_plan_id: null,
+    run_number: 1,
+    name: 'Run 1',
+    status: 'running',
+    progress_pct: 50,
+    output_path: null,
+    output_size_bytes: null,
+    error_message: null,
+    started_at: null,
+    completed_at: null,
+    jobs: [
+      {
+        id: 2,
+        production_id: 1,
+        job_key: 'b',
+        job_type: 'encode',
+        status: 'queued',
+        sort_order: 2,
+        priority: 0,
+        max_attempts: 3,
+        progress_pct: 0,
+        payload_json: null,
+        result_json: null,
+        last_error: null,
+        started_at: null,
+        completed_at: null,
+        attempts: [],
+        created_at: '2026-12-27T00:00:00Z',
+        updated_at: '2026-12-27T00:00:00Z',
+      },
+      {
+        id: 1,
+        production_id: 1,
+        job_key: 'a',
+        job_type: 'probe',
+        status: 'succeeded',
+        sort_order: 1,
+        priority: 0,
+        max_attempts: 3,
+        progress_pct: 100,
+        payload_json: null,
+        result_json: null,
+        last_error: null,
+        started_at: null,
+        completed_at: null,
+        attempts: [
+          { id: 1, production_job_id: 1, attempt_number: 1, status: 'failed', worker_id: null, exit_code: 1, error_code: null, error_message: null, log_path: null, metrics_json: null, duration_ms: null, started_at: null, finished_at: null, created_at: '2026-12-27T00:00:00Z' },
+          { id: 2, production_job_id: 1, attempt_number: 2, status: 'succeeded', worker_id: null, exit_code: 0, error_code: null, error_message: null, log_path: null, metrics_json: null, duration_ms: null, started_at: null, finished_at: null, created_at: '2026-12-27T00:01:00Z' },
+        ],
+        created_at: '2026-12-27T00:00:00Z',
+        updated_at: '2026-12-27T00:00:00Z',
+      },
+    ],
+    created_at: '2026-12-27T00:00:00Z',
+    updated_at: '2026-12-27T00:00:00Z',
+  })
+  assert.deepEqual(
+    adaptedProd.jobs.map((j) => j.job_key),
+    ['a', 'b'],
+  )
+  assert.deepEqual(
+    adaptedProd.jobs[0].attempts.map((a) => a.attempt_number),
+    [2, 1],
+  )
+  assert.equal(adaptDeliverable(backendProject.deliverables[0]).id, 20)
+
+  // Payload normalization & validation
+  assert.deepEqual(
+    toBackendProjectCreatePayload({ name: '  My Pack  ', description: '   ', slug: '' }),
+    {
+      name: 'My Pack',
+      game_id: null,
+      slug: null,
+      description: null,
+      creative_direction: null,
+      editing_preferences: null,
+      status: 'draft',
+      target_publish_at: null,
+    },
+  )
+  assert.throws(() => toBackendProjectCreatePayload({ name: '   ' }), /Project name is required/)
+  assert.throws(() => toBackendProjectUpdatePayload({ name: '' }), /Project name is required/)
+  assert.equal(
+    toBackendDeliverableCreatePayload({ title: 'Clip', deliverable_type: 'short' }).aspect_ratio,
+    '9:16',
+  )
+  assert.throws(() => normalizePositiveInt(0), /positive whole number/)
+  assert.throws(() => normalizeProgressPct(101), /between 0 and 100/)
+  assert.throws(() => toBackendProductionCreatePayload({ project_id: 1, name: '  ' }), /Production name is required/)
+})
+
+test('gameCutApi paginates unified endpoints, propagates errors, and omits unsupported execution methods', async () => {
+  const originalFetch = globalThis.fetch
+  const calls: Array<{ url: string; method: string }> = []
+
+  const makeRec = (id: number): BackendRecording => ({
+    id,
+    game_id: null,
+    storage_volume_id: 1,
+    filename: `rec-${id}.mkv`,
+    original_filename: null,
+    relative_path: `rec-${id}.mkv`,
+    duration_seconds: 60,
+    file_size_bytes: 1024,
+    sha256: null,
+    availability: 'online',
+    review_status: 'unreviewed',
+    recorded_at: null,
+    ingested_at: null,
+    is_deleted: false,
+    file_verified: false,
+    notes: null,
+    media_metadata: null,
+    file_versions: [],
+    created_at: '2026-12-27T00:00:00Z',
+    updated_at: '2026-12-27T00:00:00Z',
+  })
+
+  const makeProj = (id: number): BackendProject => ({
+    id,
+    game_id: 7,
+    name: `Project ${id}`,
+    slug: `project-${id}`,
+    description: null,
+    creative_direction: null,
+    editing_preferences: null,
+    status: 'active',
+    target_publish_at: null,
+    recordings: [],
+    deliverables: [],
+    created_at: '2026-12-27T00:00:00Z',
+    updated_at: '2026-12-27T00:00:00Z',
+  })
+
+  try {
+    // Unsupported capabilities must NOT exist on gameCutApi
+    const apiSurface = gameCutApi as Record<string, unknown>
+    for (const forbidden of ['uploadRecording', 'scanRecordings', 'renderVideo', 'retryRender', 'downloadOutput']) {
+      assert.equal(forbidden in apiSurface, false, `Expected ${forbidden} to be absent from gameCutApi`)
+    }
+
+    // Multi-page pagination on listAllRecordings
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input)
+      calls.push({ url, method: init?.method ?? 'GET' })
+      if (url.includes('offset=0')) {
+        return new Response(JSON.stringify({ items: [makeRec(1)], total: 2, limit: 100, offset: 0 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ items: [makeRec(2)], total: 2, limit: 100, offset: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    const allRecs = await gameCutApi.listAllRecordings({ availability: 'online' })
+    assert.deepEqual(
+      allRecs.map((r) => r.id),
+      [1, 2],
+    )
+    assert.equal(calls.length, 2)
+    assert.ok(calls[0].url.startsWith('/api/gamecut/recordings?'))
+    assert.ok(calls[0].url.includes('availability=online'))
+    assert.ok(calls[1].url.includes('offset=1'))
+
+    // Multi-page pagination on listAllProjects applies gameTitleById
+    calls.length = 0
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input)
+      calls.push({ url, method: init?.method ?? 'GET' })
+      if (url.includes('offset=0')) {
+        return new Response(JSON.stringify({ items: [makeProj(1)], total: 2, limit: 100, offset: 0 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ items: [makeProj(2)], total: 2, limit: 100, offset: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    const allProjs = await gameCutApi.listAllProjects({ status: 'active' }, new Map([[7, 'Hollow Knight']]))
+    assert.deepEqual(
+      allProjs.map((p) => [p.id, p.game_title]),
+      [
+        [1, 'Hollow Knight'],
+        [2, 'Hollow Knight'],
+      ],
+    )
+    assert.ok(calls[0].url.startsWith('/api/gamecut/projects?'))
+    assert.ok(calls[0].url.includes('status=active'))
+
+    // Error propagation for 404 / 409 / 422
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'not_found', detail: 'Recording not found' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+    await assert.rejects(
+      () => gameCutApi.getRecording(999),
+      (err: unknown) => err instanceof ApiError && err.status === 404 && err.code === 'not_found',
+    )
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'conflict', detail: 'Slug already exists' }), {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+    await assert.rejects(
+      () => gameCutApi.createProject({ name: 'Dup', slug: 'dup' }),
+      (err: unknown) => err instanceof ApiError && err.status === 409 && err.code === 'conflict',
+    )
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ detail: [{ loc: ['body', 'deliverable_id'], msg: 'Cross-project deliverable', type: 'value_error' }] }),
+        { status: 422, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch
+    await assert.rejects(
+      () => gameCutApi.createProduction({ project_id: 1, deliverable_id: 99, name: 'Bad' }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 422 &&
+        err.message === 'deliverable_id: Cross-project deliverable',
     )
   } finally {
     globalThis.fetch = originalFetch

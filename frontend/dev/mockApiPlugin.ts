@@ -235,6 +235,192 @@ type MockRenderJob = {
   is_mock: true
 }
 
+type MockCoreGame = {
+  id: number
+  slug: string
+  title: string
+  platform: string | null
+  genre: string | null
+  developer: string | null
+  release_year: number | null
+  description: string | null
+  default_tags: string[] | null
+  created_at: string
+  updated_at: string
+}
+
+type MockCoreMediaMetadata = {
+  id: number
+  recording_id: number
+  container_format: string | null
+  video_codec: string | null
+  video_profile: string | null
+  width: number | null
+  height: number | null
+  fps: number | null
+  frame_count: number | null
+  bit_rate_bps: number | null
+  pixel_format: string | null
+  color_space: string | null
+  color_transfer: string | null
+  color_primaries: string | null
+  is_hdr: boolean
+  hdr_format: string | null
+  audio_codec: string | null
+  audio_sample_rate_hz: number | null
+  audio_channels: number | null
+  audio_track_count: number | null
+  subtitle_track_count: number | null
+  raw_probe_json: Record<string, unknown> | null
+  probed_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+type MockCoreRecording = {
+  id: number
+  game_id: number | null
+  storage_volume_id: number | null
+  filename: string
+  original_filename: string | null
+  relative_path: string
+  sha256: string | null
+  file_size_bytes: number | null
+  duration_seconds: number | null
+  availability: 'available' | 'missing' | 'offline' | 'archived' | 'pending_ingest'
+  review_status: 'unreviewed' | 'in_review' | 'reviewed' | 'flagged' | 'archived'
+  recorded_at: string | null
+  ingested_at: string | null
+  is_deleted: boolean
+  file_verified: boolean
+  notes: string | null
+  media_metadata: MockCoreMediaMetadata | null
+  file_versions: Array<Record<string, unknown>>
+  created_at: string
+  updated_at: string
+}
+
+type MockCoreDeliverable = {
+  id: number
+  project_id: number
+  title: string
+  deliverable_type: 'full_video' | 'short' | 'clip' | 'teaser' | 'compilation'
+  description: string | null
+  editing_instructions: string | null
+  aspect_ratio: '16:9' | '9:16' | '1:1' | '4:5'
+  target_duration_seconds: number | null
+  target_resolution: string | null
+  lifecycle:
+    | 'planned'
+    | 'in_review'
+    | 'done'
+    | 'rendering'
+    | 'rendered'
+    | 'ready_to_upload'
+    | 'scheduled'
+    | 'published'
+    | 'archived'
+  review_done: boolean
+  platform: string
+  sort_order: number
+  scheduled_for: string | null
+  published_at: string | null
+  external_video_id: string | null
+  external_url: string | null
+  created_at: string
+  updated_at: string
+}
+
+type MockCoreProjectRecordingLink = {
+  id: number
+  project_id: number
+  recording_id: number
+  sort_order: number
+  role: 'primary' | 'b_roll' | 'audio_only' | 'reference' | 'supplemental'
+  notes: string | null
+  created_at: string
+}
+
+type MockCoreProject = {
+  id: number
+  game_id: number | null
+  name: string
+  slug: string | null
+  description: string | null
+  creative_direction: string | null
+  editing_preferences: string | null
+  status: 'draft' | 'active' | 'in_review' | 'completed' | 'archived'
+  target_publish_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+type MockCoreJobAttempt = {
+  id: number
+  production_job_id: number
+  attempt_number: number
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timed_out'
+  worker_id: string | null
+  exit_code: number | null
+  error_code: string | null
+  error_message: string | null
+  log_path: string | null
+  metrics_json: Record<string, unknown> | null
+  duration_ms: number | null
+  started_at: string
+  finished_at: string | null
+  created_at: string
+}
+
+type MockCoreProductionJob = {
+  id: number
+  production_id: number
+  job_key: string
+  job_type:
+    | 'probe'
+    | 'transcribe'
+    | 'visual_sample'
+    | 'analyze'
+    | 'plan'
+    | 'render'
+    | 'encode'
+    | 'thumbnail'
+    | 'export'
+    | 'upload'
+    | 'custom'
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped'
+  sort_order: number
+  priority: number
+  max_attempts: number
+  progress_pct: number
+  payload_json: Record<string, unknown> | null
+  result_json: Record<string, unknown> | null
+  last_error: string | null
+  started_at: string | null
+  completed_at: string | null
+  attempts: MockCoreJobAttempt[]
+  created_at: string
+  updated_at: string
+}
+
+type MockCoreProduction = {
+  id: number
+  project_id: number
+  deliverable_id: number | null
+  analysis_plan_id: number | null
+  run_number: number
+  name: string
+  status: 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled'
+  progress_pct: number
+  output_path: string | null
+  output_size_bytes: number | null
+  error_message: string | null
+  started_at: string | null
+  completed_at: string | null
+  created_at: string
+  updated_at: string
+}
+
 export type MockRequest = {
   method?: string
   url?: string
@@ -506,6 +692,281 @@ function createInitialMockStore() {
       description: 'Preview project shown in Google AI Studio mock mode.',
       game_title: 'Sample Game',
       recordings_count: 3,
+    },
+  ]
+
+  const coreGames: MockCoreGame[] = [
+    {
+      id: 1,
+      slug: 'sample-game',
+      title: 'Sample Game',
+      platform: 'PC',
+      genre: 'Action RPG',
+      developer: 'Mock Studio',
+      release_year: 2025,
+      description: 'Mock game catalog entry for AI Studio preview mode.',
+      default_tags: ['mock', 'gameplay'],
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
+    },
+  ]
+
+  const coreRecordings: MockCoreRecording[] = [
+    {
+      id: 1,
+      game_id: 1,
+      storage_volume_id: 1,
+      filename: 'mock-session-01.mp4',
+      original_filename: 'OBS_2026-12-20_session-01.mp4',
+      relative_path: 'captures/sample-game/mock-session-01.mp4',
+      sha256: 'mocksha01',
+      duration_seconds: 1840,
+      file_size_bytes: 2_684_354_560,
+      availability: 'pending_ingest',
+      review_status: 'in_review',
+      recorded_at: seedTimestamp,
+      ingested_at: null,
+      is_deleted: false,
+      file_verified: false,
+      notes: 'Mock capture entry for preview mode.',
+      media_metadata: {
+        id: 1,
+        recording_id: 1,
+        container_format: 'mp4',
+        video_codec: 'hevc',
+        video_profile: 'Main 10',
+        width: 3840,
+        height: 2160,
+        fps: 60,
+        frame_count: 110400,
+        bit_rate_bps: 11_670_000,
+        pixel_format: 'yuv420p10le',
+        color_space: 'bt2020nc',
+        color_transfer: 'smpte2084',
+        color_primaries: 'bt2020',
+        is_hdr: true,
+        hdr_format: 'HDR10',
+        audio_codec: 'aac',
+        audio_sample_rate_hz: 48000,
+        audio_channels: 2,
+        audio_track_count: 2,
+        subtitle_track_count: 0,
+        raw_probe_json: null,
+        probed_at: seedTimestamp,
+        created_at: seedTimestamp,
+        updated_at: seedTimestamp,
+      },
+      file_versions: [],
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
+    },
+    {
+      id: 2,
+      game_id: 1,
+      storage_volume_id: 1,
+      filename: 'mock-session-02.mp4',
+      original_filename: 'OBS_2026-12-21_session-02.mp4',
+      relative_path: 'captures/sample-game/mock-session-02.mp4',
+      sha256: 'mocksha02',
+      duration_seconds: 960,
+      file_size_bytes: 1_288_490_188,
+      availability: 'available',
+      review_status: 'reviewed',
+      recorded_at: seedTimestamp,
+      ingested_at: seedTimestamp,
+      is_deleted: false,
+      file_verified: false,
+      notes: null,
+      media_metadata: {
+        id: 2,
+        recording_id: 2,
+        container_format: 'mp4',
+        video_codec: 'h264',
+        video_profile: 'High',
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        frame_count: 57600,
+        bit_rate_bps: 10_730_000,
+        pixel_format: 'yuv420p',
+        color_space: 'bt709',
+        color_transfer: 'bt709',
+        color_primaries: 'bt709',
+        is_hdr: false,
+        hdr_format: null,
+        audio_codec: 'aac',
+        audio_sample_rate_hz: 48000,
+        audio_channels: 2,
+        audio_track_count: 1,
+        subtitle_track_count: 0,
+        raw_probe_json: null,
+        probed_at: seedTimestamp,
+        created_at: seedTimestamp,
+        updated_at: seedTimestamp,
+      },
+      file_versions: [],
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
+    },
+    {
+      id: 3,
+      game_id: 1,
+      storage_volume_id: 1,
+      filename: 'mock-boss-run-03.mp4',
+      original_filename: 'OBS_2026-12-22_boss-run-03.mp4',
+      relative_path: 'captures/sample-game/mock-boss-run-03.mp4',
+      sha256: 'mocksha03',
+      duration_seconds: 1290,
+      file_size_bytes: 1_932_735_283,
+      availability: 'available',
+      review_status: 'unreviewed',
+      recorded_at: seedTimestamp,
+      ingested_at: seedTimestamp,
+      is_deleted: false,
+      file_verified: false,
+      notes: null,
+      media_metadata: {
+        id: 3,
+        recording_id: 3,
+        container_format: 'mp4',
+        video_codec: 'hevc',
+        video_profile: 'Main 10',
+        width: 2560,
+        height: 1440,
+        fps: 60,
+        frame_count: 77400,
+        bit_rate_bps: 11_980_000,
+        pixel_format: 'yuv420p10le',
+        color_space: 'bt2020nc',
+        color_transfer: 'smpte2084',
+        color_primaries: 'bt2020',
+        is_hdr: true,
+        hdr_format: 'HDR10',
+        audio_codec: 'aac',
+        audio_sample_rate_hz: 48000,
+        audio_channels: 2,
+        audio_track_count: 1,
+        subtitle_track_count: 0,
+        raw_probe_json: null,
+        probed_at: seedTimestamp,
+        created_at: seedTimestamp,
+        updated_at: seedTimestamp,
+      },
+      file_versions: [],
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
+    },
+  ]
+
+  const coreProjects: MockCoreProject[] = [
+    {
+      id: 1,
+      game_id: 1,
+      name: '[Mock] Highlight Reel',
+      slug: 'mock-highlight-reel',
+      description: 'Preview project shown in Google AI Studio mock mode.',
+      creative_direction: 'Fast pacing, tight opening hook',
+      editing_preferences: 'Trim menu pauses, preserve boss audio',
+      status: 'active',
+      target_publish_at: null,
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
+    },
+  ]
+
+  const coreProjectRecordingLinks: MockCoreProjectRecordingLink[] = [
+    {
+      id: 1,
+      project_id: 1,
+      recording_id: 1,
+      sort_order: 0,
+      role: 'primary',
+      notes: null,
+      created_at: seedTimestamp,
+    },
+    {
+      id: 2,
+      project_id: 1,
+      recording_id: 2,
+      sort_order: 1,
+      role: 'supplemental',
+      notes: null,
+      created_at: seedTimestamp,
+    },
+    {
+      id: 3,
+      project_id: 1,
+      recording_id: 3,
+      sort_order: 2,
+      role: 'primary',
+      notes: null,
+      created_at: seedTimestamp,
+    },
+  ]
+
+  const coreDeliverables: MockCoreDeliverable[] = [
+    {
+      id: 1,
+      project_id: 1,
+      title: '[Mock] Full Highlight Cut',
+      deliverable_type: 'full_video',
+      description: 'Sample 16:9 deliverable in unified GameCut Core schema.',
+      editing_instructions: 'Keep boss splits intact.',
+      aspect_ratio: '16:9',
+      target_duration_seconds: 600,
+      target_resolution: '1920x1080',
+      lifecycle: 'in_review',
+      review_done: false,
+      platform: 'youtube',
+      sort_order: 0,
+      scheduled_for: null,
+      published_at: null,
+      external_video_id: null,
+      external_url: null,
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
+    },
+  ]
+
+  const coreProductions: MockCoreProduction[] = [
+    {
+      id: 1,
+      project_id: 1,
+      deliverable_id: 1,
+      analysis_plan_id: null,
+      run_number: 1,
+      name: '[Mock] Initial Metadata Run',
+      status: 'queued',
+      progress_pct: 0,
+      output_path: null,
+      output_size_bytes: null,
+      error_message: null,
+      started_at: null,
+      completed_at: null,
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
+    },
+  ]
+
+  const coreProductionJobs: MockCoreProductionJob[] = [
+    {
+      id: 1,
+      production_id: 1,
+      job_key: 'probe-source',
+      job_type: 'probe',
+      status: 'queued',
+      sort_order: 0,
+      priority: 0,
+      max_attempts: 3,
+      progress_pct: 0,
+      payload_json: null,
+      result_json: null,
+      last_error: null,
+      started_at: null,
+      completed_at: null,
+      attempts: [],
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
     },
   ]
 
@@ -926,6 +1387,13 @@ function createInitialMockStore() {
     workflows,
     recordings,
     projects,
+    coreGames,
+    coreRecordings,
+    coreProjects,
+    coreProjectRecordingLinks,
+    coreDeliverables,
+    coreProductions,
+    coreProductionJobs,
     visionState,
     reviewProjects,
     renderJobs,
@@ -943,10 +1411,52 @@ export function createMockApiHandler(): MockMiddleware {
   let nextRunId = 1
   let nextWorkflowId = 1
   let nextStageId = 1
+  let nextCoreGameId = store.coreGames.length + 1
+  let nextCoreProjectId = store.coreProjects.length + 1
+  let nextCoreProjectRecLinkId = store.coreProjectRecordingLinks.length + 1
+  let nextCoreDeliverableId = store.coreDeliverables.length + 1
+  let nextCoreProductionId = store.coreProductions.length + 1
+  let nextCoreJobId = store.coreProductionJobs.length + 1
+  let nextCoreAttemptId = 1
   let visionRevision = 1
   let nextReviewProjectNum = 102
   let nextDeliverableNum = 104
   let nextRenderNum = 1003
+
+  const buildCoreRecordingSummary = (rec: MockCoreRecording) => ({
+    id: rec.id,
+    game_id: rec.game_id,
+    storage_volume_id: rec.storage_volume_id,
+    filename: rec.filename,
+    relative_path: rec.relative_path,
+    duration_seconds: rec.duration_seconds,
+    file_size_bytes: rec.file_size_bytes,
+    availability: rec.availability,
+    review_status: rec.review_status,
+    file_verified: rec.file_verified,
+  })
+
+  const buildCoreProjectResponse = (project: MockCoreProject) => ({
+    ...project,
+    recordings: store.coreProjectRecordingLinks
+      .filter((link) => link.project_id === project.id)
+      .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+      .map((link) => {
+        const rec = store.coreRecordings.find((r) => r.id === link.recording_id)!
+        return { ...link, recording: buildCoreRecordingSummary(rec) }
+      })
+      .filter((entry) => Boolean(entry.recording)),
+    deliverables: store.coreDeliverables
+      .filter((d) => d.project_id === project.id)
+      .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
+  })
+
+  const buildCoreProductionResponse = (prod: MockCoreProduction) => ({
+    ...prod,
+    jobs: store.coreProductionJobs
+      .filter((j) => j.production_id === prod.id)
+      .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
+  })
 
   const findDeliverable = (projectId: string, deliverableId: string) => {
     const project = store.reviewProjects.find((p) => p.id === projectId)
@@ -1034,6 +1544,650 @@ export function createMockApiHandler(): MockMiddleware {
       }
       if (method === 'GET' && sub === '/api/projects') {
         return sendJson(res, 200, store.projects)
+      }
+
+      // Unified GameCut Core routes (/api/gamecut/games, /recordings, /projects, /deliverables, /productions, /production-jobs)
+      const paginateCore = <T,>(items: T[]) => {
+        const limitRaw = Number(getQueryParam(queryString, 'limit') ?? 50)
+        const offsetRaw = Number(getQueryParam(queryString, 'offset') ?? 0)
+        const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(200, Math.floor(limitRaw)) : 50
+        const offset = Number.isFinite(offsetRaw) && offsetRaw >= 0 ? Math.floor(offsetRaw) : 0
+        return {
+          items: items.slice(offset, offset + limit),
+          total: items.length,
+          limit,
+          offset,
+        }
+      }
+
+      if (sub === '/games') {
+        if (method === 'GET') {
+          const search = (getQueryParam(queryString, 'search') ?? '').trim().toLowerCase()
+          const filtered = store.coreGames.filter(
+            (g) => !search || g.title.toLowerCase().includes(search) || g.slug.toLowerCase().includes(search),
+          )
+          return sendJson(res, 200, paginateCore(filtered))
+        }
+        if (method === 'POST') {
+          const body = await readJson(req)
+          const title = typeof body.title === 'string' ? body.title.trim() : ''
+          const slug = typeof body.slug === 'string' ? body.slug.trim() : ''
+          if (!title || !slug) {
+            return sendJson(res, 422, { code: 'validation_error', detail: 'title and slug are required.' })
+          }
+          if (store.coreGames.some((g) => g.slug === slug)) {
+            return sendJson(res, 409, { code: 'conflict', detail: `Game with slug '${slug}' already exists.` })
+          }
+          const now = new Date().toISOString()
+          const game: MockCoreGame = {
+            id: nextCoreGameId++,
+            slug,
+            title,
+            platform: typeof body.platform === 'string' ? body.platform.trim() || null : null,
+            genre: typeof body.genre === 'string' ? body.genre.trim() || null : null,
+            developer: typeof body.developer === 'string' ? body.developer.trim() || null : null,
+            release_year: typeof body.release_year === 'number' ? body.release_year : null,
+            description: typeof body.description === 'string' ? body.description.trim() || null : null,
+            default_tags: Array.isArray(body.default_tags) ? body.default_tags.map(String) : null,
+            created_at: now,
+            updated_at: now,
+          }
+          store.coreGames.push(game)
+          return sendJson(res, 201, game)
+        }
+      }
+      const gameIdMatch = sub.match(/^\/games\/(\d+)$/)
+      if (gameIdMatch && method === 'GET') {
+        const game = store.coreGames.find((g) => g.id === Number(gameIdMatch[1]))
+        if (!game) return sendJson(res, 404, { code: 'not_found', detail: 'Game not found.' })
+        return sendJson(res, 200, game)
+      }
+
+      if (sub === '/recordings' && method === 'GET') {
+        const gameIdParam = getQueryParam(queryString, 'game_id')
+        const availability = getQueryParam(queryString, 'availability')
+        const reviewStatus = getQueryParam(queryString, 'review_status')
+        const includeDeleted = getQueryParam(queryString, 'include_deleted') === 'true'
+        const search = (getQueryParam(queryString, 'search') ?? '').trim().toLowerCase()
+        const filtered = store.coreRecordings.filter((rec) => {
+          if (!includeDeleted && rec.is_deleted) return false
+          if (gameIdParam && rec.game_id !== Number(gameIdParam)) return false
+          if (availability && rec.availability !== availability) return false
+          if (reviewStatus && rec.review_status !== reviewStatus) return false
+          if (search && !rec.filename.toLowerCase().includes(search)) return false
+          return true
+        })
+        return sendJson(res, 200, paginateCore(filtered))
+      }
+      const recordingIdMatch = sub.match(/^\/recordings\/(\d+)$/)
+      if (recordingIdMatch && method === 'GET') {
+        const rec = store.coreRecordings.find((r) => r.id === Number(recordingIdMatch[1]))
+        if (!rec) return sendJson(res, 404, { code: 'not_found', detail: 'Recording not found.' })
+        return sendJson(res, 200, rec)
+      }
+
+      if (sub === '/projects') {
+        if (method === 'GET') {
+          const gameIdParam = getQueryParam(queryString, 'game_id')
+          const statusFilter = getQueryParam(queryString, 'status')
+          const search = (getQueryParam(queryString, 'search') ?? '').trim().toLowerCase()
+          const filtered = store.coreProjects.filter((p) => {
+            if (gameIdParam && p.game_id !== Number(gameIdParam)) return false
+            if (statusFilter && p.status !== statusFilter) return false
+            if (search && !p.name.toLowerCase().includes(search) && !(p.slug ?? '').toLowerCase().includes(search)) {
+              return false
+            }
+            return true
+          })
+          return sendJson(res, 200, paginateCore(filtered.map(buildCoreProjectResponse)))
+        }
+        if (method === 'POST') {
+          const body = await readJson(req)
+          const name = typeof body.name === 'string' ? body.name.trim() : ''
+          if (!name) return sendJson(res, 422, { code: 'validation_error', detail: 'Project name is required.' })
+          const slug = typeof body.slug === 'string' && body.slug.trim() ? body.slug.trim() : null
+          if (slug && store.coreProjects.some((p) => p.slug === slug)) {
+            return sendJson(res, 409, { code: 'conflict', detail: `Project with slug '${slug}' already exists.` })
+          }
+          const gameId = typeof body.game_id === 'number' ? body.game_id : null
+          if (gameId !== null && !store.coreGames.some((g) => g.id === gameId)) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Game ${gameId} not found.` })
+          }
+          const now = new Date().toISOString()
+          const created: MockCoreProject = {
+            id: nextCoreProjectId++,
+            game_id: gameId,
+            name,
+            slug,
+            description: typeof body.description === 'string' && body.description.trim() ? body.description.trim() : null,
+            creative_direction:
+              typeof body.creative_direction === 'string' && body.creative_direction.trim()
+                ? body.creative_direction.trim()
+                : null,
+            editing_preferences:
+              typeof body.editing_preferences === 'string' && body.editing_preferences.trim()
+                ? body.editing_preferences.trim()
+                : null,
+            status: (typeof body.status === 'string' ? body.status : 'draft') as MockCoreProject['status'],
+            target_publish_at:
+              typeof body.target_publish_at === 'string' && body.target_publish_at.trim()
+                ? body.target_publish_at.trim()
+                : null,
+            created_at: now,
+            updated_at: now,
+          }
+          store.coreProjects.unshift(created)
+          return sendJson(res, 201, buildCoreProjectResponse(created))
+        }
+      }
+      const coreProjectIdMatch = sub.match(/^\/projects\/(\d+)$/)
+      if (coreProjectIdMatch) {
+        const projectId = Number(coreProjectIdMatch[1])
+        const idx = store.coreProjects.findIndex((p) => p.id === projectId)
+        if (idx === -1) return sendJson(res, 404, { code: 'not_found', detail: `Project ${projectId} not found.` })
+        const project = store.coreProjects[idx]
+        if (method === 'GET') {
+          return sendJson(res, 200, buildCoreProjectResponse(project))
+        }
+        if (method === 'PATCH') {
+          const body = await readJson(req)
+          if ('name' in body) {
+            const nextName = typeof body.name === 'string' ? body.name.trim() : ''
+            if (!nextName) return sendJson(res, 422, { code: 'validation_error', detail: 'Project name is required.' })
+            project.name = nextName
+          }
+          if ('game_id' in body) {
+            if (body.game_id === null) project.game_id = null
+            else if (typeof body.game_id === 'number') {
+              if (!store.coreGames.some((g) => g.id === body.game_id)) {
+                return sendJson(res, 404, { code: 'not_found', detail: `Game ${body.game_id} not found.` })
+              }
+              project.game_id = body.game_id
+            }
+          }
+          if ('slug' in body) {
+            const nextSlug = typeof body.slug === 'string' && body.slug.trim() ? body.slug.trim() : null
+            if (nextSlug && store.coreProjects.some((p) => p.id !== project.id && p.slug === nextSlug)) {
+              return sendJson(res, 409, { code: 'conflict', detail: `Project with slug '${nextSlug}' already exists.` })
+            }
+            project.slug = nextSlug
+          }
+          if ('description' in body) {
+            project.description =
+              typeof body.description === 'string' && body.description.trim() ? body.description.trim() : null
+          }
+          if ('creative_direction' in body) {
+            project.creative_direction =
+              typeof body.creative_direction === 'string' && body.creative_direction.trim()
+                ? body.creative_direction.trim()
+                : null
+          }
+          if ('editing_preferences' in body) {
+            project.editing_preferences =
+              typeof body.editing_preferences === 'string' && body.editing_preferences.trim()
+                ? body.editing_preferences.trim()
+                : null
+          }
+          if (typeof body.status === 'string') {
+            project.status = body.status as MockCoreProject['status']
+          }
+          if ('target_publish_at' in body) {
+            project.target_publish_at =
+              typeof body.target_publish_at === 'string' && body.target_publish_at.trim()
+                ? body.target_publish_at.trim()
+                : null
+          }
+          project.updated_at = new Date().toISOString()
+          return sendJson(res, 200, buildCoreProjectResponse(project))
+        }
+        if (method === 'DELETE') {
+          store.coreProjects.splice(idx, 1)
+          for (let i = store.coreProjectRecordingLinks.length - 1; i >= 0; i -= 1) {
+            if (store.coreProjectRecordingLinks[i].project_id === projectId) {
+              store.coreProjectRecordingLinks.splice(i, 1)
+            }
+          }
+          for (let i = store.coreDeliverables.length - 1; i >= 0; i -= 1) {
+            if (store.coreDeliverables[i].project_id === projectId) {
+              store.coreDeliverables.splice(i, 1)
+            }
+          }
+          const removedProdIds = new Set(
+            store.coreProductions.filter((p) => p.project_id === projectId).map((p) => p.id),
+          )
+          for (let i = store.coreProductions.length - 1; i >= 0; i -= 1) {
+            if (store.coreProductions[i].project_id === projectId) {
+              store.coreProductions.splice(i, 1)
+            }
+          }
+          for (let i = store.coreProductionJobs.length - 1; i >= 0; i -= 1) {
+            if (removedProdIds.has(store.coreProductionJobs[i].production_id)) {
+              store.coreProductionJobs.splice(i, 1)
+            }
+          }
+          return sendJson(res, 204)
+        }
+      }
+
+      const projRecsMatch = sub.match(/^\/projects\/(\d+)\/recordings$/)
+      if (projRecsMatch) {
+        const projectId = Number(projRecsMatch[1])
+        if (!store.coreProjects.some((p) => p.id === projectId)) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Project ${projectId} not found.` })
+        }
+        if (method === 'GET') {
+          return sendJson(
+            res,
+            200,
+            store.coreProjectRecordingLinks
+              .filter((l) => l.project_id === projectId)
+              .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+              .map((l) => ({
+                ...l,
+                recording: buildCoreRecordingSummary(
+                  store.coreRecordings.find((r) => r.id === l.recording_id)!,
+                ),
+              })),
+          )
+        }
+        if (method === 'POST') {
+          const body = await readJson(req)
+          const recordingId = Number(body.recording_id)
+          const rec = store.coreRecordings.find((r) => r.id === recordingId)
+          if (!rec) return sendJson(res, 404, { code: 'not_found', detail: `Recording ${recordingId} not found.` })
+          if (
+            store.coreProjectRecordingLinks.some(
+              (l) => l.project_id === projectId && l.recording_id === recordingId,
+            )
+          ) {
+            return sendJson(res, 409, {
+              code: 'conflict',
+              detail: `Recording ${recordingId} is already associated with project ${projectId}.`,
+            })
+          }
+          const link: MockCoreProjectRecordingLink = {
+            id: nextCoreProjectRecLinkId++,
+            project_id: projectId,
+            recording_id: recordingId,
+            sort_order: typeof body.sort_order === 'number' ? body.sort_order : 0,
+            role: (typeof body.role === 'string' ? body.role : 'primary') as MockCoreProjectRecordingLink['role'],
+            notes: typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim() : null,
+            created_at: new Date().toISOString(),
+          }
+          store.coreProjectRecordingLinks.push(link)
+          return sendJson(res, 201, { ...link, recording: buildCoreRecordingSummary(rec) })
+        }
+      }
+      const projRecDeleteMatch = sub.match(/^\/projects\/(\d+)\/recordings\/(\d+)$/)
+      if (projRecDeleteMatch && method === 'DELETE') {
+        const projectId = Number(projRecDeleteMatch[1])
+        const recordingId = Number(projRecDeleteMatch[2])
+        const idx = store.coreProjectRecordingLinks.findIndex(
+          (l) => l.project_id === projectId && l.recording_id === recordingId,
+        )
+        if (idx === -1) {
+          return sendJson(res, 404, { code: 'not_found', detail: 'Project recording link not found.' })
+        }
+        store.coreProjectRecordingLinks.splice(idx, 1)
+        return sendJson(res, 204)
+      }
+
+      const projDelsMatch = sub.match(/^\/projects\/(\d+)\/deliverables$/)
+      if (projDelsMatch) {
+        const projectId = Number(projDelsMatch[1])
+        if (!store.coreProjects.some((p) => p.id === projectId)) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Project ${projectId} not found.` })
+        }
+        if (method === 'GET') {
+          return sendJson(
+            res,
+            200,
+            store.coreDeliverables
+              .filter((d) => d.project_id === projectId)
+              .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
+          )
+        }
+        if (method === 'POST') {
+          const body = await readJson(req)
+          const title = typeof body.title === 'string' ? body.title.trim() : ''
+          if (!title) return sendJson(res, 422, { code: 'validation_error', detail: 'Deliverable title is required.' })
+          const now = new Date().toISOString()
+          const created: MockCoreDeliverable = {
+            id: nextCoreDeliverableId++,
+            project_id: projectId,
+            title,
+            deliverable_type: (typeof body.deliverable_type === 'string'
+              ? body.deliverable_type
+              : 'full_video') as MockCoreDeliverable['deliverable_type'],
+            description:
+              typeof body.description === 'string' && body.description.trim() ? body.description.trim() : null,
+            editing_instructions:
+              typeof body.editing_instructions === 'string' && body.editing_instructions.trim()
+                ? body.editing_instructions.trim()
+                : null,
+            aspect_ratio: (typeof body.aspect_ratio === 'string'
+              ? body.aspect_ratio
+              : '16:9') as MockCoreDeliverable['aspect_ratio'],
+            target_duration_seconds:
+              typeof body.target_duration_seconds === 'number' ? body.target_duration_seconds : null,
+            target_resolution:
+              typeof body.target_resolution === 'string' && body.target_resolution.trim()
+                ? body.target_resolution.trim()
+                : null,
+            lifecycle: (typeof body.lifecycle === 'string'
+              ? body.lifecycle
+              : 'planned') as MockCoreDeliverable['lifecycle'],
+            review_done: Boolean(body.review_done),
+            platform: typeof body.platform === 'string' && body.platform.trim() ? body.platform.trim() : 'youtube',
+            sort_order: typeof body.sort_order === 'number' ? body.sort_order : 0,
+            scheduled_for: typeof body.scheduled_for === 'string' ? body.scheduled_for : null,
+            published_at: typeof body.published_at === 'string' ? body.published_at : null,
+            external_video_id: typeof body.external_video_id === 'string' ? body.external_video_id : null,
+            external_url: typeof body.external_url === 'string' ? body.external_url : null,
+            created_at: now,
+            updated_at: now,
+          }
+          store.coreDeliverables.push(created)
+          return sendJson(res, 201, created)
+        }
+      }
+
+      if (sub === '/deliverables') {
+        if (method === 'GET') {
+          const projectIdParam = getQueryParam(queryString, 'project_id')
+          const lifecycle = getQueryParam(queryString, 'lifecycle')
+          const delType = getQueryParam(queryString, 'deliverable_type')
+          const filtered = store.coreDeliverables.filter((d) => {
+            if (projectIdParam && d.project_id !== Number(projectIdParam)) return false
+            if (lifecycle && d.lifecycle !== lifecycle) return false
+            if (delType && d.deliverable_type !== delType) return false
+            return true
+          })
+          return sendJson(res, 200, paginateCore(filtered))
+        }
+        if (method === 'POST') {
+          const body = await readJson(req)
+          const projectId = Number(body.project_id)
+          if (!store.coreProjects.some((p) => p.id === projectId)) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Project ${projectId} not found.` })
+          }
+          const title = typeof body.title === 'string' ? body.title.trim() : ''
+          if (!title) return sendJson(res, 422, { code: 'validation_error', detail: 'Deliverable title is required.' })
+          const now = new Date().toISOString()
+          const created: MockCoreDeliverable = {
+            id: nextCoreDeliverableId++,
+            project_id: projectId,
+            title,
+            deliverable_type: (typeof body.deliverable_type === 'string'
+              ? body.deliverable_type
+              : 'full_video') as MockCoreDeliverable['deliverable_type'],
+            description:
+              typeof body.description === 'string' && body.description.trim() ? body.description.trim() : null,
+            editing_instructions:
+              typeof body.editing_instructions === 'string' && body.editing_instructions.trim()
+                ? body.editing_instructions.trim()
+                : null,
+            aspect_ratio: (typeof body.aspect_ratio === 'string'
+              ? body.aspect_ratio
+              : '16:9') as MockCoreDeliverable['aspect_ratio'],
+            target_duration_seconds:
+              typeof body.target_duration_seconds === 'number' ? body.target_duration_seconds : null,
+            target_resolution:
+              typeof body.target_resolution === 'string' && body.target_resolution.trim()
+                ? body.target_resolution.trim()
+                : null,
+            lifecycle: (typeof body.lifecycle === 'string'
+              ? body.lifecycle
+              : 'planned') as MockCoreDeliverable['lifecycle'],
+            review_done: Boolean(body.review_done),
+            platform: typeof body.platform === 'string' && body.platform.trim() ? body.platform.trim() : 'youtube',
+            sort_order: typeof body.sort_order === 'number' ? body.sort_order : 0,
+            scheduled_for: typeof body.scheduled_for === 'string' ? body.scheduled_for : null,
+            published_at: typeof body.published_at === 'string' ? body.published_at : null,
+            external_video_id: typeof body.external_video_id === 'string' ? body.external_video_id : null,
+            external_url: typeof body.external_url === 'string' ? body.external_url : null,
+            created_at: now,
+            updated_at: now,
+          }
+          store.coreDeliverables.push(created)
+          return sendJson(res, 201, created)
+        }
+      }
+      const delIdMatch = sub.match(/^\/deliverables\/(\d+)$/)
+      if (delIdMatch) {
+        const deliverableId = Number(delIdMatch[1])
+        const idx = store.coreDeliverables.findIndex((d) => d.id === deliverableId)
+        if (idx === -1) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Deliverable ${deliverableId} not found.` })
+        }
+        const deliverable = store.coreDeliverables[idx]
+        if (method === 'GET') return sendJson(res, 200, deliverable)
+        if (method === 'PATCH') {
+          const body = await readJson(req)
+          if ('title' in body && typeof body.title === 'string' && body.title.trim()) {
+            deliverable.title = body.title.trim()
+          }
+          if (typeof body.deliverable_type === 'string') {
+            deliverable.deliverable_type = body.deliverable_type as MockCoreDeliverable['deliverable_type']
+          }
+          if (typeof body.aspect_ratio === 'string') {
+            deliverable.aspect_ratio = body.aspect_ratio as MockCoreDeliverable['aspect_ratio']
+          }
+          if (typeof body.lifecycle === 'string') {
+            deliverable.lifecycle = body.lifecycle as MockCoreDeliverable['lifecycle']
+          }
+          if (typeof body.review_done === 'boolean') deliverable.review_done = body.review_done
+          if ('description' in body) {
+            deliverable.description =
+              typeof body.description === 'string' && body.description.trim() ? body.description.trim() : null
+          }
+          if ('editing_instructions' in body) {
+            deliverable.editing_instructions =
+              typeof body.editing_instructions === 'string' && body.editing_instructions.trim()
+                ? body.editing_instructions.trim()
+                : null
+          }
+          if ('target_duration_seconds' in body) {
+            deliverable.target_duration_seconds =
+              typeof body.target_duration_seconds === 'number' ? body.target_duration_seconds : null
+          }
+          if ('target_resolution' in body) {
+            deliverable.target_resolution =
+              typeof body.target_resolution === 'string' && body.target_resolution.trim()
+                ? body.target_resolution.trim()
+                : null
+          }
+          if (typeof body.platform === 'string' && body.platform.trim()) {
+            deliverable.platform = body.platform.trim()
+          }
+          deliverable.updated_at = new Date().toISOString()
+          return sendJson(res, 200, deliverable)
+        }
+        if (method === 'DELETE') {
+          store.coreDeliverables.splice(idx, 1)
+          return sendJson(res, 204)
+        }
+      }
+
+      if (sub === '/productions') {
+        if (method === 'GET') {
+          const projectIdParam = getQueryParam(queryString, 'project_id')
+          const delIdParam = getQueryParam(queryString, 'deliverable_id')
+          const statusFilter = getQueryParam(queryString, 'status')
+          const filtered = store.coreProductions.filter((p) => {
+            if (projectIdParam && p.project_id !== Number(projectIdParam)) return false
+            if (delIdParam && p.deliverable_id !== Number(delIdParam)) return false
+            if (statusFilter && p.status !== statusFilter) return false
+            return true
+          })
+          return sendJson(res, 200, paginateCore(filtered.map(buildCoreProductionResponse)))
+        }
+        if (method === 'POST') {
+          const body = await readJson(req)
+          const projectId = Number(body.project_id)
+          if (!store.coreProjects.some((p) => p.id === projectId)) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Project ${projectId} not found.` })
+          }
+          const deliverableId = typeof body.deliverable_id === 'number' ? body.deliverable_id : null
+          if (deliverableId !== null) {
+            const del = store.coreDeliverables.find((d) => d.id === deliverableId)
+            if (!del) return sendJson(res, 404, { code: 'not_found', detail: `Deliverable ${deliverableId} not found.` })
+            if (del.project_id !== projectId) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: `Deliverable ${deliverableId} does not belong to project ${projectId}.`,
+              })
+            }
+          }
+          const name = typeof body.name === 'string' ? body.name.trim() : ''
+          if (!name) return sendJson(res, 422, { code: 'validation_error', detail: 'Production name is required.' })
+          const maxRun = store.coreProductions
+            .filter((p) => p.project_id === projectId)
+            .reduce((m, p) => Math.max(m, p.run_number), 0)
+          const runNumber = typeof body.run_number === 'number' ? body.run_number : maxRun + 1
+          if (store.coreProductions.some((p) => p.project_id === projectId && p.run_number === runNumber)) {
+            return sendJson(res, 409, {
+              code: 'conflict',
+              detail: `Production run_number ${runNumber} already exists for project ${projectId}.`,
+            })
+          }
+          const now = new Date().toISOString()
+          const prod: MockCoreProduction = {
+            id: nextCoreProductionId++,
+            project_id: projectId,
+            deliverable_id: deliverableId,
+            analysis_plan_id: typeof body.analysis_plan_id === 'number' ? body.analysis_plan_id : null,
+            run_number: runNumber,
+            name,
+            status: (typeof body.status === 'string' ? body.status : 'queued') as MockCoreProduction['status'],
+            progress_pct: typeof body.progress_pct === 'number' ? body.progress_pct : 0,
+            output_path: typeof body.output_path === 'string' ? body.output_path : null,
+            output_size_bytes: typeof body.output_size_bytes === 'number' ? body.output_size_bytes : null,
+            error_message: typeof body.error_message === 'string' ? body.error_message : null,
+            started_at: null,
+            completed_at: null,
+            created_at: now,
+            updated_at: now,
+          }
+          store.coreProductions.unshift(prod)
+          return sendJson(res, 201, buildCoreProductionResponse(prod))
+        }
+      }
+      const prodIdMatch = sub.match(/^\/productions\/(\d+)$/)
+      if (prodIdMatch) {
+        const prodId = Number(prodIdMatch[1])
+        const idx = store.coreProductions.findIndex((p) => p.id === prodId)
+        if (idx === -1) return sendJson(res, 404, { code: 'not_found', detail: `Production ${prodId} not found.` })
+        const prod = store.coreProductions[idx]
+        if (method === 'GET') return sendJson(res, 200, buildCoreProductionResponse(prod))
+        if (method === 'PATCH') {
+          const body = await readJson(req)
+          if (typeof body.name === 'string' && body.name.trim()) prod.name = body.name.trim()
+          if (typeof body.status === 'string') prod.status = body.status as MockCoreProduction['status']
+          if (typeof body.progress_pct === 'number') prod.progress_pct = body.progress_pct
+          prod.updated_at = new Date().toISOString()
+          return sendJson(res, 200, buildCoreProductionResponse(prod))
+        }
+        if (method === 'DELETE') {
+          store.coreProductions.splice(idx, 1)
+          for (let i = store.coreProductionJobs.length - 1; i >= 0; i -= 1) {
+            if (store.coreProductionJobs[i].production_id === prodId) {
+              store.coreProductionJobs.splice(i, 1)
+            }
+          }
+          return sendJson(res, 204)
+        }
+      }
+      const prodJobsCreateMatch = sub.match(/^\/productions\/(\d+)\/jobs$/)
+      if (prodJobsCreateMatch && method === 'POST') {
+        const prodId = Number(prodJobsCreateMatch[1])
+        if (!store.coreProductions.some((p) => p.id === prodId)) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Production ${prodId} not found.` })
+        }
+        const body = await readJson(req)
+        const jobKey = typeof body.job_key === 'string' ? body.job_key.trim() : ''
+        if (!jobKey) return sendJson(res, 422, { code: 'validation_error', detail: 'job_key is required.' })
+        if (store.coreProductionJobs.some((j) => j.production_id === prodId && j.job_key === jobKey)) {
+          return sendJson(res, 409, {
+            code: 'conflict',
+            detail: `Job with job_key '${jobKey}' already exists for production ${prodId}.`,
+          })
+        }
+        const now = new Date().toISOString()
+        const job: MockCoreProductionJob = {
+          id: nextCoreJobId++,
+          production_id: prodId,
+          job_key: jobKey,
+          job_type: (typeof body.job_type === 'string' ? body.job_type : 'custom') as MockCoreProductionJob['job_type'],
+          status: (typeof body.status === 'string' ? body.status : 'queued') as MockCoreProductionJob['status'],
+          sort_order: typeof body.sort_order === 'number' ? body.sort_order : 0,
+          priority: typeof body.priority === 'number' ? body.priority : 0,
+          max_attempts: typeof body.max_attempts === 'number' ? body.max_attempts : 3,
+          progress_pct: typeof body.progress_pct === 'number' ? body.progress_pct : 0,
+          payload_json: (body.payload_json && typeof body.payload_json === 'object' ? body.payload_json : null) as Record<string, unknown> | null,
+          result_json: (body.result_json && typeof body.result_json === 'object' ? body.result_json : null) as Record<string, unknown> | null,
+          last_error: typeof body.last_error === 'string' ? body.last_error : null,
+          started_at: null,
+          completed_at: null,
+          attempts: [],
+          created_at: now,
+          updated_at: now,
+        }
+        store.coreProductionJobs.push(job)
+        return sendJson(res, 201, job)
+      }
+
+      if (sub === '/production-jobs' && method === 'GET') {
+        const prodIdParam = getQueryParam(queryString, 'production_id')
+        const statusFilter = getQueryParam(queryString, 'status')
+        const jobType = getQueryParam(queryString, 'job_type')
+        const filtered = store.coreProductionJobs.filter((j) => {
+          if (prodIdParam && j.production_id !== Number(prodIdParam)) return false
+          if (statusFilter && j.status !== statusFilter) return false
+          if (jobType && j.job_type !== jobType) return false
+          return true
+        })
+        return sendJson(res, 200, paginateCore(filtered))
+      }
+      const coreJobIdMatch = sub.match(/^\/production-jobs\/(\d+)$/)
+      if (coreJobIdMatch) {
+        const job = store.coreProductionJobs.find((j) => j.id === Number(coreJobIdMatch[1]))
+        if (!job) return sendJson(res, 404, { code: 'not_found', detail: 'Production job not found.' })
+        if (method === 'GET') return sendJson(res, 200, job)
+        if (method === 'PATCH') {
+          const body = await readJson(req)
+          if (typeof body.status === 'string') job.status = body.status as MockCoreProductionJob['status']
+          if (typeof body.progress_pct === 'number') job.progress_pct = body.progress_pct
+          if ('last_error' in body) job.last_error = typeof body.last_error === 'string' ? body.last_error : null
+          job.updated_at = new Date().toISOString()
+          return sendJson(res, 200, job)
+        }
+      }
+      const coreAttemptMatch = sub.match(/^\/production-jobs\/(\d+)\/attempts$/)
+      if (coreAttemptMatch && method === 'POST') {
+        const job = store.coreProductionJobs.find((j) => j.id === Number(coreAttemptMatch[1]))
+        if (!job) return sendJson(res, 404, { code: 'not_found', detail: 'Production job not found.' })
+        const body = await readJson(req)
+        const now = new Date().toISOString()
+        const maxNum = job.attempts.reduce((m, a) => Math.max(m, a.attempt_number), 0)
+        const attempt: MockCoreJobAttempt = {
+          id: nextCoreAttemptId++,
+          production_job_id: job.id,
+          attempt_number: typeof body.attempt_number === 'number' ? body.attempt_number : maxNum + 1,
+          status: (typeof body.status === 'string' ? body.status : 'queued') as MockCoreJobAttempt['status'],
+          worker_id: typeof body.worker_id === 'string' ? body.worker_id : null,
+          exit_code: typeof body.exit_code === 'number' ? body.exit_code : null,
+          error_code: typeof body.error_code === 'string' ? body.error_code : null,
+          error_message: typeof body.error_message === 'string' ? body.error_message : null,
+          log_path: typeof body.log_path === 'string' ? body.log_path : null,
+          metrics_json: (body.metrics_json && typeof body.metrics_json === 'object' ? body.metrics_json : null) as Record<string, unknown> | null,
+          duration_ms: typeof body.duration_ms === 'number' ? body.duration_ms : null,
+          started_at: typeof body.started_at === 'string' ? body.started_at : now,
+          finished_at: typeof body.finished_at === 'string' ? body.finished_at : null,
+          created_at: now,
+        }
+        job.attempts.push(attempt)
+        return sendJson(res, 201, attempt)
       }
 
       // Vision Review routes hosted under the single GameCut backend prefix
