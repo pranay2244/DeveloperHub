@@ -756,3 +756,113 @@ export interface AnalyticsFixturesBundle {
   gamecut: GameCutAnalytics
   codeacademy: CodeAcademyAnalytics
 }
+
+export type AnalyticsCacheStatus = 'fresh' | 'refreshed' | 'stale' | 'unavailable'
+export type YouTubeChannelServiceScope = 'gamecut' | 'codeacademy' | 'shared'
+
+export interface YouTubeAnalyticsStatus {
+  configured: boolean
+  credentials_configured: boolean
+  channels_configured: number
+  cache_ttl_seconds: number
+  missing_prerequisites: string[]
+}
+
+export interface YouTubeChannelSummary {
+  id: number | null
+  channel_key: string
+  label: string
+  service_scope: YouTubeChannelServiceScope
+  youtube_channel_id: string | null
+  channel_title: string | null
+  custom_url: string | null
+  credentials_ready: boolean
+  last_fetched_at: string | null
+  last_attempt_at: string | null
+  last_error_code: string | null
+  last_error_message: string | null
+}
+
+export interface YouTubeDailyMetricPoint {
+  day: string
+  views: number | null
+  watch_time_minutes: number | null
+  average_view_duration_seconds: number | null
+  subscribers_gained: number | null
+  subscribers_lost: number | null
+}
+
+export interface YouTubeChannelMetrics {
+  views: number | null
+  watch_time_minutes: number | null
+  average_view_duration_seconds: number | null
+  subscribers_gained: number | null
+  subscribers_lost: number | null
+  net_subscribers: number | null
+  subscriber_count_total: number | null
+  video_count_total: number | null
+  total_view_count: number | null
+  unavailable_metrics: string[]
+}
+
+export interface YouTubeChannelAnalytics {
+  channel_key: string
+  label: string
+  service_scope: YouTubeChannelServiceScope
+  youtube_channel_id: string | null
+  channel_title: string | null
+  custom_url: string | null
+  period_days: number
+  period_start: string | null
+  period_end: string | null
+  cache_status: AnalyticsCacheStatus
+  is_stale: boolean
+  fetched_at: string | null
+  next_refresh_at: string | null
+  source: string
+  metrics: YouTubeChannelMetrics | null
+  daily_series: YouTubeDailyMetricPoint[]
+  error_code: string | null
+  error_message: string | null
+}
+
+export interface YouTubeAnalyticsBundle {
+  configured: boolean
+  scope: ScopeFilter
+  period_days: number
+  cache_ttl_seconds: number
+  cache_status: AnalyticsCacheStatus
+  is_stale: boolean
+  last_fetched_at: string | null
+  missing_prerequisites: string[]
+  channels: YouTubeChannelAnalytics[]
+  error_code: string | null
+  error_message: string | null
+}
+
+export interface YouTubeSnapshot {
+  id: number
+  channel_id: number
+  period_days: number
+  period_start: string
+  period_end: string
+  views: number | null
+  watch_time_minutes: number | null
+  average_view_duration_seconds: number | null
+  subscribers_gained: number | null
+  subscribers_lost: number | null
+  net_subscribers: number | null
+  subscriber_count_total: number | null
+  video_count_total: number | null
+  total_view_count: number | null
+  metrics_json: Record<string, unknown>
+  fetched_at: string
+}
+
+export interface YouTubeSnapshotPage {
+  channel_key: string
+  items: YouTubeSnapshot[]
+  total: number
+  limit: number
+  offset: number
+}

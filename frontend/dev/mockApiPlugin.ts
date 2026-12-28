@@ -4931,6 +4931,73 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
       return sendJson(res, 404, { detail: `Mock GameCut route not found: ${method} ${sub}` })
     }
 
+    // Mock YouTube Analytics routes — never fabricate live Google API data.
+    if (pathname.startsWith('/api/analytics/youtube')) {
+      const missingPrerequisites = [
+        'YOUTUBE_OAUTH_CLIENT_ID',
+        'YOUTUBE_OAUTH_CLIENT_SECRET',
+        'YOUTUBE_CHANNELS_JSON (at least one channel with a refresh_token)',
+      ]
+      if (pathname === '/api/analytics/youtube/status' && method === 'GET') {
+        return sendJson(res, 200, {
+          configured: false,
+          credentials_configured: false,
+          channels_configured: 0,
+          cache_ttl_seconds: 7200,
+          missing_prerequisites: missingPrerequisites,
+        })
+      }
+      if (pathname === '/api/analytics/youtube/channels' && method === 'GET') {
+        return sendJson(res, 200, [])
+      }
+      if (pathname === '/api/analytics/youtube' && method === 'GET') {
+        const scopeParam = getQueryParam(queryString, 'scope') ?? 'all'
+        const periodParam = Number(getQueryParam(queryString, 'period_days') ?? 56)
+        return sendJson(res, 200, {
+          configured: false,
+          scope: scopeParam,
+          period_days: Number.isFinite(periodParam) && periodParam > 0 ? periodParam : 56,
+          cache_ttl_seconds: 7200,
+          cache_status: 'unavailable',
+          is_stale: false,
+          last_fetched_at: null,
+          missing_prerequisites: missingPrerequisites,
+          channels: [],
+          error_code: 'not_configured',
+          error_message:
+            'YouTube OAuth credentials and channel configuration are required before live analytics can be fetched.',
+        })
+      }
+      if (pathname === '/api/analytics/youtube/refresh' && method === 'POST') {
+        const body = await readJson(req)
+        const scopeParam = typeof body.scope === 'string' ? body.scope : 'all'
+        const periodParam = Number(body.period_days ?? 56)
+        return sendJson(res, 200, {
+          configured: false,
+          scope: scopeParam,
+          period_days: Number.isFinite(periodParam) && periodParam > 0 ? periodParam : 56,
+          cache_ttl_seconds: 7200,
+          cache_status: 'unavailable',
+          is_stale: false,
+          last_fetched_at: null,
+          missing_prerequisites: missingPrerequisites,
+          channels: [],
+          error_code: 'not_configured',
+          error_message:
+            'YouTube OAuth credentials and channel configuration are required before live analytics can be fetched.',
+        })
+      }
+      const snapMatch = pathname.match(/^\/api\/analytics\/youtube\/channels\/([^/]+)\/snapshots$/)
+      if (snapMatch && method === 'GET') {
+        const key = decodeURIComponent(snapMatch[1])
+        return sendJson(res, 404, {
+          code: 'not_found',
+          detail: `YouTube channel '${key}' not found.`,
+        })
+      }
+      return sendJson(res, 404, { detail: `Mock analytics route not found: ${method} ${pathname}` })
+    }
+
     if (pathname.startsWith('/api/codeacademy/')) {
       const sub = pathname.slice('/api/codeacademy'.length)
       const paginate = <T,>(items: T[]) => {

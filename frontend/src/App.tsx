@@ -614,7 +614,11 @@ export default function App() {
       ) : null}
 
       {route.section === 'global' && route.page === 'analytics' ? (
-        <AnalyticsPage scope={analyticsScope} onScopeChange={handleAnalyticsScopeChange} />
+        <AnalyticsPage
+          scope={analyticsScope}
+          isMockMode={isMockMode}
+          onScopeChange={handleAnalyticsScopeChange}
+        />
       ) : null}
 
       {route.section === 'global' && route.page === 'calendar' ? (

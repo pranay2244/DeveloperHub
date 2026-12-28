@@ -48,6 +48,17 @@ class Settings(BaseSettings):
     # Maximum single recording upload size in bytes (default 10 GiB).
     max_recording_upload_bytes: int = Field(default=10 * 1024 * 1024 * 1024, ge=1024)
 
+    # Server-side YouTube Data API v3 & YouTube Analytics API integration (optional).
+    # Leave blank when OAuth credentials are not configured; never expose secrets to clients.
+    youtube_oauth_client_id: str = ""
+    youtube_oauth_client_secret: str = ""
+    youtube_api_timeout_seconds: float = Field(default=15.0, ge=1.0, le=120.0)
+    # Cache TTL for channel analytics (default 2 hours = 7200 seconds).
+    youtube_analytics_cache_ttl_seconds: int = Field(default=7200, ge=60)
+    # JSON array of channel configurations:
+    # [{"channel_key":"gamecut-main","service_scope":"gamecut","channel_id":"UC...","label":"GameCut","refresh_token":"..."}]
+    youtube_channels_json: str = ""
+
     @property
     def effective_database_url(self) -> str:
         raw = self.database_url.strip()
@@ -79,6 +90,42 @@ class Settings(BaseSettings):
                 path = BACKEND_DIR / path
             roots.append(path.resolve())
         return roots
+
+    @property
+    def youtube_credentials_configured(self) -> bool:
+        return bool(self.youtube_oauth_client_id.strip() and self.youtube_oauth_client_secret.strip())
+
+    @property
+    def parsed_youtube_channels(self) -> list[dict[str, str]]:
+        raw = self.youtube_channels_json.strip()
+        if not raw:
+            return []
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        valid: list[dict[str, str]] = []
+        for entry in parsed:
+            if not isinstance(entry, dict):
+                continue
+            channel_key = str(entry.get("channel_key", "")).strip()
+            if not channel_key:
+                continue
+            scope = str(entry.get("service_scope", "shared")).strip().lower()
+            if scope not in ("gamecut", "codeacademy", "shared"):
+                scope = "shared"
+            valid.append(
+                {
+                    "channel_key": channel_key,
+                    "service_scope": scope,
+                    "channel_id": str(entry.get("channel_id", "")).strip(),
+                    "label": str(entry.get("label", "")).strip() or channel_key,
+                    "refresh_token": str(entry.get("refresh_token", "")).strip(),
+                }
+            )
+        return valid
 
 
 def _parse_list_setting(raw_value: str) -> list[str]:

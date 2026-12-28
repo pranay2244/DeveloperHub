@@ -103,6 +103,7 @@ import {
 } from '../src/services/visionReviewAdapter.ts'
 import { formatHashRoute, parseHashRoute } from '../src/utils/routing.ts'
 import { visionReviewApi } from '../src/services/visionReviewApi.ts'
+import { analyticsApi } from '../src/services/analyticsApi.ts'
 import type {
   BackendAnnotationStateResponse,
   BackendVisionReviewCandidate,
@@ -4497,6 +4498,149 @@ test('gameCutApi.getDeliverableHistory targets unified endpoint, sorts newest-fi
     await assert.rejects(
       () => gameCutApi.getDeliverableHistory(999),
       (err: unknown) => err instanceof ApiError && err.status === 404 && err.code === 'not_found',
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('mock YouTube Analytics endpoints honestly report missing prerequisites without fabricating live data', async () => {
+  const handler = createMockApiHandler()
+
+  const statusRes = await invoke(handler, 'GET', '/api/analytics/youtube/status')
+  assert.equal(statusRes.status, 200)
+  const statusBody = statusRes.body as {
+    configured: boolean
+    cache_ttl_seconds: number
+    missing_prerequisites: string[]
+  }
+  assert.equal(statusBody.configured, false)
+  assert.equal(statusBody.cache_ttl_seconds, 7200)
+  assert.ok(statusBody.missing_prerequisites.includes('YOUTUBE_OAUTH_CLIENT_ID'))
+  assert.ok(statusBody.missing_prerequisites.includes('YOUTUBE_OAUTH_CLIENT_SECRET'))
+
+  const bundleRes = await invoke(handler, 'GET', '/api/analytics/youtube?scope=gamecut&period_days=28')
+  assert.equal(bundleRes.status, 200)
+  const bundle = bundleRes.body as {
+    configured: boolean
+    cache_status: string
+    is_stale: boolean
+    channels: unknown[]
+    error_code: string
+  }
+  assert.equal(bundle.configured, false)
+  assert.equal(bundle.cache_status, 'unavailable')
+  assert.equal(bundle.is_stale, false)
+  assert.deepEqual(bundle.channels, [])
+  assert.equal(bundle.error_code, 'not_configured')
+
+  const refreshRes = await invoke(handler, 'POST', '/api/analytics/youtube/refresh', {
+    scope: 'codeacademy',
+    period_days: 90,
+  })
+  assert.equal(refreshRes.status, 200)
+  assert.equal((refreshRes.body as { scope: string; period_days: number }).scope, 'codeacademy')
+  assert.equal((refreshRes.body as { scope: string; period_days: number }).period_days, 90)
+
+  const channelsRes = await invoke(handler, 'GET', '/api/analytics/youtube/channels')
+  assert.equal(channelsRes.status, 200)
+  assert.deepEqual(channelsRes.body, [])
+
+  const snapRes = await invoke(handler, 'GET', '/api/analytics/youtube/channels/missing/snapshots')
+  assert.equal(snapRes.status, 404)
+})
+
+test('analyticsApi targets unified YouTube endpoints and preserves stale-cache metadata', async () => {
+  const originalFetch = globalThis.fetch
+  const calls: Array<{ url: string; method: string; body?: string }> = []
+  let status = 200
+  let payload: unknown = {
+    configured: true,
+    scope: 'gamecut',
+    period_days: 56,
+    cache_ttl_seconds: 7200,
+    cache_status: 'stale',
+    is_stale: true,
+    last_fetched_at: '2026-12-28T00:00:00Z',
+    missing_prerequisites: [],
+    channels: [
+      {
+        channel_key: 'gamecut-main',
+        label: 'GameCut Main',
+        service_scope: 'gamecut',
+        youtube_channel_id: 'UC123',
+        channel_title: 'GameCut',
+        custom_url: '@gamecut',
+        period_days: 56,
+        period_start: '2026-11-03',
+        period_end: '2026-12-28',
+        cache_status: 'stale',
+        is_stale: true,
+        fetched_at: '2026-12-28T00:00:00Z',
+        next_refresh_at: '2026-12-28T02:00:00Z',
+        source: 'youtube_api',
+        metrics: {
+          views: 1500,
+          watch_time_minutes: 300,
+          average_view_duration_seconds: 120,
+          subscribers_gained: 10,
+          subscribers_lost: 2,
+          net_subscribers: 8,
+          subscriber_count_total: 500,
+          video_count_total: 20,
+          total_view_count: 10000,
+          unavailable_metrics: [],
+        },
+        daily_series: [],
+        error_code: 'quota_exceeded',
+        error_message: 'YouTube API quota exceeded.',
+      },
+    ],
+    error_code: 'quota_exceeded',
+    error_message: 'YouTube API quota exceeded.',
+  }
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({
+      url: String(input),
+      method: init?.method ?? 'GET',
+      body: typeof init?.body === 'string' ? init.body : undefined,
+    })
+    return new Response(JSON.stringify(payload), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    const stale = await analyticsApi.getYouTubeAnalytics({ scope: 'gamecut', periodDays: 56 })
+    assert.equal(calls[0].url, '/api/analytics/youtube?scope=gamecut&period_days=56')
+    assert.equal(stale.is_stale, true)
+    assert.equal(stale.cache_status, 'stale')
+    assert.equal(stale.error_code, 'quota_exceeded')
+    assert.equal(stale.channels[0].metrics?.views, 1500)
+
+    await analyticsApi.refreshYouTubeAnalytics({ scope: 'gamecut', periodDays: 28 })
+    assert.equal(calls[1].url, '/api/analytics/youtube/refresh')
+    assert.equal(calls[1].method, 'POST')
+    assert.deepEqual(JSON.parse(calls[1].body ?? '{}'), {
+      scope: 'gamecut',
+      channel_key: null,
+      period_days: 28,
+    })
+
+    payload = { channel_key: 'gamecut-main', items: [], total: 0, limit: 15, offset: 0 }
+    await analyticsApi.listChannelSnapshots('gamecut-main', { periodDays: 56, limit: 15 })
+    assert.equal(
+      calls[2].url,
+      '/api/analytics/youtube/channels/gamecut-main/snapshots?period_days=56&limit=15&offset=0',
+    )
+
+    status = 404
+    payload = { code: 'not_found', detail: "YouTube channel 'missing' not found." }
+    await assert.rejects(
+      () => analyticsApi.listChannelSnapshots('missing'),
+      (err: unknown) => err instanceof ApiError && err.status === 404,
     )
   } finally {
     globalThis.fetch = originalFetch

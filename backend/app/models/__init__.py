@@ -44,6 +44,11 @@ from app.modules.gamecut.models import (
     VisionReviewRevision,
     VisualSampling,
 )
+from app.modules.shared.analytics.models import (
+    YouTubeAnalyticsCache,
+    YouTubeAnalyticsSnapshot,
+    YouTubeChannel,
+)
 
 __all__ = [
     "Base",
@@ -84,4 +89,8 @@ __all__ = [
     "WorkflowActivityEvent",
     # Calendar
     "CalendarEvent",
+    # Shared Analytics
+    "YouTubeChannel",
+    "YouTubeAnalyticsCache",
+    "YouTubeAnalyticsSnapshot",
 ]
