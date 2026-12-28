@@ -71,6 +71,16 @@ type MockWorkflowInstance = {
   updated_at: string
   stage_instances: MockStageInstance[]
 }
+type MockWorkflowActivityEvent = {
+  id: number
+  workflow_instance_id: number
+  stage_instance_id: number | null
+  event_type: string
+  actor_type: 'human' | 'ai' | 'system'
+  actor_name: string | null
+  message: string
+  created_at: string
+}
 type ProductionRun = {
   id: number
   content_piece_id: number
@@ -1038,6 +1048,7 @@ function createInitialMockStore() {
 
   const runs: ProductionRun[] = []
   const workflows: MockWorkflowInstance[] = []
+  const workflowActivityEvents: MockWorkflowActivityEvent[] = []
 
   const recordings = [
     {
@@ -1748,6 +1759,7 @@ function createInitialMockStore() {
     runs,
     workflowTemplates,
     workflows,
+    workflowActivityEvents,
     recordings,
     projects,
     coreGames,
@@ -1920,6 +1932,7 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
   let nextRunId = 1
   let nextWorkflowId = 1
   let nextStageId = 1
+  let nextWorkflowActivityId = 1
   let nextCoreGameId = store.coreGames.length + 1
   let nextCoreRecordingId = store.coreRecordings.length + 1
   let nextCoreFileVersionId = 1
@@ -5017,11 +5030,21 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
         const removedRunIds = new Set(
           store.runs.filter((r) => ids.has(r.content_piece_id)).map((r) => r.id),
         )
+        const removedWorkflowIds = new Set(
+          store.workflows
+            .filter((w) => removedRunIds.has(w.production_run_id))
+            .map((w) => w.id),
+        )
         for (let i = store.runs.length - 1; i >= 0; i--) {
           if (ids.has(store.runs[i].content_piece_id)) store.runs.splice(i, 1)
         }
         for (let i = store.workflows.length - 1; i >= 0; i--) {
           if (removedRunIds.has(store.workflows[i].production_run_id)) store.workflows.splice(i, 1)
+        }
+        for (let i = store.workflowActivityEvents.length - 1; i >= 0; i--) {
+          if (removedWorkflowIds.has(store.workflowActivityEvents[i].workflow_instance_id)) {
+            store.workflowActivityEvents.splice(i, 1)
+          }
         }
       }
 
@@ -5166,7 +5189,18 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
         if (method === 'PATCH') {
           const body = await readJson(req)
           if (typeof body.title === 'string' && body.title.trim()) item.title = body.title.trim()
-          if (body.topic_id !== undefined) item.topic_id = Number(body.topic_id)
+          if (body.topic_id !== undefined) {
+            const nextTopicIdValue = Number(body.topic_id)
+            if (!Number.isFinite(nextTopicIdValue) || nextTopicIdValue < 1) {
+              return sendJson(res, 422, {
+                detail: [{ loc: ['body', 'topic_id'], msg: 'Valid topic_id is required', type: 'value_error' }],
+              })
+            }
+            if (!store.topics.some((t) => t.id === nextTopicIdValue)) {
+              return sendJson(res, 404, { code: 'not_found', detail: 'Topic not found' })
+            }
+            item.topic_id = nextTopicIdValue
+          }
           if ('description' in body) {
             item.description =
               typeof body.description === 'string' ? body.description.trim() || null : null
@@ -5218,14 +5252,22 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
               detail: `Production run #${runNumber} already exists for content piece ${pieceId}.`,
             })
           }
+          const startedAt = typeof body.started_at === 'string' ? body.started_at : null
+          const completedAt = typeof body.completed_at === 'string' ? body.completed_at : null
+          if (startedAt && completedAt && new Date(completedAt).getTime() < new Date(startedAt).getTime()) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: 'completed_at cannot be earlier than started_at.',
+            })
+          }
           const run: ProductionRun = {
             id: nextRunId++,
             content_piece_id: pieceId,
             run_number: runNumber,
             status: typeof body.status === 'string' && body.status.trim() ? body.status.trim() : 'pending',
             notes: typeof body.notes === 'string' ? body.notes.trim() || null : null,
-            started_at: typeof body.started_at === 'string' ? body.started_at : null,
-            completed_at: typeof body.completed_at === 'string' ? body.completed_at : null,
+            started_at: startedAt,
+            completed_at: completedAt,
             created_at: now,
           }
           store.runs.push(run)
@@ -5241,16 +5283,34 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
         if (method === 'GET') return sendJson(res, 200, run)
         if (method === 'PATCH') {
           const body = await readJson(req)
+          const nextStarted =
+            'started_at' in body
+              ? typeof body.started_at === 'string'
+                ? body.started_at
+                : null
+              : run.started_at
+          const nextCompleted =
+            'completed_at' in body
+              ? typeof body.completed_at === 'string'
+                ? body.completed_at
+                : null
+              : run.completed_at
+          if (
+            nextStarted &&
+            nextCompleted &&
+            new Date(nextCompleted).getTime() < new Date(nextStarted).getTime()
+          ) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: 'completed_at cannot be earlier than started_at.',
+            })
+          }
           if (typeof body.status === 'string' && body.status.trim()) run.status = body.status.trim()
           if ('notes' in body) {
             run.notes = typeof body.notes === 'string' ? body.notes.trim() || null : null
           }
-          if ('started_at' in body) {
-            run.started_at = typeof body.started_at === 'string' ? body.started_at : null
-          }
-          if ('completed_at' in body) {
-            run.completed_at = typeof body.completed_at === 'string' ? body.completed_at : null
-          }
+          if ('started_at' in body) run.started_at = nextStarted
+          if ('completed_at' in body) run.completed_at = nextCompleted
           return sendJson(res, 200, run)
         }
       }
@@ -5336,6 +5396,16 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
             stage_instances: stageInstances,
           }
           store.workflows.push(workflow)
+          store.workflowActivityEvents.push({
+            id: nextWorkflowActivityId++,
+            workflow_instance_id: workflow.id,
+            stage_instance_id: null,
+            event_type: 'workflow_created',
+            actor_type: 'system',
+            actor_name: null,
+            message: `Workflow created from template '${tpl.name}' (version ${tpl.version}) with ${stageInstances.length} stage(s).`,
+            created_at: now,
+          })
           return sendJson(res, 201, workflow)
         }
       }
@@ -5364,8 +5434,13 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
           skipped: ['pending', 'in_progress'],
           completed: ['in_progress'],
         }
+        const previousStatus = stage.status
+        const previousNotes = stage.notes
+        let statusChanged = false
+        let nextStatus: MockStageInstance['status'] = previousStatus
         if ('status' in body && body.status !== undefined) {
-          const nextStatus = String(body.status)
+          const candidateStatus = String(body.status) as MockStageInstance['status']
+          nextStatus = candidateStatus
           if (nextStatus !== stage.status) {
             if (!(transitions[stage.status] ?? []).includes(nextStatus)) {
               return sendJson(res, 422, {
@@ -5404,14 +5479,66 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
               }
             }
             stage.status = nextStatus as MockStageInstance['status']
+            statusChanged = true
           }
         }
+        let notesChanged = false
         if ('notes' in body) {
-          stage.notes = typeof body.notes === 'string' ? body.notes.trim() || null : null
+          const normalizedNotes = typeof body.notes === 'string' ? body.notes.trim() || null : null
+          if (normalizedNotes !== previousNotes) {
+            stage.notes = normalizedNotes
+            notesChanged = true
+          }
         }
-        stage.updated_at = new Date().toISOString()
-        workflow.updated_at = stage.updated_at
+        if (statusChanged || notesChanged) {
+          const now = new Date().toISOString()
+          stage.updated_at = now
+          workflow.updated_at = now
+          const eventType = statusChanged
+            ? nextStatus === 'awaiting_approval'
+              ? 'stage_approval_requested'
+              : nextStatus === 'completed'
+                ? 'stage_completed'
+                : nextStatus === 'failed'
+                  ? 'stage_failed'
+                  : nextStatus === 'skipped'
+                    ? 'stage_skipped'
+                    : 'stage_status_changed'
+            : 'stage_notes_updated'
+          let defaultMsg = statusChanged
+            ? `Stage '${stage.stage_key}' status changed from '${previousStatus}' to '${nextStatus}'.`
+            : `Notes updated for stage '${stage.stage_key}'.`
+          if (statusChanged && notesChanged) defaultMsg += ' Notes updated.'
+          store.workflowActivityEvents.push({
+            id: nextWorkflowActivityId++,
+            workflow_instance_id: workflow.id,
+            stage_instance_id: stage.id,
+            event_type: eventType,
+            actor_type:
+              body.actor_type === 'ai' || body.actor_type === 'system' ? body.actor_type : 'human',
+            actor_name: typeof body.actor_name === 'string' ? body.actor_name : null,
+            message:
+              typeof body.message === 'string' && body.message.trim()
+                ? body.message.trim()
+                : defaultMsg,
+            created_at: now,
+          })
+        }
         return sendJson(res, 200, stage)
+      }
+
+      const workflowActivityMatch = sub.match(/^\/workflows\/(\d+)\/activity$/)
+      if (workflowActivityMatch && method === 'GET') {
+        const workflowId = Number(workflowActivityMatch[1])
+        const workflow = store.workflows.find((w) => w.id === workflowId)
+        if (!workflow) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Workflow instance ${workflowId} not found.` })
+        }
+        const events = store.workflowActivityEvents
+          .filter((ev) => ev.workflow_instance_id === workflowId)
+          .slice()
+          .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id)
+        return sendJson(res, 200, paginate(events))
       }
 
       return sendJson(res, 404, { code: 'not_found', detail: `Mock CodeAcademy route not found: ${method} ${sub}` })

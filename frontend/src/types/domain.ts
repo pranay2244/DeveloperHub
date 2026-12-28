@@ -605,6 +605,17 @@ export interface ProductionRun {
   workflow_instance: WorkflowInstance | null
 }
 
+export interface WorkflowActivityEvent {
+  id: number
+  workflow_instance_id: number
+  stage_instance_id: number | null
+  event_type: string
+  actor_type: CodeAcademyActorType
+  actor_name: string | null
+  message: string
+  created_at: string
+}
+
 export type CalendarService = ServiceId | 'developerhub'
 export type BackendCalendarEventType =
   | 'deadline'

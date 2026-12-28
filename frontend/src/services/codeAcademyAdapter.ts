@@ -80,6 +80,112 @@ export function normalizeTargetDuration(value: number | string | null | undefine
   return parsed
 }
 
+export const TOPIC_STATUS_OPTIONS = ['active', 'paused', 'archived'] as const
+export const CONTENT_STATUS_OPTIONS: readonly CodeAcademyContentStatus[] = [
+  'idea',
+  'planned',
+  'in_production',
+  'completed',
+  'published',
+  'archived',
+]
+export const PRODUCTION_RUN_STATUS_OPTIONS = [
+  'pending',
+  'in_progress',
+  'completed',
+  'failed',
+  'cancelled',
+] as const
+
+export function withCurrentOption(baseOptions: readonly string[], current?: string | null): string[] {
+  const trimmed = current?.trim()
+  if (!trimmed || baseOptions.includes(trimmed)) return [...baseOptions]
+  return [trimmed, ...baseOptions]
+}
+
+export interface WorkflowProgressSummary {
+  total: number
+  completed: number
+  inProgress: number
+  awaitingApproval: number
+  failed: number
+  skipped: number
+  pending: number
+  percent: number
+}
+
+export function computeWorkflowProgress(
+  workflow: WorkflowInstance | null | undefined,
+): WorkflowProgressSummary {
+  const stages = workflow?.stages ?? []
+  const total = stages.length
+  let completed = 0
+  let inProgress = 0
+  let awaitingApproval = 0
+  let failed = 0
+  let skipped = 0
+  let pending = 0
+
+  for (const stage of stages) {
+    if (stage.status === 'completed') completed += 1
+    else if (stage.status === 'in_progress') inProgress += 1
+    else if (stage.status === 'awaiting_approval') awaitingApproval += 1
+    else if (stage.status === 'failed') failed += 1
+    else if (stage.status === 'skipped') skipped += 1
+    else pending += 1
+  }
+
+  return {
+    total,
+    completed,
+    inProgress,
+    awaitingApproval,
+    failed,
+    skipped,
+    pending,
+    percent: total > 0 ? Math.round((completed / total) * 100) : 0,
+  }
+}
+
+export function normalizeIsoTimestamp(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  const parsed = new Date(trimmed)
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error('Timestamp must be a valid ISO date/time.')
+  }
+  return parsed.toISOString()
+}
+
+export function toBackendProductionRunUpdatePayload(
+  input: ProductionRunUpdateInput,
+): ProductionRunUpdateInput {
+  const payload: ProductionRunUpdateInput = {}
+  if (input.status !== undefined) {
+    const trimmedStatus = input.status.trim()
+    if (!trimmedStatus) {
+      throw new Error('Production run status cannot be empty.')
+    }
+    payload.status = trimmedStatus
+  }
+  if ('notes' in input) {
+    payload.notes = normalizeNullableText(input.notes)
+  }
+  if ('started_at' in input) {
+    payload.started_at = normalizeIsoTimestamp(input.started_at)
+  }
+  if ('completed_at' in input) {
+    payload.completed_at = normalizeIsoTimestamp(input.completed_at)
+  }
+  if (payload.started_at && payload.completed_at) {
+    if (new Date(payload.completed_at).getTime() < new Date(payload.started_at).getTime()) {
+      throw new Error('Completed time cannot be earlier than started time.')
+    }
+  }
+  return payload
+}
+
 export function toBackendTopicPayload(
   input: TopicWriteInput,
 ): { title: string; description: string | null; status?: string } {
@@ -88,7 +194,11 @@ export function toBackendTopicPayload(
     description: normalizeNullableText(input.description),
   }
   if (input.status !== undefined) {
-    payload.status = input.status.trim()
+    const trimmedStatus = input.status.trim()
+    if (!trimmedStatus) {
+      throw new Error('Topic status cannot be empty.')
+    }
+    payload.status = trimmedStatus
   }
   return payload
 }

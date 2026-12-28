@@ -35,12 +35,15 @@ import {
 import { calendarApi } from '../src/services/calendarApi.ts'
 import {
   adaptWorkflowInstance,
+  computeWorkflowProgress,
   getAvailableStageActions,
   getIncompletePrerequisites,
   normalizeTargetDuration,
   resolveStageTransitionStatus,
   toBackendContentPayload,
+  toBackendProductionRunUpdatePayload,
   toBackendTopicPayload,
+  withCurrentOption,
 } from '../src/services/codeAcademyAdapter.ts'
 import { codeAcademyApi } from '../src/services/codeAcademyApi.ts'
 import {
@@ -4886,6 +4889,347 @@ test('calendarRepository mock mode supports get(), persistence across reload, an
     ;(globalThis as { window?: unknown }).window = originalWindow
   }
 })
+
+test('codeAcademyAdapter validates run updates, topic statuses, and computes honest workflow progress', () => {
+  assert.throws(() => toBackendTopicPayload({ title: 'Valid', status: '   ' }), /Topic status cannot be empty/)
+
+  const runPatch = toBackendProductionRunUpdatePayload({
+    status: '  in_progress  ',
+    notes: '  Recording take 2  ',
+    started_at: '2026-12-28T10:00:00Z',
+    completed_at: '2026-12-28T11:30:00Z',
+  })
+  assert.deepEqual(runPatch, {
+    status: 'in_progress',
+    notes: 'Recording take 2',
+    started_at: '2026-12-28T10:00:00.000Z',
+    completed_at: '2026-12-28T11:30:00.000Z',
+  })
+
+  assert.deepEqual(toBackendProductionRunUpdatePayload({ notes: '   ' }), { notes: null })
+  assert.throws(() => toBackendProductionRunUpdatePayload({ status: '  ' }), /status cannot be empty/)
+  assert.throws(
+    () =>
+      toBackendProductionRunUpdatePayload({
+        started_at: '2026-12-28T12:00:00Z',
+        completed_at: '2026-12-28T11:00:00Z',
+      }),
+    /earlier than started time/,
+  )
+  assert.throws(
+    () => toBackendProductionRunUpdatePayload({ started_at: 'not-a-date' }),
+    /valid ISO date\/time/,
+  )
+
+  assert.deepEqual(withCurrentOption(['active', 'paused', 'archived'], 'draft'), [
+    'draft',
+    'active',
+    'paused',
+    'archived',
+  ])
+  assert.deepEqual(withCurrentOption(['active', 'paused', 'archived'], 'paused'), [
+    'active',
+    'paused',
+    'archived',
+  ])
+
+  const progress = computeWorkflowProgress({
+    id: 1,
+    production_run_id: 2,
+    template_id: 3,
+    template_name: 'Standard',
+    template_version: 1,
+    status: 'in_progress',
+    stages: [
+      { id: 1, name: 'Outline', status: 'completed' },
+      { id: 2, name: 'Record', status: 'awaiting_approval' },
+      { id: 3, name: 'Edit', status: 'failed' },
+      { id: 4, name: 'Publish', status: 'pending' },
+    ],
+  })
+  assert.deepEqual(progress, {
+    total: 4,
+    completed: 1,
+    inProgress: 0,
+    awaitingApproval: 1,
+    failed: 1,
+    skipped: 0,
+    pending: 1,
+    percent: 25,
+  })
+  assert.equal(computeWorkflowProgress(null).percent, 0)
+})
+
+test('codeAcademyApi updates runs and stage notes, paginates activity, and propagates errors without mock fallback', async () => {
+  const originalFetch = globalThis.fetch
+  const calls: Array<{ url: string; method: string; body?: string }> = []
+  let responder: (url: string, init?: RequestInit) => Response = () =>
+    new Response('{}', { status: 200 })
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    calls.push({
+      url,
+      method: init?.method ?? 'GET',
+      body: typeof init?.body === 'string' ? init.body : undefined,
+    })
+    return responder(url, init)
+  }) as typeof fetch
+
+  try {
+    responder = () =>
+      new Response(
+        JSON.stringify({
+          id: 7,
+          content_piece_id: 3,
+          run_number: 1,
+          status: 'completed',
+          notes: 'Wrapped cleanly',
+          started_at: '2026-12-28T10:00:00.000Z',
+          completed_at: '2026-12-28T12:00:00.000Z',
+          created_at: '2026-12-28T09:55:00.000Z',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    const updatedRun = await codeAcademyApi.updateProductionRun(7, {
+      status: 'completed',
+      notes: '  Wrapped cleanly  ',
+      started_at: '2026-12-28T10:00:00Z',
+      completed_at: '2026-12-28T12:00:00Z',
+    })
+    assert.equal(calls[0].url, '/api/codeacademy/production-runs/7')
+    assert.equal(calls[0].method, 'PATCH')
+    assert.equal(updatedRun.status, 'completed')
+    assert.equal(updatedRun.notes, 'Wrapped cleanly')
+    assert.equal(updatedRun.workflow_instance, null)
+
+    calls.length = 0
+    await assert.rejects(
+      () =>
+        codeAcademyApi.updateProductionRun(7, {
+          started_at: '2026-12-28T12:00:00Z',
+          completed_at: '2026-12-28T10:00:00Z',
+        }),
+      /earlier than started time/,
+    )
+    assert.equal(calls.length, 0)
+
+    responder = () =>
+      new Response(
+        JSON.stringify({
+          id: 12,
+          workflow_instance_id: 9,
+          stage_key: 'script',
+          name: 'Script',
+          description: null,
+          position: 1,
+          execution_type: 'manual',
+          completion_criteria: null,
+          is_required: true,
+          requires_approval: false,
+          status: 'in_progress',
+          notes: 'Tightened intro',
+          created_at: '2026-12-28T10:00:00Z',
+          updated_at: '2026-12-28T10:05:00Z',
+          depends_on_stage_instance_ids: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    const updatedStage = await codeAcademyApi.updateStageNotes(9, 12, '  Tightened intro  ')
+    assert.equal(calls[0].url, '/api/codeacademy/workflows/9/stages/12')
+    assert.equal(calls[0].method, 'PATCH')
+    assert.deepEqual(JSON.parse(calls[0].body ?? '{}'), {
+      notes: 'Tightened intro',
+      actor_type: 'human',
+      actor_name: 'Local user',
+    })
+    assert.equal(updatedStage.notes, 'Tightened intro')
+
+    calls.length = 0
+    responder = (url) => {
+      if (url.includes('offset=0')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 1,
+                workflow_instance_id: 9,
+                stage_instance_id: null,
+                event_type: 'workflow_created',
+                actor_type: 'system',
+                actor_name: null,
+                message: 'Created',
+                created_at: '2026-12-28T10:00:00Z',
+              },
+            ],
+            total: 2,
+            limit: 200,
+            offset: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 2,
+              workflow_instance_id: 9,
+              stage_instance_id: 12,
+              event_type: 'stage_notes_updated',
+              actor_type: 'human',
+              actor_name: 'Local user',
+              message: 'Notes updated',
+              created_at: '2026-12-28T10:05:00Z',
+            },
+          ],
+          total: 2,
+          limit: 200,
+          offset: 1,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    const activity = await codeAcademyApi.listAllWorkflowActivity(9)
+    assert.equal(calls.length, 2)
+    assert.equal(calls[0].url, '/api/codeacademy/workflows/9/activity?limit=200&offset=0')
+    assert.equal(calls[1].url, '/api/codeacademy/workflows/9/activity?limit=200&offset=1')
+    assert.deepEqual(
+      activity.map((ev) => ev.event_type),
+      ['workflow_created', 'stage_notes_updated'],
+    )
+
+    // Real-mode error propagation: never swallow backend errors or substitute mock data.
+    responder = () =>
+      new Response(JSON.stringify({ code: 'service_down', detail: 'Database offline' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    await assert.rejects(
+      () => codeAcademyApi.listAllTopics(),
+      (err: unknown) => err instanceof ApiError && err.status === 503 && err.message === 'Database offline',
+    )
+    await assert.rejects(
+      () => codeAcademyApi.listAllWorkflowTemplates({ isActive: true }),
+      (err: unknown) => err instanceof ApiError && err.status === 503 && err.message === 'Database offline',
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('mock CodeAcademy API validates content topic moves, run timestamps, and records workflow activity events', async () => {
+  const handler = createMockApiHandler()
+
+  const topicA = await invoke(handler, 'POST', '/api/codeacademy/topics', {
+    title: 'Systems',
+    status: 'active',
+  })
+  const topicB = await invoke(handler, 'POST', '/api/codeacademy/topics', {
+    title: 'Compilers',
+    status: 'paused',
+  })
+  assert.equal(topicA.status, 201)
+  assert.equal(topicB.status, 201)
+  const topicAId = (topicA.body as { id: number }).id
+  const topicBId = (topicB.body as { id: number; status: string }).id
+  assert.equal((topicB.body as { status: string }).status, 'paused')
+
+  const pieceRes = await invoke(handler, 'POST', '/api/codeacademy/content-pieces', {
+    topic_id: topicAId,
+    title: 'Lexers 101',
+    content_type: 'long_form',
+    status: 'planned',
+  })
+  assert.equal(pieceRes.status, 201)
+  const pieceId = (pieceRes.body as { id: number }).id
+
+  // Reassigning content to a missing topic must return 404 (matching backend contract).
+  const missingMove = await invoke(handler, 'PATCH', `/api/codeacademy/content-pieces/${pieceId}`, {
+    topic_id: 999999,
+  })
+  assert.equal(missingMove.status, 404)
+
+  const validMove = await invoke(handler, 'PATCH', `/api/codeacademy/content-pieces/${pieceId}`, {
+    topic_id: topicBId,
+    status: 'in_production',
+  })
+  assert.equal(validMove.status, 200)
+  assert.equal((validMove.body as { topic_id: number }).topic_id, topicBId)
+  assert.equal((validMove.body as { status: string }).status, 'in_production')
+
+  // Production run timestamp validation (422).
+  const badRunCreate = await invoke(
+    handler,
+    'POST',
+    `/api/codeacademy/content-pieces/${pieceId}/production-runs`,
+    {
+      started_at: '2026-12-28T14:00:00Z',
+      completed_at: '2026-12-28T13:00:00Z',
+    },
+  )
+  assert.equal(badRunCreate.status, 422)
+
+  const runRes = await invoke(
+    handler,
+    'POST',
+    `/api/codeacademy/content-pieces/${pieceId}/production-runs`,
+    { status: 'pending', notes: 'Initial cut' },
+  )
+  assert.equal(runRes.status, 201)
+  const runId = (runRes.body as { id: number }).id
+
+  const badRunPatch = await invoke(handler, 'PATCH', `/api/codeacademy/production-runs/${runId}`, {
+    started_at: '2026-12-28T14:00:00Z',
+    completed_at: '2026-12-28T13:00:00Z',
+  })
+  assert.equal(badRunPatch.status, 422)
+
+  const runPatch = await invoke(handler, 'PATCH', `/api/codeacademy/production-runs/${runId}`, {
+    status: 'in_progress',
+    notes: 'Recording in progress',
+    started_at: '2026-12-28T12:00:00Z',
+  })
+  assert.equal(runPatch.status, 200)
+  assert.equal((runPatch.body as { status: string }).status, 'in_progress')
+
+  // Workflow activity logging & 404 check.
+  assert.equal((await invoke(handler, 'GET', '/api/codeacademy/workflows/999999/activity')).status, 404)
+
+  const templates = await invoke(handler, 'GET', '/api/codeacademy/workflow-templates?is_active=true')
+  const tplId = (templates.body as { items: Array<{ id: number }> }).items[0].id
+  const wfRes = await invoke(handler, 'POST', `/api/codeacademy/production-runs/${runId}/workflow`, {
+    template_id: tplId,
+  })
+  assert.equal(wfRes.status, 201)
+  const wf = wfRes.body as { id: number; stage_instances: Array<{ id: number }> }
+  const firstStageId = wf.stage_instances[0].id
+
+  await invoke(handler, 'PATCH', `/api/codeacademy/workflows/${wf.id}/stages/${firstStageId}`, {
+    status: 'in_progress',
+    actor_type: 'human',
+    actor_name: 'Tester',
+  })
+  await invoke(handler, 'PATCH', `/api/codeacademy/workflows/${wf.id}/stages/${firstStageId}`, {
+    notes: 'Added code walkthrough examples',
+    actor_type: 'human',
+    actor_name: 'Tester',
+  })
+
+  const activityRes = await invoke(handler, 'GET', `/api/codeacademy/workflows/${wf.id}/activity`)
+  assert.equal(activityRes.status, 200)
+  const events = (activityRes.body as { items: Array<{ event_type: string; actor_name: string | null }> }).items
+  assert.deepEqual(
+    events.map((ev) => ev.event_type),
+    ['workflow_created', 'stage_status_changed', 'stage_notes_updated'],
+  )
+  assert.equal(events[1].actor_name, 'Tester')
+
+  // Deleting topicB cascades content, run, workflow, and activity events.
+  assert.equal((await invoke(handler, 'DELETE', `/api/codeacademy/topics/${topicBId}`)).status, 204)
+  assert.equal((await invoke(handler, 'GET', `/api/codeacademy/workflows/${wf.id}/activity`)).status, 404)
+})
+
 
 
 

@@ -5,6 +5,7 @@ import {
   adaptWorkflowStageInstance,
   resolveStageTransitionStatus,
   toBackendContentPayload,
+  toBackendProductionRunUpdatePayload,
   toBackendTopicPayload,
   type ContentPieceWriteInput,
   type ProductionRunCreateInput,
@@ -22,6 +23,7 @@ import type {
   ContentPiece,
   ProductionRun,
   Topic,
+  WorkflowActivityEvent,
   WorkflowInstance,
   WorkflowStage,
   WorkflowTemplate,
@@ -219,11 +221,12 @@ export const codeAcademyApi = {
     productionRunId: number,
     input: ProductionRunUpdateInput,
   ): Promise<ProductionRun> => {
+    const payload = toBackendProductionRunUpdatePayload(input)
     const run = await apiRequest<BackendProductionRun>(
       codeAcademyPath(`/production-runs/${productionRunId}`),
       {
         method: 'PATCH',
-        body: JSON.stringify(input),
+        body: JSON.stringify(payload),
       },
     )
     return adaptProductionRun(run, null)
@@ -307,4 +310,45 @@ export const codeAcademyApi = {
     )
     return adaptWorkflowStageInstance(updated)
   },
+
+  updateStageNotes: async (
+    workflowInstanceId: number,
+    stageId: number,
+    notes: string | null,
+    options: Omit<TransitionStageOptions, 'notes'> = {},
+  ): Promise<WorkflowStage> => {
+    const body: Record<string, unknown> = {
+      notes: typeof notes === 'string' ? notes.trim() || null : null,
+      actor_type: options.actorType ?? 'human',
+      actor_name: options.actorName ?? 'Local user',
+    }
+    if (options.message !== undefined && options.message !== null) body.message = options.message
+
+    const updated = await apiRequest<BackendWorkflowStageInstance>(
+      codeAcademyPath(`/workflows/${workflowInstanceId}/stages/${stageId}`),
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      },
+    )
+    return adaptWorkflowStageInstance(updated)
+  },
+
+  listWorkflowActivity: (
+    workflowInstanceId: number,
+    params: { limit?: number; offset?: number } = {},
+  ) => {
+    const query = buildQuery({
+      limit: params.limit ?? DEFAULT_PAGE_LIMIT,
+      offset: params.offset ?? 0,
+    })
+    return apiRequest<PaginatedResponse<WorkflowActivityEvent>>(
+      codeAcademyPath(`/workflows/${workflowInstanceId}/activity${query}`),
+    )
+  },
+
+  listAllWorkflowActivity: (workflowInstanceId: number) =>
+    fetchAllPages((limit, offset) =>
+      codeAcademyApi.listWorkflowActivity(workflowInstanceId, { limit, offset }),
+    ),
 }

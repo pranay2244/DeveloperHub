@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowUpRight, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
+import { ArrowUpRight, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react'
 import { PageHeader } from '../components/layout/PageHeader'
 import { CustomSelect } from '../components/ui/SelectControls'
-import { EmptyState, MetricCard, Panel } from '../components/ui/UiPrimitives'
+import { EmptyState, MetricCard, Modal, Panel } from '../components/ui/UiPrimitives'
 import {
+  CONTENT_STATUS_OPTIONS,
+  PRODUCTION_RUN_STATUS_OPTIONS,
+  computeWorkflowProgress,
   getAvailableStageActions,
   getIncompletePrerequisites,
+  withCurrentOption,
+  type ProductionRunUpdateInput,
 } from '../services/codeAcademyAdapter.ts'
 import type {
   CodeAcademyStageAction,
@@ -14,30 +19,64 @@ import type {
   ProductionRun,
   RouteState,
   Topic,
+  WorkflowActivityEvent,
   WorkflowStage,
   WorkflowTemplate,
 } from '../types/domain'
 
-const CONTENT_STATUSES = [
-  'idea',
-  'planned',
-  'in_production',
-  'completed',
-  'published',
-  'archived',
-] as const
+function formatTimestamp(value: string | null | undefined): string {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleString(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  })
+}
+
+function toDatetimeLocalValue(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`
+}
+
+function fromDatetimeLocalValue(localValue: string): string | null {
+  const trimmed = localValue.trim()
+  if (!trimmed) return null
+  const parsed = new Date(trimmed)
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error('Please enter a valid date and time.')
+  }
+  return parsed.toISOString()
+}
 
 export function CodeAcademyPage({
   view,
   topics,
   content,
+  isLoadingData = false,
+  topicsError = '',
+  contentError = '',
   selectedContentId,
   runs,
   isLoadingRuns = false,
   runsError = '',
+  runsActionError = '',
   workflowTemplates = [],
+  workflowTemplatesError = '',
+  workflowActivity = [],
+  isLoadingWorkflowActivity = false,
+  workflowActivityError = '',
+  isCreatingRun = false,
+  isUpdatingRun = false,
   isCreatingWorkflow = false,
+  updatingStageId = null,
   onNavigate,
+  onRetryData,
   onNewTopic,
   onEditTopic,
   onDeleteTopic,
@@ -46,20 +85,36 @@ export function CodeAcademyPage({
   onDeleteContent,
   onLoadRuns,
   onCreateRun,
+  onUpdateRun,
   onCreateWorkflow,
   onStageAction,
+  onUpdateStageNotes,
+  onLoadWorkflowActivity,
+  onDismissRunsActionError,
   onClearSelectedRun,
 }: {
   view: CodeAcademyView
   topics: Topic[]
   content: ContentPiece[]
+  isLoadingData?: boolean
+  topicsError?: string
+  contentError?: string
   selectedContentId: number | null
   runs: ProductionRun[]
   isLoadingRuns?: boolean
   runsError?: string
+  runsActionError?: string
   workflowTemplates?: WorkflowTemplate[]
+  workflowTemplatesError?: string
+  workflowActivity?: WorkflowActivityEvent[]
+  isLoadingWorkflowActivity?: boolean
+  workflowActivityError?: string
+  isCreatingRun?: boolean
+  isUpdatingRun?: boolean
   isCreatingWorkflow?: boolean
+  updatingStageId?: number | null
   onNavigate: (next: RouteState) => void
+  onRetryData?: () => void
   onNewTopic: () => void
   onEditTopic: (topic: Topic) => void
   onDeleteTopic: (topic: Topic) => void
@@ -67,31 +122,84 @@ export function CodeAcademyPage({
   onEditContent: (piece: ContentPiece) => void
   onDeleteContent?: (piece: ContentPiece) => void
   onLoadRuns: (contentId: number) => void
-  onCreateRun: (contentId: number) => void
+  onCreateRun: (contentId: number, options?: { navigateToRuns?: boolean }) => void
+  onUpdateRun?: (runId: number, input: ProductionRunUpdateInput) => Promise<void>
   onCreateWorkflow?: (runId: number, templateId: number) => void
   onStageAction: (
     workflowInstanceId: number,
     stage: WorkflowStage,
     action: CodeAcademyStageAction,
   ) => void
+  onUpdateStageNotes?: (
+    workflowInstanceId: number,
+    stageId: number,
+    notes: string | null,
+  ) => Promise<void>
+  onLoadWorkflowActivity?: (workflowInstanceId: number) => void
+  onDismissRunsActionError?: () => void
   onClearSelectedRun: () => void
 }) {
   const [search, setSearch] = useState('')
+  const [contentSearch, setContentSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
+  const [topicFilter, setTopicFilter] = useState('all')
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null)
   const [selectedTemplateId, setSelectedTemplateId] = useState('')
 
+  const [editingRun, setEditingRun] = useState<ProductionRun | null>(null)
+  const [runForm, setRunForm] = useState({
+    status: 'pending',
+    notes: '',
+    started_at: '',
+    completed_at: '',
+  })
+  const [runFormError, setRunFormError] = useState('')
+
+  const [editingStageNotesId, setEditingStageNotesId] = useState<number | null>(null)
+  const [stageNotesDraft, setStageNotesDraft] = useState('')
+  const [stageNotesError, setStageNotesError] = useState('')
+
   const filteredTopics = topics.filter((topic) =>
-    `${topic.title} ${topic.description || ''}`.toLowerCase().includes(search.toLowerCase()),
+    `${topic.title} ${topic.description || ''} ${topic.status}`
+      .toLowerCase()
+      .includes(search.toLowerCase()),
   )
-  const filteredContent = content.filter(
-    (item) => statusFilter === 'all' || item.status === statusFilter,
-  )
+  const filteredContent = content.filter((item) => {
+    if (statusFilter !== 'all' && item.status !== statusFilter) return false
+    if (topicFilter !== 'all' && String(item.topic_id) !== topicFilter) return false
+    if (contentSearch.trim()) {
+      const topicTitle = topics.find((t) => t.id === item.topic_id)?.title ?? ''
+      const haystack = `${item.title} ${item.description || ''} ${topicTitle}`.toLowerCase()
+      if (!haystack.includes(contentSearch.trim().toLowerCase())) return false
+    }
+    return true
+  })
   const inProductionCount = content.filter((item) => item.status === 'in_production').length
   const publishedCount = content.filter((item) => item.status === 'published').length
   const selectedContent = content.find((item) => item.id === selectedContentId) ?? null
   const activeRun =
     runs.find((run) => run.id === selectedRunId) ?? runs[runs.length - 1] ?? null
+  const activeWorkflow = activeRun?.workflow_instance ?? null
+  const activeWorkflowId = activeWorkflow?.id ?? null
+
+  useEffect(() => {
+    setSelectedRunId(null)
+    setEditingStageNotesId(null)
+    setStageNotesError('')
+  }, [selectedContentId])
+
+  useEffect(() => {
+    setEditingStageNotesId(null)
+    setStageNotesError('')
+  }, [activeRun?.id])
+
+  useEffect(() => {
+    if (view === 'runs' && activeWorkflowId !== null && onLoadWorkflowActivity) {
+      onLoadWorkflowActivity(activeWorkflowId)
+    }
+    // Intentionally trigger only when switching view or active workflow ID.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, activeWorkflowId])
 
   const sortedTemplates = useMemo(() => {
     if (!selectedContent) return workflowTemplates
@@ -114,6 +222,50 @@ export function CodeAcademyPage({
     }
   }, [sortedTemplates, selectedTemplateId])
 
+  const openEditRun = (run: ProductionRun) => {
+    setEditingRun(run)
+    setRunForm({
+      status: run.status,
+      notes: run.notes ?? '',
+      started_at: toDatetimeLocalValue(run.started_at),
+      completed_at: toDatetimeLocalValue(run.completed_at),
+    })
+    setRunFormError('')
+  }
+
+  const handleSaveRun = async () => {
+    if (!editingRun || !onUpdateRun || isUpdatingRun) return
+    setRunFormError('')
+    try {
+      const startedAt = fromDatetimeLocalValue(runForm.started_at)
+      const completedAt = fromDatetimeLocalValue(runForm.completed_at)
+      if (startedAt && completedAt && new Date(completedAt).getTime() < new Date(startedAt).getTime()) {
+        setRunFormError('Completed time cannot be earlier than started time.')
+        return
+      }
+      await onUpdateRun(editingRun.id, {
+        status: runForm.status,
+        notes: runForm.notes.trim() || null,
+        started_at: startedAt,
+        completed_at: completedAt,
+      })
+      setEditingRun(null)
+    } catch (err) {
+      setRunFormError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleSaveStageNotes = async (workflowInstanceId: number, stageId: number) => {
+    if (!onUpdateStageNotes || updatingStageId !== null) return
+    setStageNotesError('')
+    try {
+      await onUpdateStageNotes(workflowInstanceId, stageId, stageNotesDraft.trim() || null)
+      setEditingStageNotesId(null)
+    } catch (err) {
+      setStageNotesError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   if (view === 'topics') {
     return (
       <div className="page-stack">
@@ -121,11 +273,34 @@ export function CodeAcademyPage({
           title="Topics"
           meta={`CodeAcademy · ${topics.length} topics`}
           actions={
-            <button type="button" className="btn btn-primary" onClick={onNewTopic}>
-              <Plus size={14} /> New topic
-            </button>
+            <>
+              {onRetryData ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={isLoadingData}
+                  onClick={onRetryData}
+                >
+                  <RefreshCw size={14} /> Refresh
+                </button>
+              ) : null}
+              <button type="button" className="btn btn-primary" onClick={onNewTopic}>
+                <Plus size={14} /> New topic
+              </button>
+            </>
           }
         />
+
+        {topicsError ? (
+          <div className="inline-notice notice-error" role="alert">
+            <span>Could not load topics: {topicsError}</span>
+            {onRetryData ? (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={onRetryData}>
+                Retry
+              </button>
+            ) : null}
+          </div>
+        ) : null}
 
         <div className="toolbar-row">
           <label className="search-input">
@@ -139,7 +314,24 @@ export function CodeAcademyPage({
         </div>
 
         <Panel flush>
-          {filteredTopics.length ? (
+          {isLoadingData && !topics.length ? (
+            <EmptyState
+              title="Loading topics"
+              description="Fetching topics from the CodeAcademy backend."
+            />
+          ) : topicsError && !topics.length ? (
+            <EmptyState
+              title="Could not load topics"
+              description={topicsError}
+              action={
+                onRetryData ? (
+                  <button type="button" className="btn btn-primary" onClick={onRetryData}>
+                    <RefreshCw size={14} /> Retry
+                  </button>
+                ) : undefined
+              }
+            />
+          ) : filteredTopics.length ? (
             <div className="table-scroll">
               <table className="data-table">
                 <thead>
@@ -158,7 +350,7 @@ export function CodeAcademyPage({
                       <tr key={topic.id}>
                         <td className="cell-strong">{topic.title}</td>
                         <td className="muted-cell">{topic.description || 'No description yet.'}</td>
-                        <td className="muted-cell">{topic.status}</td>
+                        <td className="muted-cell">{topic.status.replace('_', ' ')}</td>
                         <td className="num tabular">{count}</td>
                         <td className="num">
                           <div className="row-actions row-actions-end">
@@ -209,24 +401,78 @@ export function CodeAcademyPage({
   }
 
   if (view === 'content') {
+    const hasContentError = Boolean(contentError)
+    const hasTopicError = Boolean(topicsError)
     return (
       <div className="page-stack">
         <PageHeader
           title="Content"
           meta={`CodeAcademy · ${content.length} pieces`}
           actions={
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={!topics.length}
-              onClick={onNewContent}
-            >
-              <Plus size={14} /> New content
-            </button>
+            <>
+              {onRetryData ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={isLoadingData}
+                  onClick={onRetryData}
+                >
+                  <RefreshCw size={14} /> Refresh
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!topics.length}
+                onClick={onNewContent}
+              >
+                <Plus size={14} /> New content
+              </button>
+            </>
           }
         />
 
+        {hasContentError || hasTopicError ? (
+          <div className="inline-notice notice-error" role="alert">
+            <span>
+              {hasContentError ? `Could not load content: ${contentError}` : ''}
+              {hasContentError && hasTopicError ? ' · ' : ''}
+              {hasTopicError ? `Could not load topics: ${topicsError}` : ''}
+            </span>
+            {onRetryData ? (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={onRetryData}>
+                Retry
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="toolbar-row">
+          <label className="search-input">
+            <Search size={14} />
+            <input
+              placeholder="Search content"
+              value={contentSearch}
+              onChange={(event) => setContentSearch(event.target.value)}
+            />
+          </label>
+          <div className="filter-control">
+            <CustomSelect
+              id="content-topic-filter"
+              ariaLabel="Filter content by topic"
+              compact
+              prefixLabel="Topic:"
+              value={topicFilter}
+              onChange={setTopicFilter}
+              options={[
+                { value: 'all', label: 'All topics' },
+                ...topics.map((topic) => ({
+                  value: String(topic.id),
+                  label: topic.title,
+                })),
+              ]}
+            />
+          </div>
           <div className="filter-control">
             <CustomSelect
               id="content-status-filter"
@@ -237,7 +483,7 @@ export function CodeAcademyPage({
               onChange={setStatusFilter}
               options={[
                 { value: 'all', label: 'All statuses' },
-                ...CONTENT_STATUSES.map((status) => ({
+                ...CONTENT_STATUS_OPTIONS.map((status) => ({
                   value: status,
                   label: status.replace('_', ' '),
                 })),
@@ -247,7 +493,24 @@ export function CodeAcademyPage({
         </div>
 
         <Panel flush>
-          {filteredContent.length ? (
+          {isLoadingData && !content.length ? (
+            <EmptyState
+              title="Loading content pieces"
+              description="Fetching content pieces from the CodeAcademy backend."
+            />
+          ) : hasContentError && !content.length ? (
+            <EmptyState
+              title="Could not load content pieces"
+              description={contentError}
+              action={
+                onRetryData ? (
+                  <button type="button" className="btn btn-primary" onClick={onRetryData}>
+                    <RefreshCw size={14} /> Retry
+                  </button>
+                ) : undefined
+              }
+            />
+          ) : filteredContent.length ? (
             <div className="table-scroll">
               <table className="data-table">
                 <thead>
@@ -261,71 +524,90 @@ export function CodeAcademyPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredContent.map((item) => (
-                    <tr key={item.id}>
-                      <td className="cell-strong">{item.title}</td>
-                      <td className="muted-cell">
-                        {topics.find((t) => t.id === item.topic_id)?.title || `Topic ${item.topic_id}`}
-                      </td>
-                      <td>{item.content_type.replace('_', ' ')}</td>
-                      <td className="num tabular">
-                        {item.target_duration_seconds ? `${item.target_duration_seconds}s` : '—'}
-                      </td>
-                      <td className="muted-cell">{item.status.replace('_', ' ')}</td>
-                      <td className="num">
-                        <div className="row-actions row-actions-end">
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            aria-label={`Edit ${item.title}`}
-                            onClick={() => onEditContent(item)}
-                          >
-                            <Pencil size={13} />
-                          </button>
-                          {onDeleteContent ? (
+                  {filteredContent.map((item) => {
+                    const topic = topics.find((t) => t.id === item.topic_id)
+                    return (
+                      <tr key={item.id}>
+                        <td>
+                          <div className="cell-strong">{item.title}</div>
+                          {item.description ? (
+                            <div className="muted-cell">{item.description}</div>
+                          ) : null}
+                        </td>
+                        <td className="muted-cell">
+                          {topic?.title || `Topic #${item.topic_id}`}
+                        </td>
+                        <td>{item.content_type.replace('_', ' ')}</td>
+                        <td className="num tabular">
+                          {item.target_duration_seconds ? `${item.target_duration_seconds}s` : '—'}
+                        </td>
+                        <td className="muted-cell">{item.status.replace('_', ' ')}</td>
+                        <td className="num">
+                          <div className="row-actions row-actions-end">
                             <button
                               type="button"
-                              className="icon-btn danger"
-                              aria-label={`Delete ${item.title}`}
-                              onClick={() => onDeleteContent(item)}
+                              className="icon-btn"
+                              aria-label={`Edit ${item.title}`}
+                              onClick={() => onEditContent(item)}
                             >
-                              <Trash2 size={13} />
+                              <Pencil size={13} />
                             </button>
-                          ) : null}
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => {
-                              onLoadRuns(item.id)
-                              onNavigate({ section: 'service', service: 'codeacademy', view: 'runs' })
-                            }}
-                          >
-                            Runs
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            onClick={() => {
-                              onCreateRun(item.id)
-                              onNavigate({ section: 'service', service: 'codeacademy', view: 'runs' })
-                            }}
-                          >
-                            Start run
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                            {onDeleteContent ? (
+                              <button
+                                type="button"
+                                className="icon-btn danger"
+                                aria-label={`Delete ${item.title}`}
+                                onClick={() => onDeleteContent(item)}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => {
+                                onLoadRuns(item.id)
+                                onNavigate({ section: 'service', service: 'codeacademy', view: 'runs' })
+                              }}
+                            >
+                              Runs
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={isCreatingRun}
+                              onClick={() => onCreateRun(item.id, { navigateToRuns: true })}
+                            >
+                              {isCreatingRun ? 'Starting…' : 'Start run'}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
           ) : (
             <EmptyState
-              title="No content pieces"
+              title={content.length ? 'No matching content pieces' : 'No content pieces yet'}
               description={
-                topics.length
-                  ? 'Add a content piece or change the active status filter.'
-                  : 'Create a topic first before adding content.'
+                content.length
+                  ? 'Try adjusting your search, topic, or status filter.'
+                  : topics.length
+                    ? 'Add a content piece linked to an existing topic.'
+                    : 'Create a topic first before adding content.'
+              }
+              action={
+                !content.length && topics.length ? (
+                  <button type="button" className="btn btn-primary" onClick={onNewContent}>
+                    <Plus size={14} /> New content
+                  </button>
+                ) : !content.length && !topics.length ? (
+                  <button type="button" className="btn btn-primary" onClick={onNewTopic}>
+                    <Plus size={14} /> New topic
+                  </button>
+                ) : undefined
               }
             />
           )}
@@ -335,7 +617,12 @@ export function CodeAcademyPage({
   }
 
   if (view === 'runs') {
-    const activeWorkflow = activeRun?.workflow_instance ?? null
+    const progress = computeWorkflowProgress(activeWorkflow)
+    const progressBits: string[] = []
+    if (progress.inProgress) progressBits.push(`${progress.inProgress} in progress`)
+    if (progress.awaitingApproval) progressBits.push(`${progress.awaitingApproval} awaiting approval`)
+    if (progress.failed) progressBits.push(`${progress.failed} failed`)
+    if (progress.skipped) progressBits.push(`${progress.skipped} skipped`)
 
     return (
       <div className="page-stack">
@@ -351,10 +638,19 @@ export function CodeAcademyPage({
               <>
                 <button
                   type="button"
+                  className="btn btn-secondary"
+                  disabled={isLoadingRuns}
+                  onClick={() => onLoadRuns(selectedContent.id)}
+                >
+                  <RefreshCw size={14} /> Refresh
+                </button>
+                <button
+                  type="button"
                   className="btn btn-primary"
+                  disabled={isCreatingRun}
                   onClick={() => onCreateRun(selectedContent.id)}
                 >
-                  <Plus size={14} /> Start new run
+                  <Plus size={14} /> {isCreatingRun ? 'Starting…' : 'Start new run'}
                 </button>
                 <button
                   type="button"
@@ -365,16 +661,55 @@ export function CodeAcademyPage({
                   <X size={15} />
                 </button>
               </>
+            ) : onRetryData ? (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={isLoadingData}
+                onClick={onRetryData}
+              >
+                <RefreshCw size={14} /> Refresh
+              </button>
             ) : undefined
           }
         />
 
+        {contentError ? (
+          <div className="inline-notice notice-error" role="alert">
+            <span>Could not load content pieces: {contentError}</span>
+            {onRetryData ? (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={onRetryData}>
+                Retry
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {runsActionError ? (
+          <div className="inline-notice notice-error" role="alert">
+            <span>{runsActionError}</span>
+            {onDismissRunsActionError ? (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Dismiss run error"
+                onClick={onDismissRunsActionError}
+              >
+                <X size={14} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="two-col-grid runs-layout">
           <Panel title="Content pieces" meta={`${content.length} available`} flush>
-            {content.length ? (
+            {isLoadingData && !content.length ? (
+              <EmptyState title="Loading content pieces" />
+            ) : content.length ? (
               <div className="list-table">
                 {content.map((item) => {
                   const active = item.id === selectedContentId
+                  const topicTitle = topics.find((t) => t.id === item.topic_id)?.title
                   return (
                     <button
                       key={item.id}
@@ -385,6 +720,7 @@ export function CodeAcademyPage({
                       <div className="list-row-main">
                         <span className="list-row-title">{item.title}</span>
                         <span className="list-row-meta">
+                          {topicTitle ? `${topicTitle} · ` : ''}
                           {item.content_type.replace('_', ' ')} · {item.status.replace('_', ' ')}
                         </span>
                       </div>
@@ -393,7 +729,10 @@ export function CodeAcademyPage({
                 })}
               </div>
             ) : (
-              <EmptyState title="No content pieces yet." />
+              <EmptyState
+                title="No content pieces yet."
+                description="Create a topic and content piece before starting runs."
+              />
             )}
           </Panel>
 
@@ -413,7 +752,19 @@ export function CodeAcademyPage({
                 description="Fetching runs and workflow instances from the backend."
               />
             ) : runsError ? (
-              <EmptyState title="Could not load production runs" description={runsError} />
+              <EmptyState
+                title="Could not load production runs"
+                description={runsError}
+                action={
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => onLoadRuns(selectedContent.id)}
+                  >
+                    <RefreshCw size={14} /> Retry
+                  </button>
+                }
+              />
             ) : !runs.length ? (
               <EmptyState
                 title="No production runs yet"
@@ -422,9 +773,10 @@ export function CodeAcademyPage({
                   <button
                     type="button"
                     className="btn btn-primary"
+                    disabled={isCreatingRun}
                     onClick={() => onCreateRun(selectedContent.id)}
                   >
-                    <Plus size={14} /> Start run
+                    <Plus size={14} /> {isCreatingRun ? 'Starting…' : 'Start run'}
                   </button>
                 }
               />
@@ -433,8 +785,7 @@ export function CodeAcademyPage({
                 <div className="run-tabs" role="tablist" aria-label="Production runs">
                   {runs.map((run) => {
                     const isSelected = run.id === activeRun.id
-                    const stages = run.workflow_instance?.stages ?? []
-                    const completedStages = stages.filter((s) => s.status === 'completed').length
+                    const runProgress = computeWorkflowProgress(run.workflow_instance)
                     return (
                       <button
                         key={run.id}
@@ -449,7 +800,9 @@ export function CodeAcademyPage({
                           {run.status.replace('_', ' ')}
                         </span>
                         <span className="run-tab-count tabular">
-                          {run.workflow_instance ? `${completedStages}/${stages.length}` : '—'}
+                          {run.workflow_instance
+                            ? `${runProgress.completed}/${runProgress.total}`
+                            : '—'}
                         </span>
                       </button>
                     )
@@ -462,108 +815,367 @@ export function CodeAcademyPage({
                   aria-label={`Run #${activeRun.run_number} stages`}
                 >
                   <div className="run-block-head">
-                    <strong className="tabular">
-                      Run #{activeRun.run_number}
-                      {activeWorkflow
-                        ? ` · ${activeWorkflow.template_name} (v${activeWorkflow.template_version})`
-                        : ''}
-                    </strong>
-                    <span className={`run-status-badge run-status-${activeRun.status}`}>
-                      {activeRun.status.replace('_', ' ')}
-                    </span>
+                    <div>
+                      <strong className="tabular">
+                        Run #{activeRun.run_number}
+                        {activeWorkflow
+                          ? ` · ${activeWorkflow.template_name} (v${activeWorkflow.template_version})`
+                          : ''}
+                      </strong>
+                      <div className="muted-cell">
+                        Created {formatTimestamp(activeRun.created_at)}
+                        {activeRun.started_at
+                          ? ` · Started ${formatTimestamp(activeRun.started_at)}`
+                          : ''}
+                        {activeRun.completed_at
+                          ? ` · Completed ${formatTimestamp(activeRun.completed_at)}`
+                          : ''}
+                      </div>
+                      {activeRun.notes ? <div className="muted-cell">{activeRun.notes}</div> : null}
+                    </div>
+                    <div className="row-actions">
+                      <span className={`run-status-badge run-status-${activeRun.status}`}>
+                        {activeRun.status.replace('_', ' ')}
+                      </span>
+                      {onUpdateRun ? (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={isUpdatingRun}
+                          onClick={() => openEditRun(activeRun)}
+                        >
+                          <Pencil size={12} /> Edit run
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
+
                   {!activeWorkflow ? (
-                    <EmptyState
-                      title="No workflow attached to this run"
-                      description={
-                        sortedTemplates.length
-                          ? 'Choose an active workflow template to initialize stages for this run.'
-                          : 'No active workflow templates are available yet. Create a template on the backend first.'
-                      }
-                      action={
-                        sortedTemplates.length && onCreateWorkflow ? (
-                          <div className="row-actions">
-                            <CustomSelect
-                              id="workflow-template-select"
-                              ariaLabel="Select workflow template"
-                              compact
-                              value={selectedTemplateId}
-                              onChange={setSelectedTemplateId}
-                              options={sortedTemplates.map((tpl) => ({
-                                value: String(tpl.id),
-                                label: `${tpl.name} (${tpl.content_type.replace('_', ' ')}, v${tpl.version})`,
-                              }))}
-                            />
+                    workflowTemplatesError ? (
+                      <EmptyState
+                        title="Could not load workflow templates"
+                        description={workflowTemplatesError}
+                        action={
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => onLoadRuns(selectedContent.id)}
+                          >
+                            <RefreshCw size={14} /> Retry
+                          </button>
+                        }
+                      />
+                    ) : (
+                      <EmptyState
+                        title="No workflow attached to this run"
+                        description={
+                          sortedTemplates.length
+                            ? 'Choose an active workflow template to initialize stages for this run.'
+                            : 'No active workflow templates are available yet. Create a template on the backend first.'
+                        }
+                        action={
+                          sortedTemplates.length && onCreateWorkflow ? (
+                            <div className="row-actions">
+                              <CustomSelect
+                                id="workflow-template-select"
+                                ariaLabel="Select workflow template"
+                                compact
+                                value={selectedTemplateId}
+                                onChange={setSelectedTemplateId}
+                                options={sortedTemplates.map((tpl) => ({
+                                  value: String(tpl.id),
+                                  label: `${tpl.name} (${tpl.content_type.replace('_', ' ')}, v${tpl.version})`,
+                                }))}
+                              />
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                disabled={!selectedTemplateId || isCreatingWorkflow}
+                                onClick={() =>
+                                  onCreateWorkflow(activeRun.id, Number(selectedTemplateId))
+                                }
+                              >
+                                {isCreatingWorkflow ? 'Creating…' : 'Create workflow'}
+                              </button>
+                            </div>
+                          ) : undefined
+                        }
+                      />
+                    )
+                  ) : (
+                    <>
+                      <div className="list-table">
+                        <div className="list-row">
+                          <div className="list-row-main">
+                            <span className="list-row-title">
+                              Workflow status: {activeWorkflow.status.replace('_', ' ')}
+                            </span>
+                            <span className="list-row-meta tabular">
+                              {progress.completed}/{progress.total} stages completed (
+                              {progress.percent}%)
+                              {progressBits.length ? ` · ${progressBits.join(' · ')}` : ''}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {!activeWorkflow.stages.length ? (
+                        <EmptyState
+                          title="Workflow has no stages"
+                          description={`Template "${activeWorkflow.template_name}" contains no stage instances.`}
+                        />
+                      ) : (
+                        <div className="list-table">
+                          {activeWorkflow.stages.map((stage) => {
+                            const actions = getAvailableStageActions(stage)
+                            const incompletePrereqs = getIncompletePrerequisites(
+                              stage,
+                              activeWorkflow.stages,
+                            )
+                            const isStageBusy = updatingStageId === stage.id
+                            const isEditingNotes = editingStageNotesId === stage.id
+                            const flags: string[] = []
+                            if (stage.execution_type) {
+                              flags.push(stage.execution_type.replace('_', ' '))
+                            }
+                            if (stage.requires_approval) flags.push('Approval required')
+                            if (stage.is_required === false) flags.push('Optional')
+                            if (incompletePrereqs.length) {
+                              flags.push(
+                                `Waiting on: ${incompletePrereqs
+                                  .map((entry) => entry.name)
+                                  .join(', ')}`,
+                              )
+                            }
+                            return (
+                              <div key={stage.id} className="list-row">
+                                <div className="list-row-main">
+                                  <span className="list-row-title">{stage.name}</span>
+                                  <span
+                                    className={`list-row-meta run-stage-status run-status-${stage.status}`}
+                                  >
+                                    {stage.status.replace('_', ' ')}
+                                    {flags.length ? ` · ${flags.join(' · ')}` : ''}
+                                  </span>
+                                  {stage.completion_criteria ? (
+                                    <span className="list-row-meta">
+                                      Criteria: {stage.completion_criteria}
+                                    </span>
+                                  ) : null}
+                                  {isEditingNotes ? (
+                                    <div className="form-field">
+                                      <textarea
+                                        rows={2}
+                                        aria-label={`Notes for ${stage.name}`}
+                                        value={stageNotesDraft}
+                                        onChange={(e) => setStageNotesDraft(e.target.value)}
+                                        placeholder="Add stage notes"
+                                      />
+                                      {stageNotesError ? (
+                                        <span className="muted-cell" role="alert">
+                                          {stageNotesError}
+                                        </span>
+                                      ) : null}
+                                      <div className="row-actions">
+                                        <button
+                                          type="button"
+                                          className="btn btn-primary btn-sm"
+                                          disabled={updatingStageId !== null}
+                                          onClick={() =>
+                                            void handleSaveStageNotes(activeWorkflow.id, stage.id)
+                                          }
+                                        >
+                                          {isStageBusy ? 'Saving…' : 'Save notes'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn btn-secondary btn-sm"
+                                          disabled={isStageBusy}
+                                          onClick={() => {
+                                            setEditingStageNotesId(null)
+                                            setStageNotesError('')
+                                          }}
+                                        >
+                                          Cancel
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : stage.notes ? (
+                                    <span className="list-row-meta">Notes: {stage.notes}</span>
+                                  ) : null}
+                                </div>
+                                <div className="row-actions">
+                                  {onUpdateStageNotes && !isEditingNotes ? (
+                                    <button
+                                      type="button"
+                                      className="icon-btn"
+                                      aria-label={`Edit notes for ${stage.name}`}
+                                      disabled={updatingStageId !== null}
+                                      onClick={() => {
+                                        setEditingStageNotesId(stage.id)
+                                        setStageNotesDraft(stage.notes ?? '')
+                                        setStageNotesError('')
+                                      }}
+                                    >
+                                      <Pencil size={12} />
+                                    </button>
+                                  ) : null}
+                                  {actions.map((item) => (
+                                    <button
+                                      key={item.action}
+                                      type="button"
+                                      className={`btn btn-${item.variant} btn-sm`}
+                                      disabled={updatingStageId !== null}
+                                      onClick={() =>
+                                        onStageAction(activeWorkflow.id, stage, item.action)
+                                      }
+                                    >
+                                      {isStageBusy ? 'Saving…' : item.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+
+                      <div className="list-table">
+                        <div className="list-row">
+                          <div className="list-row-main">
+                            <span className="list-row-title">Workflow activity</span>
+                            <span className="list-row-meta">
+                              {isLoadingWorkflowActivity
+                                ? 'Loading activity history…'
+                                : `${workflowActivity.length} recorded events`}
+                            </span>
+                          </div>
+                          {onLoadWorkflowActivity ? (
                             <button
                               type="button"
-                              className="btn btn-primary btn-sm"
-                              disabled={!selectedTemplateId || isCreatingWorkflow}
-                              onClick={() =>
-                                onCreateWorkflow(activeRun.id, Number(selectedTemplateId))
-                              }
+                              className="btn btn-secondary btn-sm"
+                              disabled={isLoadingWorkflowActivity}
+                              onClick={() => onLoadWorkflowActivity(activeWorkflow.id)}
                             >
-                              {isCreatingWorkflow ? 'Creating…' : 'Create workflow'}
+                              <RefreshCw size={12} /> Refresh
                             </button>
-                          </div>
-                        ) : undefined
-                      }
-                    />
-                  ) : !activeWorkflow.stages.length ? (
-                    <EmptyState
-                      title="Workflow has no stages"
-                      description={`Template "${activeWorkflow.template_name}" contains no stage instances.`}
-                    />
-                  ) : (
-                    <div className="list-table">
-                      {activeWorkflow.stages.map((stage) => {
-                        const actions = getAvailableStageActions(stage)
-                        const incompletePrereqs = getIncompletePrerequisites(
-                          stage,
-                          activeWorkflow.stages,
-                        )
-                        const flags: string[] = []
-                        if (stage.requires_approval) flags.push('Approval required')
-                        if (stage.is_required === false) flags.push('Optional')
-                        if (incompletePrereqs.length) {
-                          flags.push(
-                            `Waiting on: ${incompletePrereqs.map((entry) => entry.name).join(', ')}`,
-                          )
-                        }
-                        return (
-                          <div key={stage.id} className="list-row">
+                          ) : null}
+                        </div>
+
+                        {workflowActivityError ? (
+                          <div className="list-row" role="alert">
                             <div className="list-row-main">
-                              <span className="list-row-title">{stage.name}</span>
-                              <span
-                                className={`list-row-meta run-stage-status run-status-${stage.status}`}
-                              >
-                                {stage.status.replace('_', ' ')}
-                                {flags.length ? ` · ${flags.join(' · ')}` : ''}
+                              <span className="list-row-title">Could not load activity</span>
+                              <span className="list-row-meta">{workflowActivityError}</span>
+                            </div>
+                          </div>
+                        ) : !isLoadingWorkflowActivity && !workflowActivity.length ? (
+                          <div className="list-row">
+                            <div className="list-row-main">
+                              <span className="list-row-meta">
+                                No activity events recorded yet for this workflow.
                               </span>
                             </div>
-                            <div className="row-actions">
-                              {actions.map((item) => (
-                                <button
-                                  key={item.action}
-                                  type="button"
-                                  className={`btn btn-${item.variant} btn-sm`}
-                                  onClick={() =>
-                                    onStageAction(activeWorkflow.id, stage, item.action)
-                                  }
-                                >
-                                  {item.label}
-                                </button>
-                              ))}
-                            </div>
                           </div>
-                        )
-                      })}
-                    </div>
+                        ) : (
+                          workflowActivity.map((event) => (
+                            <div key={event.id} className="list-row">
+                              <div className="list-row-main">
+                                <span className="list-row-title">{event.message}</span>
+                                <span className="list-row-meta">
+                                  {event.event_type.replace(/_/g, ' ')} ·{' '}
+                                  {event.actor_name || event.actor_type} ·{' '}
+                                  {formatTimestamp(event.created_at)}
+                                </span>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </>
                   )}
                 </div>
               </div>
             ) : null}
           </Panel>
         </div>
+
+        {editingRun ? (
+          <Modal
+            title={`Edit Run #${editingRun.run_number}`}
+            subtitle="Update production run status, timestamps, and notes."
+            onClose={() => {
+              if (!isUpdatingRun) setEditingRun(null)
+            }}
+          >
+            {runFormError ? (
+              <div className="inline-notice notice-error" role="alert">
+                <span>{runFormError}</span>
+              </div>
+            ) : null}
+            <div className="form-grid">
+              <div className="form-field form-span-2">
+                <span>Status</span>
+                <CustomSelect
+                  id="production-run-status-select"
+                  ariaLabel="Select production run status"
+                  value={runForm.status}
+                  onChange={(next) => setRunForm({ ...runForm, status: next })}
+                  options={withCurrentOption(PRODUCTION_RUN_STATUS_OPTIONS, editingRun.status).map(
+                    (status) => ({
+                      value: status,
+                      label: status.replace('_', ' '),
+                    }),
+                  )}
+                />
+              </div>
+              <label className="form-field">
+                <span>Started at</span>
+                <input
+                  type="datetime-local"
+                  value={runForm.started_at}
+                  onChange={(e) => setRunForm({ ...runForm, started_at: e.target.value })}
+                />
+              </label>
+              <label className="form-field">
+                <span>Completed at</span>
+                <input
+                  type="datetime-local"
+                  value={runForm.completed_at}
+                  onChange={(e) => setRunForm({ ...runForm, completed_at: e.target.value })}
+                />
+              </label>
+              <label className="form-field form-span-2">
+                <span>Notes</span>
+                <textarea
+                  rows={3}
+                  value={runForm.notes}
+                  onChange={(e) => setRunForm({ ...runForm, notes: e.target.value })}
+                  placeholder="Optional notes for this production run"
+                />
+              </label>
+            </div>
+            <div className="modal-actions">
+              <div className="modal-actions-spacer" />
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={isUpdatingRun}
+                onClick={() => setEditingRun(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={isUpdatingRun}
+                onClick={() => void handleSaveRun()}
+              >
+                {isUpdatingRun ? 'Saving…' : 'Save run'}
+              </button>
+            </div>
+          </Modal>
+        ) : null}
       </div>
     )
   }
@@ -575,6 +1187,16 @@ export function CodeAcademyPage({
         meta="Topics, content pieces and production workflows"
         actions={
           <>
+            {onRetryData ? (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={isLoadingData}
+                onClick={onRetryData}
+              >
+                <RefreshCw size={14} /> Refresh
+              </button>
+            ) : null}
             <button type="button" className="btn btn-secondary" onClick={onNewTopic}>
               <Plus size={14} /> Topic
             </button>
@@ -589,6 +1211,21 @@ export function CodeAcademyPage({
           </>
         }
       />
+
+      {topicsError || contentError ? (
+        <div className="inline-notice notice-error" role="alert">
+          <span>
+            {topicsError ? `Topics error: ${topicsError}` : ''}
+            {topicsError && contentError ? ' · ' : ''}
+            {contentError ? `Content error: ${contentError}` : ''}
+          </span>
+          {onRetryData ? (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onRetryData}>
+              Retry
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       <section className="kpi-grid kpi-grid-4">
         <MetricCard label="Topics" value={topics.length} accent="codeacademy" />
@@ -614,7 +1251,9 @@ export function CodeAcademyPage({
             </button>
           }
         >
-          {topics.length ? (
+          {isLoadingData && !topics.length ? (
+            <EmptyState title="Loading topics…" />
+          ) : topics.length ? (
             <div className="list-table">
               {topics.slice(0, 6).map((topic) => (
                 <div key={topic.id} className="list-row">
@@ -622,7 +1261,7 @@ export function CodeAcademyPage({
                     <span className="list-row-title">{topic.title}</span>
                     <span className="list-row-meta">{topic.description || 'No description'}</span>
                   </div>
-                  <span className="row-meta-right">{topic.status}</span>
+                  <span className="row-meta-right">{topic.status.replace('_', ' ')}</span>
                 </div>
               ))}
             </div>
@@ -647,7 +1286,9 @@ export function CodeAcademyPage({
             </button>
           }
         >
-          {content.length ? (
+          {isLoadingData && !content.length ? (
+            <EmptyState title="Loading content pieces…" />
+          ) : content.length ? (
             <div className="list-table">
               {content.slice(0, 6).map((item) => (
                 <div key={item.id} className="list-row">

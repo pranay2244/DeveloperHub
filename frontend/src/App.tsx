@@ -13,6 +13,12 @@ import { OverviewPage } from './pages/OverviewPage'
 import { healthApi } from './services/apiClient'
 import { isStatusOnlyUpdate, toBackendStatus } from './services/calendarAdapter.ts'
 import { calendarApi } from './services/calendarApi.ts'
+import {
+  CONTENT_STATUS_OPTIONS,
+  TOPIC_STATUS_OPTIONS,
+  withCurrentOption,
+  type ProductionRunUpdateInput,
+} from './services/codeAcademyAdapter.ts'
 import { codeAcademyApi } from './services/codeAcademyApi.ts'
 import { gameCutApi } from './services/gameCutApi.ts'
 import {
@@ -36,6 +42,7 @@ import type {
   ServiceId,
   ServiceState,
   Topic,
+  WorkflowActivityEvent,
   WorkflowStage,
   WorkflowTemplate,
 } from './types/domain'
@@ -76,6 +83,9 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([])
   const [topics, setTopics] = useState<Topic[]>([])
   const [content, setContent] = useState<ContentPiece[]>([])
+  const [topicsError, setTopicsError] = useState('')
+  const [contentError, setContentError] = useState('')
+  const [codeAcademyLoading, setCodeAcademyLoading] = useState(false)
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([])
   const [calendarLoading, setCalendarLoading] = useState(false)
   const [calendarError, setCalendarError] = useState('')
@@ -106,23 +116,39 @@ export default function App() {
   const [runs, setRuns] = useState<ProductionRun[]>([])
   const [runsLoading, setRunsLoading] = useState(false)
   const [runsError, setRunsError] = useState('')
+  const [runsActionError, setRunsActionError] = useState('')
   const [workflowTemplates, setWorkflowTemplates] = useState<WorkflowTemplate[]>([])
+  const [workflowTemplatesError, setWorkflowTemplatesError] = useState('')
+  const [workflowActivity, setWorkflowActivity] = useState<WorkflowActivityEvent[]>([])
+  const [workflowActivityLoading, setWorkflowActivityLoading] = useState(false)
+  const [workflowActivityError, setWorkflowActivityError] = useState('')
+  const [creatingRun, setCreatingRun] = useState(false)
+  const [updatingRun, setUpdatingRun] = useState(false)
   const [creatingWorkflow, setCreatingWorkflow] = useState(false)
+  const [updatingStageId, setUpdatingStageId] = useState<number | null>(null)
   const runsFetchSeqRef = useRef(0)
+  const activityFetchSeqRef = useRef(0)
 
   const [modal, setModal] = useState<'topic' | 'content' | null>(null)
   const [editingTopic, setEditingTopic] = useState<Topic | null>(null)
   const [editingContent, setEditingContent] = useState<ContentPiece | null>(null)
   const [topicToDelete, setTopicToDelete] = useState<Topic | null>(null)
   const [contentToDelete, setContentToDelete] = useState<ContentPiece | null>(null)
+  const [savingTopic, setSavingTopic] = useState(false)
+  const [savingContent, setSavingContent] = useState(false)
+  const [deletingTopic, setDeletingTopic] = useState(false)
+  const [deletingContent, setDeletingContent] = useState(false)
+  const [topicModalError, setTopicModalError] = useState('')
+  const [contentModalError, setContentModalError] = useState('')
 
-  const [topicForm, setTopicForm] = useState({ title: '', description: '' })
+  const [topicForm, setTopicForm] = useState({ title: '', description: '', status: 'active' })
   const [contentForm, setContentForm] = useState({
     title: '',
     description: '',
     topic_id: '',
     content_type: 'long_form',
     target_duration_seconds: '',
+    status: 'idea',
   })
 
   const navigate = useCallback((next: RouteState) => {
@@ -179,6 +205,7 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     setIsRefreshing(true)
+    setCodeAcademyLoading(true)
     setError('')
     try {
       const [healthResult, recordingsResult, gamesResult, topicsResult, contentResult] =
@@ -225,8 +252,25 @@ export default function App() {
       }
 
       if (recordingsResult.status === 'fulfilled') setRecordings(recordingsResult.value)
-      if (topicsResult.status === 'fulfilled') setTopics(topicsResult.value)
-      if (contentResult.status === 'fulfilled') setContent(contentResult.value)
+
+      if (topicsResult.status === 'fulfilled') {
+        setTopics(topicsResult.value)
+        setTopicsError('')
+      } else {
+        const reason = topicsResult.reason
+        setTopicsError(reason instanceof Error ? reason.message : 'Could not load topics.')
+      }
+
+      if (contentResult.status === 'fulfilled') {
+        setContent(contentResult.value)
+        setContentError('')
+        setSelectedContentId((prev) =>
+          prev !== null && contentResult.value.some((item) => item.id === prev) ? prev : null,
+        )
+      } else {
+        const reason = contentResult.reason
+        setContentError(reason instanceof Error ? reason.message : 'Could not load content pieces.')
+      }
 
       if (degradedMessage) {
         setError(degradedMessage)
@@ -242,6 +286,7 @@ export default function App() {
       setCalendarRefreshKey((prev) => prev + 1)
     } finally {
       setIsRefreshing(false)
+      setCodeAcademyLoading(false)
     }
   }, [])
 
@@ -290,23 +335,49 @@ export default function App() {
     void loadCalendarEvents(calendarMode, effectiveCalendarRange)
   }, [healthResolved, calendarMode, effectiveCalendarRange, calendarRefreshKey, loadCalendarEvents])
 
+  const clearSelectedRunsState = useCallback(() => {
+    runsFetchSeqRef.current += 1
+    activityFetchSeqRef.current += 1
+    setSelectedContentId(null)
+    setRuns([])
+    setRunsError('')
+    setRunsActionError('')
+    setWorkflowActivity([])
+    setWorkflowActivityError('')
+  }, [])
+
   const openNewTopic = () => {
     setEditingTopic(null)
-    setTopicForm({ title: '', description: '' })
+    setTopicForm({ title: '', description: '', status: 'active' })
+    setTopicModalError('')
     setModal('topic')
   }
 
   const openEditTopic = (topic: Topic) => {
     setEditingTopic(topic)
-    setTopicForm({ title: topic.title, description: topic.description || '' })
+    setTopicForm({
+      title: topic.title,
+      description: topic.description || '',
+      status: topic.status || 'active',
+    })
+    setTopicModalError('')
     setModal('topic')
   }
 
   const saveTopic = async () => {
+    if (savingTopic) return
+    const trimmedTitle = topicForm.title.trim()
+    if (!trimmedTitle) {
+      setTopicModalError('Topic title is required.')
+      return
+    }
+    setSavingTopic(true)
+    setTopicModalError('')
     try {
       const payload = {
-        title: topicForm.title.trim(),
+        title: trimmedTitle,
         description: topicForm.description.trim() || null,
+        status: topicForm.status.trim() || 'active',
       }
       if (editingTopic) {
         await codeAcademyApi.updateTopic(editingTopic.id, payload)
@@ -316,18 +387,33 @@ export default function App() {
       setModal(null)
       await refresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      setTopicModalError(message)
+      setError(message)
+    } finally {
+      setSavingTopic(false)
     }
   }
 
   const confirmDeleteTopic = async () => {
-    if (!topicToDelete) return
+    if (!topicToDelete || deletingTopic) return
+    const targetId = topicToDelete.id
+    const clearsSelected =
+      selectedContentId !== null &&
+      content.some((piece) => piece.id === selectedContentId && piece.topic_id === targetId)
+    setDeletingTopic(true)
+    setError('')
     try {
-      await codeAcademyApi.deleteTopic(topicToDelete.id)
+      await codeAcademyApi.deleteTopic(targetId)
       setTopicToDelete(null)
+      if (clearsSelected) {
+        clearSelectedRunsState()
+      }
       await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDeletingTopic(false)
     }
   }
 
@@ -339,7 +425,9 @@ export default function App() {
       topic_id: String(topics[0]?.id || ''),
       content_type: 'long_form',
       target_duration_seconds: '',
+      status: 'idea',
     })
+    setContentModalError('')
     setModal('content')
   }
 
@@ -353,20 +441,45 @@ export default function App() {
       target_duration_seconds: piece.target_duration_seconds
         ? String(piece.target_duration_seconds)
         : '',
+      status: piece.status || 'idea',
     })
+    setContentModalError('')
     setModal('content')
   }
 
   const saveContent = async () => {
+    if (savingContent) return
+    const trimmedTitle = contentForm.title.trim()
+    const topicIdNum = Number(contentForm.topic_id)
+    if (!trimmedTitle) {
+      setContentModalError('Content title is required.')
+      return
+    }
+    if (!Number.isInteger(topicIdNum) || topicIdNum < 1) {
+      setContentModalError('Please choose a valid topic.')
+      return
+    }
+    const rawDuration = contentForm.target_duration_seconds.trim()
+    let parsedDuration: number | null = null
+    if (rawDuration) {
+      const value = Number(rawDuration)
+      if (!Number.isFinite(value) || value <= 0 || !Number.isInteger(value)) {
+        setContentModalError('Target duration must be a positive whole number of seconds.')
+        return
+      }
+      parsedDuration = value
+    }
+
+    setSavingContent(true)
+    setContentModalError('')
     try {
       const payload = {
-        title: contentForm.title.trim(),
+        title: trimmedTitle,
         description: contentForm.description.trim() || null,
-        topic_id: Number(contentForm.topic_id),
+        topic_id: topicIdNum,
         content_type: contentForm.content_type,
-        target_duration_seconds: contentForm.target_duration_seconds.trim()
-          ? Number(contentForm.target_duration_seconds)
-          : null,
+        target_duration_seconds: parsedDuration,
+        status: contentForm.status,
       }
       if (editingContent) {
         await codeAcademyApi.updateContentPiece(editingContent.id, payload)
@@ -376,27 +489,54 @@ export default function App() {
       setModal(null)
       await refresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      setContentModalError(message)
+      setError(message)
+    } finally {
+      setSavingContent(false)
     }
   }
 
   const confirmDeleteContent = async () => {
-    if (!contentToDelete) return
+    if (!contentToDelete || deletingContent) return
     const targetId = contentToDelete.id
+    setDeletingContent(true)
+    setError('')
     try {
       await codeAcademyApi.deleteContentPiece(targetId)
       setContentToDelete(null)
       if (selectedContentId === targetId) {
-        runsFetchSeqRef.current += 1
-        setSelectedContentId(null)
-        setRuns([])
-        setRunsError('')
+        clearSelectedRunsState()
       }
       await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDeletingContent(false)
     }
   }
+
+  const loadWorkflowActivity = useCallback(async (workflowInstanceId: number) => {
+    const seq = activityFetchSeqRef.current + 1
+    activityFetchSeqRef.current = seq
+    setWorkflowActivityLoading(true)
+    setWorkflowActivityError('')
+    try {
+      const events = await codeAcademyApi.listAllWorkflowActivity(workflowInstanceId)
+      if (seq !== activityFetchSeqRef.current) return
+      setWorkflowActivity(events)
+    } catch (err) {
+      if (seq !== activityFetchSeqRef.current) return
+      setWorkflowActivity([])
+      setWorkflowActivityError(
+        err instanceof Error ? err.message : 'Could not load workflow activity.',
+      )
+    } finally {
+      if (seq === activityFetchSeqRef.current) {
+        setWorkflowActivityLoading(false)
+      }
+    }
+  }, [])
 
   const loadRuns = async (contentId: number) => {
     const seq = runsFetchSeqRef.current + 1
@@ -404,19 +544,32 @@ export default function App() {
     setSelectedContentId(contentId)
     setRunsLoading(true)
     setRunsError('')
+    setWorkflowTemplatesError('')
     try {
-      const [runList, templatesResult] = await Promise.all([
+      const [runListResult, templatesResult] = await Promise.allSettled([
         codeAcademyApi.listAllProductionRuns(contentId),
-        codeAcademyApi.listAllWorkflowTemplates({ isActive: true }).catch(() => [] as WorkflowTemplate[]),
+        codeAcademyApi.listAllWorkflowTemplates({ isActive: true }),
       ])
+      if (runListResult.status === 'rejected') {
+        throw runListResult.reason
+      }
       const runsWithWorkflows = await Promise.all(
-        runList.map(async (run) => {
+        runListResult.value.map(async (run) => {
           const workflow = await codeAcademyApi.getWorkflowForRun(run.id)
           return { ...run, workflow_instance: workflow }
         }),
       )
       if (seq !== runsFetchSeqRef.current) return
-      setWorkflowTemplates(templatesResult)
+      if (templatesResult.status === 'fulfilled') {
+        setWorkflowTemplates(templatesResult.value)
+        setWorkflowTemplatesError('')
+      } else {
+        setWorkflowTemplates([])
+        const tplErr = templatesResult.reason
+        setWorkflowTemplatesError(
+          tplErr instanceof Error ? tplErr.message : 'Could not load workflow templates.',
+        )
+      }
       setRuns(runsWithWorkflows)
     } catch (err) {
       if (seq !== runsFetchSeqRef.current) return
@@ -430,19 +583,56 @@ export default function App() {
     }
   }
 
-  const createRun = async (contentId: number) => {
+  const createRun = async (contentId: number, options?: { navigateToRuns?: boolean }) => {
+    if (creatingRun) return
+    setCreatingRun(true)
+    setRunsActionError('')
+    setError('')
     try {
       await codeAcademyApi.createProductionRun(contentId)
+      if (options?.navigateToRuns) {
+        navigate({ section: 'service', service: 'codeacademy', view: 'runs' })
+      }
       await loadRuns(contentId)
       await refresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      setRunsActionError(message)
+      setError(message)
+    } finally {
+      setCreatingRun(false)
+    }
+  }
+
+  const handleUpdateRun = async (runId: number, input: ProductionRunUpdateInput) => {
+    if (updatingRun) return
+    setUpdatingRun(true)
+    setRunsActionError('')
+    setError('')
+    try {
+      const updated = await codeAcademyApi.updateProductionRun(runId, input)
+      setRuns((prev) =>
+        prev.map((run) =>
+          run.id === runId ? { ...updated, workflow_instance: run.workflow_instance } : run,
+        ),
+      )
+      if (selectedContentId !== null) {
+        await loadRuns(selectedContentId)
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      setRunsActionError(message)
+      setError(message)
+      throw err
+    } finally {
+      setUpdatingRun(false)
     }
   }
 
   const handleCreateWorkflow = async (runId: number, templateId: number) => {
     if (selectedContentId === null || creatingWorkflow) return
     setCreatingWorkflow(true)
+    setRunsActionError('')
     setError('')
     try {
       const created = await codeAcademyApi.createWorkflowForRun(runId, templateId)
@@ -451,8 +641,11 @@ export default function App() {
           run.id === runId ? { ...run, workflow_instance: created } : run,
         ),
       )
+      await loadWorkflowActivity(created.id)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      setRunsActionError(message)
+      setError(message)
     } finally {
       setCreatingWorkflow(false)
     }
@@ -463,13 +656,43 @@ export default function App() {
     stage: WorkflowStage,
     action: CodeAcademyStageAction,
   ) => {
-    if (selectedContentId === null) return
+    if (selectedContentId === null || updatingStageId !== null) return
+    setUpdatingStageId(stage.id)
+    setRunsActionError('')
     setError('')
     try {
       await codeAcademyApi.transitionStage(workflowInstanceId, stage, action)
       await loadRuns(selectedContentId)
+      await loadWorkflowActivity(workflowInstanceId)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      setRunsActionError(message)
+      setError(message)
+    } finally {
+      setUpdatingStageId(null)
+    }
+  }
+
+  const handleUpdateStageNotes = async (
+    workflowInstanceId: number,
+    stageId: number,
+    notes: string | null,
+  ) => {
+    if (selectedContentId === null || updatingStageId !== null) return
+    setUpdatingStageId(stageId)
+    setRunsActionError('')
+    setError('')
+    try {
+      await codeAcademyApi.updateStageNotes(workflowInstanceId, stageId, notes)
+      await loadRuns(selectedContentId)
+      await loadWorkflowActivity(workflowInstanceId)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      setRunsActionError(message)
+      setError(message)
+      throw err
+    } finally {
+      setUpdatingStageId(null)
     }
   }
 
@@ -673,13 +896,25 @@ export default function App() {
           view={route.view}
           topics={topics}
           content={content}
+          isLoadingData={codeAcademyLoading}
+          topicsError={topicsError}
+          contentError={contentError}
           selectedContentId={selectedContentId}
           runs={runs}
           isLoadingRuns={runsLoading}
           runsError={runsError}
+          runsActionError={runsActionError}
           workflowTemplates={workflowTemplates}
+          workflowTemplatesError={workflowTemplatesError}
+          workflowActivity={workflowActivity}
+          isLoadingWorkflowActivity={workflowActivityLoading}
+          workflowActivityError={workflowActivityError}
+          isCreatingRun={creatingRun}
+          isUpdatingRun={updatingRun}
           isCreatingWorkflow={creatingWorkflow}
+          updatingStageId={updatingStageId}
           onNavigate={navigate}
+          onRetryData={() => void refresh()}
           onNewTopic={openNewTopic}
           onEditTopic={openEditTopic}
           onDeleteTopic={setTopicToDelete}
@@ -687,25 +922,31 @@ export default function App() {
           onEditContent={openEditContent}
           onDeleteContent={setContentToDelete}
           onLoadRuns={(id) => void loadRuns(id)}
-          onCreateRun={(id) => void createRun(id)}
+          onCreateRun={(id, options) => void createRun(id, options)}
+          onUpdateRun={handleUpdateRun}
           onCreateWorkflow={(runId, templateId) => void handleCreateWorkflow(runId, templateId)}
           onStageAction={(workflowId, stage, action) =>
             void handleStageAction(workflowId, stage, action)
           }
-          onClearSelectedRun={() => {
-            runsFetchSeqRef.current += 1
-            setSelectedContentId(null)
-            setRuns([])
-            setRunsError('')
-          }}
+          onUpdateStageNotes={handleUpdateStageNotes}
+          onLoadWorkflowActivity={loadWorkflowActivity}
+          onDismissRunsActionError={() => setRunsActionError('')}
+          onClearSelectedRun={clearSelectedRunsState}
         />
       ) : null}
 
       {modal === 'topic' ? (
         <Modal
           title={editingTopic ? 'Edit topic' : 'New topic'}
-          onClose={() => setModal(null)}
+          onClose={() => {
+            if (!savingTopic) setModal(null)
+          }}
         >
+          {topicModalError ? (
+            <div className="inline-notice notice-error" role="alert">
+              <span>{topicModalError}</span>
+            </div>
+          ) : null}
           <div className="form-grid">
             <label className="form-field form-span-2">
               <span>Title</span>
@@ -714,6 +955,21 @@ export default function App() {
                 onChange={(e) => setTopicForm({ ...topicForm, title: e.target.value })}
               />
             </label>
+            <div className="form-field form-span-2">
+              <span>Status</span>
+              <CustomSelect
+                id="topic-status-select"
+                ariaLabel="Select topic status"
+                value={topicForm.status}
+                onChange={(next) => setTopicForm({ ...topicForm, status: next })}
+                options={withCurrentOption(TOPIC_STATUS_OPTIONS, editingTopic?.status).map(
+                  (status) => ({
+                    value: status,
+                    label: status.replace('_', ' '),
+                  }),
+                )}
+              />
+            </div>
             <label className="form-field form-span-2">
               <span>Description</span>
               <textarea
@@ -725,16 +981,21 @@ export default function App() {
           </div>
           <div className="modal-actions">
             <div className="modal-actions-spacer" />
-            <button type="button" className="btn btn-secondary" onClick={() => setModal(null)}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={savingTopic}
+              onClick={() => setModal(null)}
+            >
               Cancel
             </button>
             <button
               type="button"
               className="btn btn-primary"
-              disabled={!topicForm.title.trim()}
+              disabled={!topicForm.title.trim() || savingTopic}
               onClick={() => void saveTopic()}
             >
-              Save topic
+              {savingTopic ? 'Saving…' : 'Save topic'}
             </button>
           </div>
         </Modal>
@@ -743,8 +1004,15 @@ export default function App() {
       {modal === 'content' ? (
         <Modal
           title={editingContent ? 'Edit content' : 'New content'}
-          onClose={() => setModal(null)}
+          onClose={() => {
+            if (!savingContent) setModal(null)
+          }}
         >
+          {contentModalError ? (
+            <div className="inline-notice notice-error" role="alert">
+              <span>{contentModalError}</span>
+            </div>
+          ) : null}
           <div className="form-grid">
             <label className="form-field form-span-2">
               <span>Title</span>
@@ -784,10 +1052,25 @@ export default function App() {
                 ]}
               />
             </div>
-            <label className="form-field form-span-2">
+            <div className="form-field">
+              <span>Status</span>
+              <CustomSelect
+                id="content-status-select"
+                ariaLabel="Select content status"
+                value={contentForm.status}
+                onChange={(next) => setContentForm({ ...contentForm, status: next })}
+                options={CONTENT_STATUS_OPTIONS.map((status) => ({
+                  value: status,
+                  label: status.replace('_', ' '),
+                }))}
+              />
+            </div>
+            <label className="form-field">
               <span>Target duration (seconds)</span>
               <input
                 type="number"
+                min={1}
+                step={1}
                 value={contentForm.target_duration_seconds}
                 onChange={(e) =>
                   setContentForm({ ...contentForm, target_duration_seconds: e.target.value })
@@ -805,16 +1088,21 @@ export default function App() {
           </div>
           <div className="modal-actions">
             <div className="modal-actions-spacer" />
-            <button type="button" className="btn btn-secondary" onClick={() => setModal(null)}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={savingContent}
+              onClick={() => setModal(null)}
+            >
               Cancel
             </button>
             <button
               type="button"
               className="btn btn-primary"
-              disabled={!contentForm.title.trim() || !contentForm.topic_id}
+              disabled={!contentForm.title.trim() || !contentForm.topic_id || savingContent}
               onClick={() => void saveContent()}
             >
-              Save content
+              {savingContent ? 'Saving…' : 'Save content'}
             </button>
           </div>
         </Modal>
@@ -824,7 +1112,9 @@ export default function App() {
         <Modal
           title="Delete topic"
           subtitle={`Remove "${topicToDelete.title}" and any associated content pieces?`}
-          onClose={() => setTopicToDelete(null)}
+          onClose={() => {
+            if (!deletingTopic) setTopicToDelete(null)
+          }}
         >
           <p className="body-copy">This action removes the topic through the CodeAcademy API.</p>
           <div className="modal-actions">
@@ -832,6 +1122,7 @@ export default function App() {
             <button
               type="button"
               className="btn btn-secondary"
+              disabled={deletingTopic}
               onClick={() => setTopicToDelete(null)}
             >
               Cancel
@@ -839,9 +1130,10 @@ export default function App() {
             <button
               type="button"
               className="btn btn-danger"
+              disabled={deletingTopic}
               onClick={() => void confirmDeleteTopic()}
             >
-              Delete topic
+              {deletingTopic ? 'Deleting…' : 'Delete topic'}
             </button>
           </div>
         </Modal>
@@ -851,7 +1143,9 @@ export default function App() {
         <Modal
           title="Delete content piece"
           subtitle={`Remove "${contentToDelete.title}" and any associated production runs?`}
-          onClose={() => setContentToDelete(null)}
+          onClose={() => {
+            if (!deletingContent) setContentToDelete(null)
+          }}
         >
           <p className="body-copy">
             This action removes the content piece through the CodeAcademy API.
@@ -861,6 +1155,7 @@ export default function App() {
             <button
               type="button"
               className="btn btn-secondary"
+              disabled={deletingContent}
               onClick={() => setContentToDelete(null)}
             >
               Cancel
@@ -868,9 +1163,10 @@ export default function App() {
             <button
               type="button"
               className="btn btn-danger"
+              disabled={deletingContent}
               onClick={() => void confirmDeleteContent()}
             >
-              Delete content
+              {deletingContent ? 'Deleting…' : 'Delete content'}
             </button>
           </div>
         </Modal>
