@@ -10,9 +10,10 @@ import { CalendarPage, computeMonthGridRange } from './pages/CalendarPage'
 import { CodeAcademyPage } from './pages/CodeAcademyPage'
 import { GameCutPage } from './pages/GameCutPage'
 import { OverviewPage } from './pages/OverviewPage'
-import { codeAcademyApi, gameCutApi, healthApi } from './services/apiClient'
+import { gameCutApi, healthApi } from './services/apiClient'
 import { isStatusOnlyUpdate, toBackendStatus } from './services/calendarAdapter.ts'
 import { calendarApi } from './services/calendarApi.ts'
+import { codeAcademyApi } from './services/codeAcademyApi.ts'
 import {
   calendarRepository,
   todayIsoDate,
@@ -22,6 +23,7 @@ import {
 } from './services/calendarRepository'
 import type {
   CalendarEvent,
+  CodeAcademyStageAction,
   ContentPiece,
   HealthResponse,
   ProductionRun,
@@ -32,6 +34,8 @@ import type {
   ServiceId,
   ServiceState,
   Topic,
+  WorkflowStage,
+  WorkflowTemplate,
 } from './types/domain'
 import { formatHashRoute, parseHashRoute } from './utils/routing'
 
@@ -91,11 +95,17 @@ export default function App() {
 
   const [selectedContentId, setSelectedContentId] = useState<number | null>(null)
   const [runs, setRuns] = useState<ProductionRun[]>([])
+  const [runsLoading, setRunsLoading] = useState(false)
+  const [runsError, setRunsError] = useState('')
+  const [workflowTemplates, setWorkflowTemplates] = useState<WorkflowTemplate[]>([])
+  const [creatingWorkflow, setCreatingWorkflow] = useState(false)
+  const runsFetchSeqRef = useRef(0)
 
   const [modal, setModal] = useState<'topic' | 'content' | null>(null)
   const [editingTopic, setEditingTopic] = useState<Topic | null>(null)
   const [editingContent, setEditingContent] = useState<ContentPiece | null>(null)
   const [topicToDelete, setTopicToDelete] = useState<Topic | null>(null)
+  const [contentToDelete, setContentToDelete] = useState<ContentPiece | null>(null)
 
   const [topicForm, setTopicForm] = useState({ title: '', description: '' })
   const [contentForm, setContentForm] = useState({
@@ -166,8 +176,8 @@ export default function App() {
         healthApi.check(),
         gameCutApi.listRecordings(100),
         gameCutApi.listProjects(),
-        codeAcademyApi.listTopics(100),
-        codeAcademyApi.listContent(100),
+        codeAcademyApi.listAllTopics(),
+        codeAcademyApi.listAllContentPieces(),
       ])
 
       const healthResult = results[0]
@@ -318,17 +328,17 @@ export default function App() {
     try {
       const payload = {
         title: contentForm.title.trim(),
-        description: contentForm.description,
+        description: contentForm.description.trim() || null,
         topic_id: Number(contentForm.topic_id),
         content_type: contentForm.content_type,
-        target_duration_seconds: contentForm.target_duration_seconds
+        target_duration_seconds: contentForm.target_duration_seconds.trim()
           ? Number(contentForm.target_duration_seconds)
           : null,
       }
       if (editingContent) {
-        await codeAcademyApi.updateContent(editingContent.id, payload)
+        await codeAcademyApi.updateContentPiece(editingContent.id, payload)
       } else {
-        await codeAcademyApi.createContent(payload)
+        await codeAcademyApi.createContentPiece(payload)
       }
       setModal(null)
       await refresh()
@@ -337,12 +347,53 @@ export default function App() {
     }
   }
 
-  const loadRuns = async (contentId: number) => {
-    setSelectedContentId(contentId)
+  const confirmDeleteContent = async () => {
+    if (!contentToDelete) return
+    const targetId = contentToDelete.id
     try {
-      setRuns(await codeAcademyApi.listProductionRuns(contentId))
+      await codeAcademyApi.deleteContentPiece(targetId)
+      setContentToDelete(null)
+      if (selectedContentId === targetId) {
+        runsFetchSeqRef.current += 1
+        setSelectedContentId(null)
+        setRuns([])
+        setRunsError('')
+      }
+      await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const loadRuns = async (contentId: number) => {
+    const seq = runsFetchSeqRef.current + 1
+    runsFetchSeqRef.current = seq
+    setSelectedContentId(contentId)
+    setRunsLoading(true)
+    setRunsError('')
+    try {
+      const [runList, templatesResult] = await Promise.all([
+        codeAcademyApi.listAllProductionRuns(contentId),
+        codeAcademyApi.listAllWorkflowTemplates({ isActive: true }).catch(() => [] as WorkflowTemplate[]),
+      ])
+      const runsWithWorkflows = await Promise.all(
+        runList.map(async (run) => {
+          const workflow = await codeAcademyApi.getWorkflowForRun(run.id)
+          return { ...run, workflow_instance: workflow }
+        }),
+      )
+      if (seq !== runsFetchSeqRef.current) return
+      setWorkflowTemplates(templatesResult)
+      setRuns(runsWithWorkflows)
+    } catch (err) {
+      if (seq !== runsFetchSeqRef.current) return
+      const message = err instanceof Error ? err.message : String(err)
+      setRunsError(message)
+      setError(message)
+    } finally {
+      if (seq === runsFetchSeqRef.current) {
+        setRunsLoading(false)
+      }
     }
   }
 
@@ -356,12 +407,34 @@ export default function App() {
     }
   }
 
-  const handleStageAction = async (stageId: number, action: 'start' | 'complete' | 'approve') => {
-    if (selectedContentId === null) return
+  const handleCreateWorkflow = async (runId: number, templateId: number) => {
+    if (selectedContentId === null || creatingWorkflow) return
+    setCreatingWorkflow(true)
+    setError('')
     try {
-      await codeAcademyApi.transitionStage(stageId, action)
+      const created = await codeAcademyApi.createWorkflowForRun(runId, templateId)
+      setRuns((prev) =>
+        prev.map((run) =>
+          run.id === runId ? { ...run, workflow_instance: created } : run,
+        ),
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCreatingWorkflow(false)
+    }
+  }
+
+  const handleStageAction = async (
+    workflowInstanceId: number,
+    stage: WorkflowStage,
+    action: CodeAcademyStageAction,
+  ) => {
+    if (selectedContentId === null) return
+    setError('')
+    try {
+      await codeAcademyApi.transitionStage(workflowInstanceId, stage, action)
       await loadRuns(selectedContentId)
-      await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -560,18 +633,28 @@ export default function App() {
           content={content}
           selectedContentId={selectedContentId}
           runs={runs}
+          isLoadingRuns={runsLoading}
+          runsError={runsError}
+          workflowTemplates={workflowTemplates}
+          isCreatingWorkflow={creatingWorkflow}
           onNavigate={navigate}
           onNewTopic={openNewTopic}
           onEditTopic={openEditTopic}
           onDeleteTopic={setTopicToDelete}
           onNewContent={openNewContent}
           onEditContent={openEditContent}
+          onDeleteContent={setContentToDelete}
           onLoadRuns={(id) => void loadRuns(id)}
           onCreateRun={(id) => void createRun(id)}
-          onStageAction={(id, action) => void handleStageAction(id, action)}
+          onCreateWorkflow={(runId, templateId) => void handleCreateWorkflow(runId, templateId)}
+          onStageAction={(workflowId, stage, action) =>
+            void handleStageAction(workflowId, stage, action)
+          }
           onClearSelectedRun={() => {
+            runsFetchSeqRef.current += 1
             setSelectedContentId(null)
             setRuns([])
+            setRunsError('')
           }}
         />
       ) : null}
@@ -717,6 +800,35 @@ export default function App() {
               onClick={() => void confirmDeleteTopic()}
             >
               Delete topic
+            </button>
+          </div>
+        </Modal>
+      ) : null}
+
+      {contentToDelete ? (
+        <Modal
+          title="Delete content piece"
+          subtitle={`Remove "${contentToDelete.title}" and any associated production runs?`}
+          onClose={() => setContentToDelete(null)}
+        >
+          <p className="body-copy">
+            This action removes the content piece through the CodeAcademy API.
+          </p>
+          <div className="modal-actions">
+            <div className="modal-actions-spacer" />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setContentToDelete(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => void confirmDeleteContent()}
+            >
+              Delete content
             </button>
           </div>
         </Modal>

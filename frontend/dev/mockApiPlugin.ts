@@ -1,6 +1,13 @@
 import type { Plugin, PreviewServer, ViteDevServer } from 'vite'
 
-type Topic = { id: number; title: string; description: string | null; status: string }
+type Topic = {
+  id: number
+  title: string
+  description: string | null
+  status: string
+  created_at: string
+  updated_at: string
+}
 type Content = {
   id: number
   topic_id: number
@@ -9,14 +16,70 @@ type Content = {
   content_type: string
   target_duration_seconds: number | null
   status: string
+  created_at: string
+  updated_at: string
 }
-type Stage = { id: number; name: string; status: string }
+type MockWorkflowTemplateStage = {
+  id: number
+  template_id: number
+  key: string
+  name: string
+  description: string | null
+  position: number
+  execution_type: 'manual' | 'automated' | 'ai_assisted'
+  completion_criteria: string | null
+  is_required: boolean
+  requires_approval: boolean
+  depends_on_stage_ids: number[]
+}
+type MockWorkflowTemplate = {
+  id: number
+  name: string
+  description: string | null
+  content_type: 'long_form' | 'short' | 'demo'
+  version: number
+  is_active: boolean
+  created_at: string
+  updated_at: string
+  stages: MockWorkflowTemplateStage[]
+}
+type MockStageInstance = {
+  id: number
+  workflow_instance_id: number
+  stage_key: string
+  name: string
+  description: string | null
+  position: number
+  execution_type: 'manual' | 'automated' | 'ai_assisted'
+  completion_criteria: string | null
+  is_required: boolean
+  requires_approval: boolean
+  status: 'pending' | 'in_progress' | 'awaiting_approval' | 'completed' | 'failed' | 'skipped'
+  notes: string | null
+  created_at: string
+  updated_at: string
+  depends_on_stage_instance_ids: number[]
+}
+type MockWorkflowInstance = {
+  id: number
+  production_run_id: number
+  template_id: number | null
+  template_name: string
+  template_version: number
+  status: string
+  created_at: string
+  updated_at: string
+  stage_instances: MockStageInstance[]
+}
 type ProductionRun = {
   id: number
   content_piece_id: number
   run_number: number
   status: string
-  workflow_instance: { stages: Stage[] }
+  notes: string | null
+  started_at: string | null
+  completed_at: string | null
+  created_at: string
 }
 
 type EvidenceDimension = {
@@ -240,18 +303,23 @@ function blankEvidence(): EvidenceDimension {
 }
 
 function createInitialMockStore() {
+  const seedTimestamp = '2026-12-26T09:00:00Z'
   const topics: Topic[] = [
     {
       id: 1,
       title: '[Mock] TypeScript Fundamentals',
       description: 'Sample topic for UI preview in Google AI Studio mock mode.',
       status: 'active',
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
     },
     {
       id: 2,
       title: '[Mock] FastAPI Proxy Patterns',
       description: 'Sample topic demonstrating search and editing without a local backend.',
       status: 'active',
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
     },
   ]
 
@@ -264,6 +332,8 @@ function createInitialMockStore() {
       content_type: 'long_form',
       target_duration_seconds: 900,
       status: 'planned',
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
     },
     {
       id: 2,
@@ -273,10 +343,131 @@ function createInitialMockStore() {
       content_type: 'short',
       target_duration_seconds: 60,
       status: 'idea',
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
+    },
+  ]
+
+  const workflowTemplates: MockWorkflowTemplate[] = [
+    {
+      id: 1,
+      name: '[Mock] Long-form Tutorial Pipeline',
+      description: 'Sample workflow template for preview mode.',
+      content_type: 'long_form',
+      version: 1,
+      is_active: true,
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
+      stages: [
+        {
+          id: 1,
+          template_id: 1,
+          key: 'script',
+          name: 'Script',
+          description: 'Draft outline and talking points.',
+          position: 1,
+          execution_type: 'manual',
+          completion_criteria: null,
+          is_required: true,
+          requires_approval: false,
+          depends_on_stage_ids: [],
+        },
+        {
+          id: 2,
+          template_id: 1,
+          key: 'record',
+          name: 'Record',
+          description: 'Capture narration and screen demo.',
+          position: 2,
+          execution_type: 'manual',
+          completion_criteria: null,
+          is_required: true,
+          requires_approval: false,
+          depends_on_stage_ids: [1],
+        },
+        {
+          id: 3,
+          template_id: 1,
+          key: 'edit',
+          name: 'Edit',
+          description: 'Optional pacing and polish pass.',
+          position: 3,
+          execution_type: 'manual',
+          completion_criteria: null,
+          is_required: false,
+          requires_approval: false,
+          depends_on_stage_ids: [2],
+        },
+        {
+          id: 4,
+          template_id: 1,
+          key: 'review',
+          name: 'Review',
+          description: 'Final approval before publishing.',
+          position: 4,
+          execution_type: 'manual',
+          completion_criteria: null,
+          is_required: true,
+          requires_approval: true,
+          depends_on_stage_ids: [2],
+        },
+      ],
+    },
+    {
+      id: 2,
+      name: '[Mock] Short Video Pipeline',
+      description: 'Compact template for short-form previews.',
+      content_type: 'short',
+      version: 1,
+      is_active: true,
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
+      stages: [
+        {
+          id: 5,
+          template_id: 2,
+          key: 'outline',
+          name: 'Outline',
+          description: 'Hook and key takeaway.',
+          position: 1,
+          execution_type: 'manual',
+          completion_criteria: null,
+          is_required: true,
+          requires_approval: false,
+          depends_on_stage_ids: [],
+        },
+        {
+          id: 6,
+          template_id: 2,
+          key: 'record',
+          name: 'Record',
+          description: 'Record vertical take.',
+          position: 2,
+          execution_type: 'manual',
+          completion_criteria: null,
+          is_required: true,
+          requires_approval: false,
+          depends_on_stage_ids: [5],
+        },
+        {
+          id: 7,
+          template_id: 2,
+          key: 'review',
+          name: 'Review',
+          description: 'Approve final cut.',
+          position: 3,
+          execution_type: 'manual',
+          completion_criteria: null,
+          is_required: true,
+          requires_approval: true,
+          depends_on_stage_ids: [6],
+        },
+      ],
     },
   ]
 
   const runs: ProductionRun[] = []
+  const workflows: MockWorkflowInstance[] = []
 
   const recordings = [
     {
@@ -727,19 +918,30 @@ function createInitialMockStore() {
     },
   ]
 
-  return { topics, content, runs, recordings, projects, visionState, reviewProjects, renderJobs }
+  return {
+    topics,
+    content,
+    runs,
+    workflowTemplates,
+    workflows,
+    recordings,
+    projects,
+    visionState,
+    reviewProjects,
+    renderJobs,
+  }
 }
 
 /**
  * Isolated in-memory mock handler for Google AI Studio preview mode (API_MODE=mock).
- * Serves Vision Review under /api/gamecut/api/vision-review/* to mirror the single
- * GameCut FastAPI backend architecture. Never imported by src/ or mounted in real mode.
+ * Mirrors the unified DeveloperHub FastAPI contracts. Never imported by src/ or mounted in real mode.
  */
 export function createMockApiHandler(): MockMiddleware {
   const store = createInitialMockStore()
   let nextTopicId = store.topics.length + 1
   let nextContentId = store.content.length + 1
   let nextRunId = 1
+  let nextWorkflowId = 1
   let nextStageId = 1
   let visionRevision = 1
   let nextReviewProjectNum = 102
@@ -1168,22 +1370,65 @@ export function createMockApiHandler(): MockMiddleware {
 
     if (pathname.startsWith('/api/codeacademy/')) {
       const sub = pathname.slice('/api/codeacademy'.length)
+      const paginate = <T,>(items: T[]) => {
+        const limitRaw = getQueryParam(queryString, 'limit')
+        const offsetRaw = getQueryParam(queryString, 'offset')
+        const limit = limitRaw ? Math.min(200, Math.max(1, Number(limitRaw))) : 50
+        const offset = offsetRaw ? Math.max(0, Number(offsetRaw)) : 0
+        return {
+          items: items.slice(offset, offset + limit),
+          total: items.length,
+          limit,
+          offset,
+        }
+      }
+
+      const removeRunsForContentIds = (ids: Set<number>) => {
+        const removedRunIds = new Set(
+          store.runs.filter((r) => ids.has(r.content_piece_id)).map((r) => r.id),
+        )
+        for (let i = store.runs.length - 1; i >= 0; i--) {
+          if (ids.has(store.runs[i].content_piece_id)) store.runs.splice(i, 1)
+        }
+        for (let i = store.workflows.length - 1; i >= 0; i--) {
+          if (removedRunIds.has(store.workflows[i].production_run_id)) store.workflows.splice(i, 1)
+        }
+      }
 
       if (sub === '/topics') {
         if (method === 'GET') {
-          const limitParam = getQueryParam(queryString, 'limit')
-          const limit = limitParam ? Math.max(0, Number(limitParam)) : store.topics.length
-          return sendJson(res, 200, Number.isFinite(limit) ? store.topics.slice(0, limit) : store.topics)
+          const statusFilter = getQueryParam(queryString, 'status')
+          const searchFilter = getQueryParam(queryString, 'search')?.trim().toLowerCase()
+          const filtered = store.topics.filter((t) => {
+            if (statusFilter && t.status !== statusFilter) return false
+            if (
+              searchFilter &&
+              !`${t.title} ${t.description ?? ''}`.toLowerCase().includes(searchFilter)
+            ) {
+              return false
+            }
+            return true
+          })
+          return sendJson(res, 200, paginate(filtered))
         }
         if (method === 'POST') {
           const body = await readJson(req)
           const title = typeof body.title === 'string' ? body.title.trim() : ''
-          if (!title) return sendJson(res, 400, { detail: 'Title is required' })
+          if (!title) {
+            return sendJson(res, 422, {
+              detail: [{ loc: ['body', 'title'], msg: 'Field required', type: 'missing' }],
+            })
+          }
+          const now = new Date().toISOString()
+          const description =
+            typeof body.description === 'string' ? body.description.trim() || null : null
           const topic: Topic = {
             id: nextTopicId++,
             title,
-            description: typeof body.description === 'string' ? body.description : null,
-            status: 'active',
+            description,
+            status: typeof body.status === 'string' && body.status.trim() ? body.status.trim() : 'active',
+            created_at: now,
+            updated_at: now,
           }
           store.topics.push(topic)
           return sendJson(res, 201, topic)
@@ -1194,47 +1439,75 @@ export function createMockApiHandler(): MockMiddleware {
       if (topicMatch) {
         const id = Number(topicMatch[1])
         const idx = store.topics.findIndex((t) => t.id === id)
-        if (idx === -1) return sendJson(res, 404, { detail: 'Topic not found' })
+        if (idx === -1) return sendJson(res, 404, { code: 'not_found', detail: 'Topic not found' })
+        if (method === 'GET') return sendJson(res, 200, store.topics[idx])
         if (method === 'PATCH') {
           const body = await readJson(req)
-          if (typeof body.title === 'string' && body.title.trim()) store.topics[idx].title = body.title.trim()
-          if ('description' in body) {
-            store.topics[idx].description = typeof body.description === 'string' ? body.description : null
+          if (typeof body.title === 'string' && body.title.trim()) {
+            store.topics[idx].title = body.title.trim()
           }
-          if (typeof body.status === 'string') store.topics[idx].status = body.status
+          if ('description' in body) {
+            store.topics[idx].description =
+              typeof body.description === 'string' ? body.description.trim() || null : null
+          }
+          if (typeof body.status === 'string' && body.status.trim()) {
+            store.topics[idx].status = body.status.trim()
+          }
+          store.topics[idx].updated_at = new Date().toISOString()
           return sendJson(res, 200, store.topics[idx])
         }
         if (method === 'DELETE') {
           store.topics.splice(idx, 1)
-          const removedContentIds = new Set(store.content.filter((c) => c.topic_id === id).map((c) => c.id))
+          const removedContentIds = new Set(
+            store.content.filter((c) => c.topic_id === id).map((c) => c.id),
+          )
           for (let i = store.content.length - 1; i >= 0; i--) {
             if (store.content[i].topic_id === id) store.content.splice(i, 1)
           }
-          for (let i = store.runs.length - 1; i >= 0; i--) {
-            if (removedContentIds.has(store.runs[i].content_piece_id)) store.runs.splice(i, 1)
-          }
+          removeRunsForContentIds(removedContentIds)
           return sendJson(res, 204)
         }
       }
 
-      if (sub === '/content') {
+      if (sub === '/content-pieces') {
         if (method === 'GET') {
-          const limitParam = getQueryParam(queryString, 'limit')
-          const limit = limitParam ? Math.max(0, Number(limitParam)) : store.content.length
-          return sendJson(res, 200, Number.isFinite(limit) ? store.content.slice(0, limit) : store.content)
+          const topicIdParam = getQueryParam(queryString, 'topic_id')
+          const statusFilter = getQueryParam(queryString, 'status')
+          const typeFilter = getQueryParam(queryString, 'content_type')
+          const searchFilter = getQueryParam(queryString, 'search')?.trim().toLowerCase()
+          const filtered = store.content.filter((c) => {
+            if (topicIdParam && c.topic_id !== Number(topicIdParam)) return false
+            if (statusFilter && c.status !== statusFilter) return false
+            if (typeFilter && c.content_type !== typeFilter) return false
+            if (
+              searchFilter &&
+              !`${c.title} ${c.description ?? ''}`.toLowerCase().includes(searchFilter)
+            ) {
+              return false
+            }
+            return true
+          })
+          return sendJson(res, 200, paginate(filtered))
         }
         if (method === 'POST') {
           const body = await readJson(req)
           const title = typeof body.title === 'string' ? body.title.trim() : ''
           const topicId = Number(body.topic_id)
-          if (!title || !Number.isFinite(topicId)) {
-            return sendJson(res, 400, { detail: 'Title and topic_id are required' })
+          if (!title || !Number.isFinite(topicId) || topicId < 1) {
+            return sendJson(res, 422, {
+              detail: [{ loc: ['body', 'title'], msg: 'Title and valid topic_id are required', type: 'value_error' }],
+            })
           }
+          if (!store.topics.some((t) => t.id === topicId)) {
+            return sendJson(res, 404, { code: 'not_found', detail: 'Topic not found' })
+          }
+          const now = new Date().toISOString()
           const item: Content = {
             id: nextContentId++,
             topic_id: topicId,
             title,
-            description: typeof body.description === 'string' ? body.description : null,
+            description:
+              typeof body.description === 'string' ? body.description.trim() || null : null,
             content_type: typeof body.content_type === 'string' ? body.content_type : 'long_form',
             target_duration_seconds:
               body.target_duration_seconds !== null &&
@@ -1242,23 +1515,32 @@ export function createMockApiHandler(): MockMiddleware {
               body.target_duration_seconds !== ''
                 ? Number(body.target_duration_seconds)
                 : null,
-            status: 'idea',
+            status: typeof body.status === 'string' ? body.status : 'idea',
+            created_at: now,
+            updated_at: now,
           }
           store.content.push(item)
           return sendJson(res, 201, item)
         }
       }
 
-      const contentMatch = sub.match(/^\/content\/(\d+)$/)
+      const contentMatch = sub.match(/^\/content-pieces\/(\d+)$/)
       if (contentMatch) {
         const id = Number(contentMatch[1])
-        const item = store.content.find((c) => c.id === id)
-        if (!item) return sendJson(res, 404, { detail: 'Content piece not found' })
+        const idx = store.content.findIndex((c) => c.id === id)
+        if (idx === -1) {
+          return sendJson(res, 404, { code: 'not_found', detail: 'Content piece not found' })
+        }
+        const item = store.content[idx]
+        if (method === 'GET') return sendJson(res, 200, item)
         if (method === 'PATCH') {
           const body = await readJson(req)
           if (typeof body.title === 'string' && body.title.trim()) item.title = body.title.trim()
           if (body.topic_id !== undefined) item.topic_id = Number(body.topic_id)
-          if ('description' in body) item.description = typeof body.description === 'string' ? body.description : null
+          if ('description' in body) {
+            item.description =
+              typeof body.description === 'string' ? body.description.trim() || null : null
+          }
           if (typeof body.content_type === 'string') item.content_type = body.content_type
           if ('target_duration_seconds' in body) {
             item.target_duration_seconds =
@@ -1269,65 +1551,240 @@ export function createMockApiHandler(): MockMiddleware {
                 : null
           }
           if (typeof body.status === 'string') item.status = body.status
+          item.updated_at = new Date().toISOString()
           return sendJson(res, 200, item)
+        }
+        if (method === 'DELETE') {
+          store.content.splice(idx, 1)
+          removeRunsForContentIds(new Set([id]))
+          return sendJson(res, 204)
         }
       }
 
-      if (sub === '/production-runs') {
+      const nestedRunsMatch = sub.match(/^\/content-pieces\/(\d+)\/production-runs$/)
+      if (nestedRunsMatch) {
+        const pieceId = Number(nestedRunsMatch[1])
+        const piece = store.content.find((c) => c.id === pieceId)
+        if (!piece) {
+          return sendJson(res, 404, { code: 'not_found', detail: 'Content piece not found' })
+        }
         if (method === 'GET') {
-          const pieceId = getQueryParam(queryString, 'content_piece_id')
-          const filtered = pieceId
-            ? store.runs.filter((r) => r.content_piece_id === Number(pieceId))
-            : store.runs
-          return sendJson(res, 200, filtered)
+          const statusFilter = getQueryParam(queryString, 'status')
+          const filtered = store.runs.filter(
+            (r) => r.content_piece_id === pieceId && (!statusFilter || r.status === statusFilter),
+          )
+          return sendJson(res, 200, paginate(filtered))
         }
         if (method === 'POST') {
           const body = await readJson(req)
-          const pieceId = Number(body.content_piece_id)
-          const piece = store.content.find((c) => c.id === pieceId)
-          if (!piece) return sendJson(res, 404, { detail: 'Content piece not found' })
           const existing = store.runs.filter((r) => r.content_piece_id === pieceId)
+          const now = new Date().toISOString()
+          const nextNum = existing.reduce((max, r) => Math.max(max, r.run_number), 0) + 1
+          const runNumber =
+            typeof body.run_number === 'number' && body.run_number >= 1 ? body.run_number : nextNum
+          if (existing.some((r) => r.run_number === runNumber)) {
+            return sendJson(res, 409, {
+              code: 'conflict',
+              detail: `Production run #${runNumber} already exists for content piece ${pieceId}.`,
+            })
+          }
           const run: ProductionRun = {
             id: nextRunId++,
             content_piece_id: pieceId,
-            run_number: existing.length + 1,
-            status: 'in_progress',
-            workflow_instance: {
-              stages: [
-                { id: nextStageId++, name: 'Script', status: 'pending' },
-                { id: nextStageId++, name: 'Record', status: 'pending' },
-                { id: nextStageId++, name: 'Edit', status: 'pending' },
-                { id: nextStageId++, name: 'Review', status: 'pending' },
-              ],
-            },
+            run_number: runNumber,
+            status: typeof body.status === 'string' && body.status.trim() ? body.status.trim() : 'pending',
+            notes: typeof body.notes === 'string' ? body.notes.trim() || null : null,
+            started_at: typeof body.started_at === 'string' ? body.started_at : null,
+            completed_at: typeof body.completed_at === 'string' ? body.completed_at : null,
+            created_at: now,
           }
-          piece.status = 'in_production'
           store.runs.push(run)
           return sendJson(res, 201, run)
         }
       }
 
-      const stageMatch = sub.match(/^\/workflow-execution\/stages\/(\d+)\/(start|complete|approve)$/)
-      if (stageMatch && method === 'POST') {
-        const stageId = Number(stageMatch[1])
-        const action = stageMatch[2]
-        for (const run of store.runs) {
-          const stage = run.workflow_instance.stages.find((s) => s.id === stageId)
-          if (!stage) continue
-          if (action === 'start') stage.status = 'in_progress'
-          else if (action === 'complete') stage.status = 'awaiting_approval'
-          else if (action === 'approve') stage.status = 'completed'
-          if (run.workflow_instance.stages.every((s) => s.status === 'completed')) {
-            run.status = 'completed'
-            const piece = store.content.find((c) => c.id === run.content_piece_id)
-            if (piece) piece.status = 'completed'
+      const runMatch = sub.match(/^\/production-runs\/(\d+)$/)
+      if (runMatch) {
+        const runId = Number(runMatch[1])
+        const run = store.runs.find((r) => r.id === runId)
+        if (!run) return sendJson(res, 404, { code: 'not_found', detail: 'Production run not found' })
+        if (method === 'GET') return sendJson(res, 200, run)
+        if (method === 'PATCH') {
+          const body = await readJson(req)
+          if (typeof body.status === 'string' && body.status.trim()) run.status = body.status.trim()
+          if ('notes' in body) {
+            run.notes = typeof body.notes === 'string' ? body.notes.trim() || null : null
           }
-          return sendJson(res, 200, stage)
+          if ('started_at' in body) {
+            run.started_at = typeof body.started_at === 'string' ? body.started_at : null
+          }
+          if ('completed_at' in body) {
+            run.completed_at = typeof body.completed_at === 'string' ? body.completed_at : null
+          }
+          return sendJson(res, 200, run)
         }
-        return sendJson(res, 404, { detail: 'Stage not found' })
       }
 
-      return sendJson(res, 404, { detail: `Mock CodeAcademy route not found: ${method} ${sub}` })
+      if (sub === '/workflow-templates' && method === 'GET') {
+        const contentType = getQueryParam(queryString, 'content_type')
+        const isActiveParam = getQueryParam(queryString, 'is_active')
+        const filtered = store.workflowTemplates.filter((tpl) => {
+          if (contentType && tpl.content_type !== contentType) return false
+          if (isActiveParam === 'true' && !tpl.is_active) return false
+          if (isActiveParam === 'false' && tpl.is_active) return false
+          return true
+        })
+        return sendJson(res, 200, paginate(filtered))
+      }
+
+      const runWorkflowMatch = sub.match(/^\/production-runs\/(\d+)\/workflow$/)
+      if (runWorkflowMatch) {
+        const runId = Number(runWorkflowMatch[1])
+        const run = store.runs.find((r) => r.id === runId)
+        if (!run) return sendJson(res, 404, { code: 'not_found', detail: 'Production run not found' })
+        const existing = store.workflows.find((w) => w.production_run_id === runId)
+        if (method === 'GET') {
+          if (!existing) {
+            return sendJson(res, 404, {
+              code: 'not_found',
+              detail: `No workflow instance found for production run ${runId}.`,
+            })
+          }
+          return sendJson(res, 200, existing)
+        }
+        if (method === 'POST') {
+          if (existing) {
+            return sendJson(res, 409, {
+              code: 'conflict',
+              detail: `Production run ${runId} already has workflow instance ${existing.id}.`,
+            })
+          }
+          const body = await readJson(req)
+          const templateId = Number(body.template_id)
+          const tpl = store.workflowTemplates.find((t) => t.id === templateId)
+          if (!tpl) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Workflow template ${templateId} not found.` })
+          }
+          const now = new Date().toISOString()
+          const workflowId = nextWorkflowId++
+          const stageIdMap = new Map<number, number>()
+          const stageInstances: MockStageInstance[] = tpl.stages
+            .slice()
+            .sort((a, b) => a.position - b.position || a.id - b.id)
+            .map((stage) => {
+              const instanceId = nextStageId++
+              stageIdMap.set(stage.id, instanceId)
+              return {
+                id: instanceId,
+                workflow_instance_id: workflowId,
+                stage_key: stage.key,
+                name: stage.name,
+                description: stage.description,
+                position: stage.position,
+                execution_type: stage.execution_type,
+                completion_criteria: stage.completion_criteria,
+                is_required: stage.is_required,
+                requires_approval: stage.requires_approval,
+                status: 'pending',
+                notes: null,
+                created_at: now,
+                updated_at: now,
+                depends_on_stage_instance_ids: stage.depends_on_stage_ids
+                  .map((depId) => stageIdMap.get(depId))
+                  .filter((id): id is number => id !== undefined),
+              }
+            })
+          const workflow: MockWorkflowInstance = {
+            id: workflowId,
+            production_run_id: runId,
+            template_id: tpl.id,
+            template_name: tpl.name,
+            template_version: tpl.version,
+            status: 'pending',
+            created_at: now,
+            updated_at: now,
+            stage_instances: stageInstances,
+          }
+          store.workflows.push(workflow)
+          return sendJson(res, 201, workflow)
+        }
+      }
+
+      const stagePatchMatch = sub.match(/^\/workflows\/(\d+)\/stages\/(\d+)$/)
+      if (stagePatchMatch && method === 'PATCH') {
+        const workflowId = Number(stagePatchMatch[1])
+        const stageId = Number(stagePatchMatch[2])
+        const workflow = store.workflows.find((w) => w.id === workflowId)
+        if (!workflow) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Workflow instance ${workflowId} not found.` })
+        }
+        const stage = workflow.stage_instances.find((s) => s.id === stageId)
+        if (!stage) {
+          return sendJson(res, 404, {
+            code: 'not_found',
+            detail: `Stage instance ${stageId} not found in workflow ${workflowId}.`,
+          })
+        }
+        const body = await readJson(req)
+        const transitions: Record<string, string[]> = {
+          pending: ['in_progress', 'skipped'],
+          in_progress: ['awaiting_approval', 'completed', 'failed', 'skipped'],
+          awaiting_approval: ['completed', 'in_progress', 'failed'],
+          failed: ['in_progress', 'skipped'],
+          skipped: ['pending', 'in_progress'],
+          completed: ['in_progress'],
+        }
+        if ('status' in body && body.status !== undefined) {
+          const nextStatus = String(body.status)
+          if (nextStatus !== stage.status) {
+            if (!(transitions[stage.status] ?? []).includes(nextStatus)) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: `Invalid stage status transition from '${stage.status}' to '${nextStatus}'.`,
+              })
+            }
+            if (nextStatus === 'skipped' && stage.is_required) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: `Required stage '${stage.stage_key}' cannot be skipped.`,
+              })
+            }
+            if (nextStatus === 'awaiting_approval' && !stage.requires_approval) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: `Stage '${stage.stage_key}' does not require approval and cannot enter 'awaiting_approval'.`,
+              })
+            }
+            if (nextStatus === 'completed') {
+              if (stage.requires_approval && stage.status !== 'awaiting_approval') {
+                return sendJson(res, 422, {
+                  code: 'validation_error',
+                  detail: `Stage '${stage.stage_key}' requires approval and must transition through 'awaiting_approval' before completion.`,
+                })
+              }
+              const incomplete = stage.depends_on_stage_instance_ids
+                .map((depId) => workflow.stage_instances.find((s) => s.id === depId))
+                .filter((dep): dep is MockStageInstance => dep !== undefined && dep.status !== 'completed')
+                .map((dep) => dep.stage_key)
+              if (incomplete.length > 0) {
+                return sendJson(res, 422, {
+                  code: 'validation_error',
+                  detail: `Cannot complete stage '${stage.stage_key}' while prerequisite stage(s) are incomplete: ${incomplete.join(', ')}.`,
+                })
+              }
+            }
+            stage.status = nextStatus as MockStageInstance['status']
+          }
+        }
+        if ('notes' in body) {
+          stage.notes = typeof body.notes === 'string' ? body.notes.trim() || null : null
+        }
+        stage.updated_at = new Date().toISOString()
+        workflow.updated_at = stage.updated_at
+        return sendJson(res, 200, stage)
+      }
+
+      return sendJson(res, 404, { code: 'not_found', detail: `Mock CodeAcademy route not found: ${method} ${sub}` })
     }
 
     next()

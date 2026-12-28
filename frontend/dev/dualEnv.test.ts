@@ -30,7 +30,26 @@ import {
   utcIsoToLocalParts,
 } from '../src/services/calendarAdapter.ts'
 import { calendarApi } from '../src/services/calendarApi.ts'
-import type { BackendCalendarEvent, HealthResponse } from '../src/types/domain.ts'
+import {
+  adaptWorkflowInstance,
+  getAvailableStageActions,
+  getIncompletePrerequisites,
+  normalizeTargetDuration,
+  resolveStageTransitionStatus,
+  toBackendContentPayload,
+  toBackendTopicPayload,
+} from '../src/services/codeAcademyAdapter.ts'
+import { codeAcademyApi } from '../src/services/codeAcademyApi.ts'
+import type {
+  BackendCalendarEvent,
+  BackendProductionRun,
+  BackendWorkflowInstance,
+  BackendWorkflowStageInstance,
+  ContentPiece,
+  HealthResponse,
+  Topic,
+  WorkflowStage,
+} from '../src/types/domain.ts'
 import {
   calendarRepository,
   filterEventsByScope,
@@ -230,9 +249,10 @@ test('mock API handler serves unified /api/health without legacy module health r
   assert.equal(passthrough.calledNext, true)
 })
 
-test('mock API handler supports full CodeAcademy CRUD and workflow stage transitions', async () => {
+test('mock API handler supports unified CodeAcademy CRUD, pagination, and workflow stage rules', async () => {
   const handler = createMockApiHandler()
 
+  // Topics CRUD + pagination envelope
   const createdTopic = await invoke(handler, 'POST', '/api/codeacademy/topics', {
     title: 'Testing Topic',
     description: 'Verifies contract',
@@ -240,43 +260,215 @@ test('mock API handler supports full CodeAcademy CRUD and workflow stage transit
   assert.equal(createdTopic.status, 201)
   const topicId = (createdTopic.body as { id: number }).id
 
+  const topicList = await invoke(handler, 'GET', '/api/codeacademy/topics?limit=50&offset=0')
+  assert.equal(topicList.status, 200)
+  const topicPage = topicList.body as PaginatedResponse<{ id: number; title: string }>
+  assert.equal(Array.isArray(topicPage.items), true)
+  assert.equal(topicPage.limit, 50)
+  assert.equal(topicPage.offset, 0)
+  assert.ok(topicPage.total >= 1)
+  assert.ok(topicPage.items.some((t) => t.id === topicId))
+
   const patchedTopic = await invoke(handler, 'PATCH', `/api/codeacademy/topics/${topicId}`, {
     title: 'Updated Topic',
   })
   assert.equal(patchedTopic.status, 200)
   assert.equal((patchedTopic.body as { title: string }).title, 'Updated Topic')
 
-  const createdContent = await invoke(handler, 'POST', '/api/codeacademy/content', {
+  // Legacy /content endpoint is removed
+  const legacyContent = await invoke(handler, 'GET', '/api/codeacademy/content')
+  assert.equal(legacyContent.status, 404)
+
+  // Content piece CRUD on unified /content-pieces (blank description normalized to null)
+  const createdContent = await invoke(handler, 'POST', '/api/codeacademy/content-pieces', {
     title: 'Test Video',
     topic_id: topicId,
-    content_type: 'short',
+    description: null,
+    content_type: 'long_form',
     target_duration_seconds: 90,
   })
   assert.equal(createdContent.status, 201)
-  const contentId = (createdContent.body as { id: number }).id
+  const contentBody = createdContent.body as { id: number; description: string | null }
+  const contentId = contentBody.id
+  assert.equal(contentBody.description, null)
 
-  const createdRun = await invoke(handler, 'POST', '/api/codeacademy/production-runs', {
-    content_piece_id: contentId,
-  })
+  const contentList = await invoke(
+    handler,
+    'GET',
+    `/api/codeacademy/content-pieces?topic_id=${topicId}&limit=10&offset=0`,
+  )
+  assert.equal(contentList.status, 200)
+  const contentPage = contentList.body as PaginatedResponse<{ id: number }>
+  assert.equal(contentPage.total, 1)
+  assert.equal(contentPage.items[0].id, contentId)
+
+  // Production run creation does NOT auto-create a workflow instance
+  const createdRun = await invoke(
+    handler,
+    'POST',
+    `/api/codeacademy/content-pieces/${contentId}/production-runs`,
+    {},
+  )
   assert.equal(createdRun.status, 201)
-  const stages = (createdRun.body as { workflow_instance: { stages: Array<{ id: number; status: string }> } })
-    .workflow_instance.stages
-  assert.equal(stages.length, 4)
+  const runBody = createdRun.body as { id: number; run_number: number }
+  const runId = runBody.id
+  assert.equal(runBody.run_number, 1)
+  assert.equal('workflow_instance' in (createdRun.body as Record<string, unknown>), false)
 
-  const started = await invoke(handler, 'POST', `/api/codeacademy/workflow-execution/stages/${stages[0].id}/start`)
-  assert.equal(started.status, 200)
-  assert.equal((started.body as { status: string }).status, 'in_progress')
+  const runsList = await invoke(
+    handler,
+    'GET',
+    `/api/codeacademy/content-pieces/${contentId}/production-runs`,
+  )
+  assert.equal(runsList.status, 200)
+  const runsPage = runsList.body as PaginatedResponse<{ id: number }>
+  assert.equal(runsPage.total, 1)
+  assert.equal(runsPage.items[0].id, runId)
 
-  const completed = await invoke(handler, 'POST', `/api/codeacademy/workflow-execution/stages/${stages[0].id}/complete`)
-  assert.equal(completed.status, 200)
-  assert.equal((completed.body as { status: string }).status, 'awaiting_approval')
+  // Workflow returns 404 before explicit creation
+  const missingWf = await invoke(handler, 'GET', `/api/codeacademy/production-runs/${runId}/workflow`)
+  assert.equal(missingWf.status, 404)
 
-  const approved = await invoke(handler, 'POST', `/api/codeacademy/workflow-execution/stages/${stages[0].id}/approve`)
-  assert.equal(approved.status, 200)
-  assert.equal((approved.body as { status: string }).status, 'completed')
+  // Fetch active templates and explicitly create workflow
+  const templatesRes = await invoke(handler, 'GET', '/api/codeacademy/workflow-templates?is_active=true')
+  assert.equal(templatesRes.status, 200)
+  const templatesPage = templatesRes.body as PaginatedResponse<{ id: number; content_type: string }>
+  const longFormTemplate = templatesPage.items.find((t) => t.content_type === 'long_form')!
+  assert.ok(longFormTemplate)
 
+  const createdWf = await invoke(handler, 'POST', `/api/codeacademy/production-runs/${runId}/workflow`, {
+    template_id: longFormTemplate.id,
+  })
+  assert.equal(createdWf.status, 201)
+  const workflow = createdWf.body as BackendWorkflowInstance
+  assert.equal(workflow.stage_instances.length, 4)
+
+  // Duplicate workflow creation is rejected with 409
+  const duplicateWf = await invoke(handler, 'POST', `/api/codeacademy/production-runs/${runId}/workflow`, {
+    template_id: longFormTemplate.id,
+  })
+  assert.equal(duplicateWf.status, 409)
+
+  const byKey = new Map(workflow.stage_instances.map((s) => [s.stage_key, s]))
+  const script = byKey.get('script')!
+  const record = byKey.get('record')!
+  const edit = byKey.get('edit')!
+  const review = byKey.get('review')!
+
+  // Required stage cannot be skipped
+  const skipRequired = await invoke(
+    handler,
+    'PATCH',
+    `/api/codeacademy/workflows/${workflow.id}/stages/${script.id}`,
+    { status: 'skipped' },
+  )
+  assert.equal(skipRequired.status, 422)
+
+  // Prerequisite check blocks completing `record` before `script` is completed
+  const startRecord = await invoke(
+    handler,
+    'PATCH',
+    `/api/codeacademy/workflows/${workflow.id}/stages/${record.id}`,
+    { status: 'in_progress' },
+  )
+  assert.equal(startRecord.status, 200)
+  const blockedRecord = await invoke(
+    handler,
+    'PATCH',
+    `/api/codeacademy/workflows/${workflow.id}/stages/${record.id}`,
+    { status: 'completed' },
+  )
+  assert.equal(blockedRecord.status, 422)
+
+  // Non-approval stage completes directly (in_progress -> completed)
+  const startScript = await invoke(
+    handler,
+    'PATCH',
+    `/api/codeacademy/workflows/${workflow.id}/stages/${script.id}`,
+    { status: 'in_progress' },
+  )
+  assert.equal(startScript.status, 200)
+  const invalidAwait = await invoke(
+    handler,
+    'PATCH',
+    `/api/codeacademy/workflows/${workflow.id}/stages/${script.id}`,
+    { status: 'awaiting_approval' },
+  )
+  assert.equal(invalidAwait.status, 422)
+  const completeScript = await invoke(
+    handler,
+    'PATCH',
+    `/api/codeacademy/workflows/${workflow.id}/stages/${script.id}`,
+    { status: 'completed' },
+  )
+  assert.equal(completeScript.status, 200)
+  assert.equal((completeScript.body as { status: string }).status, 'completed')
+
+  // Now `record` can fail, retry, and complete
+  const failRecord = await invoke(
+    handler,
+    'PATCH',
+    `/api/codeacademy/workflows/${workflow.id}/stages/${record.id}`,
+    { status: 'failed' },
+  )
+  assert.equal(failRecord.status, 200)
+  assert.equal((failRecord.body as { status: string }).status, 'failed')
+  const retryRecord = await invoke(
+    handler,
+    'PATCH',
+    `/api/codeacademy/workflows/${workflow.id}/stages/${record.id}`,
+    { status: 'in_progress' },
+  )
+  assert.equal(retryRecord.status, 200)
+  const completeRecord = await invoke(
+    handler,
+    'PATCH',
+    `/api/codeacademy/workflows/${workflow.id}/stages/${record.id}`,
+    { status: 'completed' },
+  )
+  assert.equal(completeRecord.status, 200)
+  assert.equal((completeRecord.body as { status: string }).status, 'completed')
+
+  // Optional stage can be skipped
+  const skipEdit = await invoke(
+    handler,
+    'PATCH',
+    `/api/codeacademy/workflows/${workflow.id}/stages/${edit.id}`,
+    { status: 'skipped' },
+  )
+  assert.equal(skipEdit.status, 200)
+  assert.equal((skipEdit.body as { status: string }).status, 'skipped')
+
+  // Approval-gated stage transitions in_progress -> awaiting_approval -> completed
+  const startReview = await invoke(
+    handler,
+    'PATCH',
+    `/api/codeacademy/workflows/${workflow.id}/stages/${review.id}`,
+    { status: 'in_progress' },
+  )
+  assert.equal(startReview.status, 200)
+  const awaitReview = await invoke(
+    handler,
+    'PATCH',
+    `/api/codeacademy/workflows/${workflow.id}/stages/${review.id}`,
+    { status: 'awaiting_approval' },
+  )
+  assert.equal(awaitReview.status, 200)
+  assert.equal((awaitReview.body as { status: string }).status, 'awaiting_approval')
+  const approveReview = await invoke(
+    handler,
+    'PATCH',
+    `/api/codeacademy/workflows/${workflow.id}/stages/${review.id}`,
+    { status: 'completed' },
+  )
+  assert.equal(approveReview.status, 200)
+  assert.equal((approveReview.body as { status: string }).status, 'completed')
+
+  // Deleting topic cascades and returns 204
   const deleted = await invoke(handler, 'DELETE', `/api/codeacademy/topics/${topicId}`)
   assert.equal(deleted.status, 204)
+  const afterDeleteContent = await invoke(handler, 'GET', `/api/codeacademy/content-pieces/${contentId}`)
+  assert.equal(afterDeleteContent.status, 404)
 })
 
 test('mock API handler enforces Vision Review expected_sha256 concurrency contract under GameCut', async () => {
@@ -1064,4 +1256,322 @@ test('calendarApi executes CRUD, status, range-filtered list, pagination, and su
   }
 })
 
+test('codeAcademyAdapter normalizes payloads, sorts workflow stages, and respects stage rules', () => {
+  assert.deepEqual(toBackendTopicPayload({ title: '  React Hooks  ', description: '   ' }), {
+    title: 'React Hooks',
+    description: null,
+  })
 
+  assert.deepEqual(
+    toBackendContentPayload({
+      topic_id: 3,
+      title: '  Deep Dive  ',
+      description: '',
+      content_type: 'long_form',
+      target_duration_seconds: 600,
+    }),
+    {
+      topic_id: 3,
+      title: 'Deep Dive',
+      description: null,
+      content_type: 'long_form',
+      target_duration_seconds: 600,
+    },
+  )
+
+  assert.equal(normalizeTargetDuration(''), null)
+  assert.equal(normalizeTargetDuration('120'), 120)
+  assert.throws(() => normalizeTargetDuration(0), /positive whole number/)
+  assert.throws(() => normalizeTargetDuration(12.5), /positive whole number/)
+
+  const makeStage = (overrides: Partial<BackendWorkflowStageInstance>): BackendWorkflowStageInstance => ({
+    id: 1,
+    workflow_instance_id: 10,
+    stage_key: 'stage',
+    name: 'Stage',
+    description: null,
+    position: 1,
+    execution_type: 'manual',
+    completion_criteria: null,
+    is_required: true,
+    requires_approval: false,
+    status: 'pending',
+    notes: null,
+    depends_on_stage_instance_ids: [],
+    created_at: '2026-12-27T00:00:00Z',
+    updated_at: '2026-12-27T00:00:00Z',
+    ...overrides,
+  })
+
+  const adapted = adaptWorkflowInstance({
+    id: 10,
+    production_run_id: 5,
+    template_id: 1,
+    template_name: 'Tutorial',
+    template_version: 2,
+    status: 'active',
+    created_at: '2026-12-27T00:00:00Z',
+    updated_at: '2026-12-27T00:00:00Z',
+    stage_instances: [
+      makeStage({ id: 30, stage_key: 'review', name: 'Review', position: 2, requires_approval: true, depends_on_stage_instance_ids: [20, 21] }),
+      makeStage({ id: 21, stage_key: 'edit', name: 'Edit', position: 1, is_required: false, status: 'in_progress' }),
+      makeStage({ id: 20, stage_key: 'script', name: 'Script', position: 1, status: 'completed' }),
+    ],
+  })
+
+  assert.deepEqual(
+    adapted.stages.map((s) => s.id),
+    [20, 21, 30],
+  )
+  assert.deepEqual(
+    getIncompletePrerequisites(adapted.stages[2], adapted.stages).map((s) => s.stage_key),
+    ['edit'],
+  )
+
+  // resolveStageTransitionStatus respects requires_approval
+  assert.equal(resolveStageTransitionStatus('complete', { requires_approval: false }), 'completed')
+  assert.equal(resolveStageTransitionStatus('complete', { requires_approval: true }), 'awaiting_approval')
+  assert.equal(resolveStageTransitionStatus('approve', { requires_approval: true }), 'completed')
+
+  // getAvailableStageActions enforces is_required & requires_approval
+  const requiredPending: WorkflowStage = { ...adapted.stages[0], status: 'pending', is_required: true }
+  assert.deepEqual(
+    getAvailableStageActions(requiredPending).map((a) => a.action),
+    ['start'],
+  )
+  const optionalInProgress: WorkflowStage = { ...adapted.stages[1], status: 'in_progress', is_required: false, requires_approval: false }
+  assert.deepEqual(
+    getAvailableStageActions(optionalInProgress).map((a) => [a.action, a.label, a.targetStatus]),
+    [
+      ['complete', 'Complete', 'completed'],
+      ['fail', 'Fail', 'failed'],
+      ['skip', 'Skip', 'skipped'],
+    ],
+  )
+  const approvalInProgress: WorkflowStage = { ...adapted.stages[2], status: 'in_progress', requires_approval: true }
+  assert.deepEqual(
+    getAvailableStageActions(approvalInProgress).map((a) => [a.action, a.label, a.targetStatus]),
+    [
+      ['complete', 'Request approval', 'awaiting_approval'],
+      ['fail', 'Fail', 'failed'],
+    ],
+  )
+  const awaitingApproval: WorkflowStage = { ...adapted.stages[2], status: 'awaiting_approval', requires_approval: true }
+  assert.deepEqual(
+    getAvailableStageActions(awaitingApproval).map((a) => [a.action, a.label]),
+    [
+      ['start', 'Reopen'],
+      ['approve', 'Approve'],
+      ['fail', 'Fail'],
+    ],
+  )
+})
+
+test('codeAcademyApi uses unified paths, paginates lists, handles 404 workflows, and surfaces errors', async () => {
+  const originalFetch = globalThis.fetch
+  const calls: Array<{ url: string; method: string; body?: unknown }> = []
+
+  const makeTopic = (id: number): Topic => ({
+    id,
+    title: `Topic ${id}`,
+    description: null,
+    status: 'active',
+  })
+  const makeContent = (id: number): ContentPiece => ({
+    id,
+    topic_id: 1,
+    title: `Content ${id}`,
+    description: null,
+    content_type: 'long_form',
+    target_duration_seconds: 300,
+    status: 'planned',
+  })
+  const makeRun = (id: number): BackendProductionRun => ({
+    id,
+    content_piece_id: 1,
+    run_number: 1,
+    status: 'planned',
+    notes: null,
+    started_at: null,
+    completed_at: null,
+    created_at: '2026-12-27T00:00:00Z',
+  })
+
+  try {
+    // Multi-page pagination on listAllTopics
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input)
+      calls.push({ url, method: init?.method ?? 'GET' })
+      if (url.includes('offset=0')) {
+        return new Response(
+          JSON.stringify({ items: [makeTopic(1), makeTopic(2)], total: 3, limit: 200, offset: 0 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(
+        JSON.stringify({ items: [makeTopic(3)], total: 3, limit: 200, offset: 2 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as typeof fetch
+
+    const allTopics = await codeAcademyApi.listAllTopics({ status: 'active' })
+    assert.deepEqual(
+      allTopics.map((t) => t.id),
+      [1, 2, 3],
+    )
+    assert.equal(calls.length, 2)
+    assert.ok(calls[0].url.startsWith('/api/codeacademy/topics?'))
+    assert.ok(calls[0].url.includes('status=active'))
+    assert.ok(calls[1].url.includes('offset=2'))
+
+    // Multi-page pagination on listAllContentPieces
+    calls.length = 0
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input)
+      calls.push({ url, method: init?.method ?? 'GET' })
+      if (url.includes('offset=0')) {
+        return new Response(
+          JSON.stringify({ items: [makeContent(10)], total: 2, limit: 200, offset: 0 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(
+        JSON.stringify({ items: [makeContent(11)], total: 2, limit: 200, offset: 1 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as typeof fetch
+
+    const allContent = await codeAcademyApi.listAllContentPieces({ topicId: 1 })
+    assert.deepEqual(
+      allContent.map((c) => c.id),
+      [10, 11],
+    )
+    assert.ok(calls[0].url.startsWith('/api/codeacademy/content-pieces?'))
+    assert.ok(calls[0].url.includes('topic_id=1'))
+
+    // createContentPiece normalizes blank description to null
+    calls.length = 0
+    globalThis.fetch = (async (input, init) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined
+      calls.push({ url: String(input), method: init?.method ?? 'GET', body })
+      return new Response(JSON.stringify(makeContent(99)), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    await codeAcademyApi.createContentPiece({
+      topic_id: 1,
+      title: '  New Piece  ',
+      description: '   ',
+      content_type: 'short',
+      target_duration_seconds: null,
+    })
+    assert.equal(calls[0].method, 'POST')
+    assert.equal(calls[0].url, '/api/codeacademy/content-pieces')
+    assert.deepEqual(calls[0].body, {
+      topic_id: 1,
+      title: 'New Piece',
+      description: null,
+      content_type: 'short',
+      target_duration_seconds: null,
+    })
+
+    // createProductionRun hits nested endpoint
+    calls.length = 0
+    globalThis.fetch = (async (input, init) => {
+      calls.push({ url: String(input), method: init?.method ?? 'GET' })
+      return new Response(JSON.stringify(makeRun(5)), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    const run = await codeAcademyApi.createProductionRun(99)
+    assert.equal(calls[0].url, '/api/codeacademy/content-pieces/99/production-runs')
+    assert.equal(run.workflow_instance, null)
+
+    // getWorkflowForRun returns null ONLY on 404
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'not_found', detail: 'No workflow' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+    assert.equal(await codeAcademyApi.getWorkflowForRun(5), null)
+
+    // getWorkflowForRun rethrows 500
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'internal_error', detail: 'Server down' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+    await assert.rejects(
+      () => codeAcademyApi.getWorkflowForRun(5),
+      (err: unknown) => err instanceof ApiError && err.status === 500 && err.message === 'Server down',
+    )
+
+    // transitionStage sends exact target status and propagates 409 / 422
+    calls.length = 0
+    globalThis.fetch = (async (input, init) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined
+      calls.push({ url: String(input), method: init?.method ?? 'GET', body })
+      return new Response(
+        JSON.stringify({
+          id: 42,
+          workflow_instance_id: 10,
+          stage_key: 'review',
+          name: 'Review',
+          description: null,
+          position: 4,
+          execution_type: 'manual',
+          completion_criteria: null,
+          is_required: true,
+          requires_approval: true,
+          status: 'awaiting_approval',
+          notes: null,
+          depends_on_stage_instance_ids: [],
+          created_at: '2026-12-27T00:00:00Z',
+          updated_at: '2026-12-27T00:00:00Z',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as typeof fetch
+
+    const transitioned = await codeAcademyApi.transitionStage(
+      10,
+      { id: 42, requires_approval: true },
+      'complete',
+    )
+    assert.equal(transitioned.status, 'awaiting_approval')
+    assert.equal(calls[0].method, 'PATCH')
+    assert.equal(calls[0].url, '/api/codeacademy/workflows/10/stages/42')
+    assert.equal((calls[0].body as { status: string }).status, 'awaiting_approval')
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'conflict', detail: 'Workflow already exists' }), {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+    await assert.rejects(
+      () => codeAcademyApi.createWorkflowForRun(5, 1),
+      (err: unknown) => err instanceof ApiError && err.status === 409 && err.code === 'conflict',
+    )
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          detail: [{ loc: ['body', 'status'], msg: 'Prerequisite not completed', type: 'value_error' }],
+        }),
+        { status: 422, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch
+    await assert.rejects(
+      () => codeAcademyApi.transitionStage(10, { id: 42, requires_approval: false }, 'complete'),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 422 &&
+        err.message === 'status: Prerequisite not completed',
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

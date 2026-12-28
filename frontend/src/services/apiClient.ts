@@ -1,11 +1,4 @@
-import type {
-  ContentPiece,
-  HealthResponse,
-  ProductionRun,
-  Project,
-  Recording,
-  Topic,
-} from '../types/domain'
+import type { HealthResponse, Project, Recording } from '../types/domain'
 
 export interface PaginatedResponse<T> {
   items: T[]
@@ -199,66 +192,4 @@ export const gameCutApi = {
   listRecordings: (limit = 100) =>
     apiRequest<{ items: Recording[] }>(gameCutPath(`/api/recordings?limit=${limit}`)),
   listProjects: () => apiRequest<Project[]>(gameCutPath('/api/projects')),
-}
-
-export const codeAcademyApi = {
-  listTopics: (limit = 100) => apiRequest<Topic[]>(codeAcademyPath(`/topics?limit=${limit}`)),
-  createTopic: (input: { title: string; description: string | null }) =>
-    apiRequest<Topic>(codeAcademyPath('/topics'), {
-      method: 'POST',
-      body: JSON.stringify(input),
-    }),
-  updateTopic: (id: number, input: { title: string; description: string | null }) =>
-    apiRequest<Topic>(codeAcademyPath(`/topics/${id}`), {
-      method: 'PATCH',
-      body: JSON.stringify(input),
-    }),
-  deleteTopic: (id: number) =>
-    apiRequest<void>(codeAcademyPath(`/topics/${id}`), { method: 'DELETE' }),
-
-  listContent: (limit = 100) =>
-    apiRequest<ContentPiece[]>(codeAcademyPath(`/content?limit=${limit}`)),
-  createContent: (input: {
-    title: string
-    description: string
-    topic_id: number
-    content_type: string
-    target_duration_seconds: number | null
-  }) =>
-    apiRequest<ContentPiece>(codeAcademyPath('/content'), {
-      method: 'POST',
-      body: JSON.stringify(input),
-    }),
-  updateContent: (
-    id: number,
-    input: {
-      title: string
-      description: string
-      topic_id: number
-      content_type: string
-      target_duration_seconds: number | null
-    },
-  ) =>
-    apiRequest<ContentPiece>(codeAcademyPath(`/content/${id}`), {
-      method: 'PATCH',
-      body: JSON.stringify(input),
-    }),
-
-  listProductionRuns: (contentPieceId: number) =>
-    apiRequest<ProductionRun[]>(
-      codeAcademyPath(`/production-runs?content_piece_id=${contentPieceId}`),
-    ),
-  createProductionRun: (contentPieceId: number) =>
-    apiRequest<ProductionRun>(codeAcademyPath('/production-runs'), {
-      method: 'POST',
-      body: JSON.stringify({ content_piece_id: contentPieceId }),
-    }),
-  transitionStage: (stageId: number, action: 'start' | 'complete' | 'approve') =>
-    apiRequest<{ id: number; name: string; status: string }>(
-      codeAcademyPath(`/workflow-execution/stages/${stageId}/${action}`),
-      {
-        method: 'POST',
-        body: JSON.stringify({ actor_type: 'human', actor_name: 'Local user' }),
-      },
-    ),
 }

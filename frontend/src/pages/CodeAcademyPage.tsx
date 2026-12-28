@@ -1,14 +1,21 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ArrowUpRight, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
 import { PageHeader } from '../components/layout/PageHeader'
 import { CustomSelect } from '../components/ui/SelectControls'
 import { EmptyState, MetricCard, Panel } from '../components/ui/UiPrimitives'
+import {
+  getAvailableStageActions,
+  getIncompletePrerequisites,
+} from '../services/codeAcademyAdapter.ts'
 import type {
+  CodeAcademyStageAction,
   CodeAcademyView,
   ContentPiece,
   ProductionRun,
   RouteState,
   Topic,
+  WorkflowStage,
+  WorkflowTemplate,
 } from '../types/domain'
 
 const CONTENT_STATUSES = [
@@ -26,14 +33,20 @@ export function CodeAcademyPage({
   content,
   selectedContentId,
   runs,
+  isLoadingRuns = false,
+  runsError = '',
+  workflowTemplates = [],
+  isCreatingWorkflow = false,
   onNavigate,
   onNewTopic,
   onEditTopic,
   onDeleteTopic,
   onNewContent,
   onEditContent,
+  onDeleteContent,
   onLoadRuns,
   onCreateRun,
+  onCreateWorkflow,
   onStageAction,
   onClearSelectedRun,
 }: {
@@ -42,20 +55,31 @@ export function CodeAcademyPage({
   content: ContentPiece[]
   selectedContentId: number | null
   runs: ProductionRun[]
+  isLoadingRuns?: boolean
+  runsError?: string
+  workflowTemplates?: WorkflowTemplate[]
+  isCreatingWorkflow?: boolean
   onNavigate: (next: RouteState) => void
   onNewTopic: () => void
   onEditTopic: (topic: Topic) => void
   onDeleteTopic: (topic: Topic) => void
   onNewContent: () => void
   onEditContent: (piece: ContentPiece) => void
+  onDeleteContent?: (piece: ContentPiece) => void
   onLoadRuns: (contentId: number) => void
   onCreateRun: (contentId: number) => void
-  onStageAction: (stageId: number, action: 'start' | 'complete' | 'approve') => void
+  onCreateWorkflow?: (runId: number, templateId: number) => void
+  onStageAction: (
+    workflowInstanceId: number,
+    stage: WorkflowStage,
+    action: CodeAcademyStageAction,
+  ) => void
   onClearSelectedRun: () => void
 }) {
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null)
+  const [selectedTemplateId, setSelectedTemplateId] = useState('')
 
   const filteredTopics = topics.filter((topic) =>
     `${topic.title} ${topic.description || ''}`.toLowerCase().includes(search.toLowerCase()),
@@ -68,6 +92,27 @@ export function CodeAcademyPage({
   const selectedContent = content.find((item) => item.id === selectedContentId) ?? null
   const activeRun =
     runs.find((run) => run.id === selectedRunId) ?? runs[runs.length - 1] ?? null
+
+  const sortedTemplates = useMemo(() => {
+    if (!selectedContent) return workflowTemplates
+    return [...workflowTemplates].sort((a, b) => {
+      const aMatch = a.content_type === selectedContent.content_type ? 0 : 1
+      const bMatch = b.content_type === selectedContent.content_type ? 0 : 1
+      if (aMatch !== bMatch) return aMatch - bMatch
+      return a.name.localeCompare(b.name)
+    })
+  }, [workflowTemplates, selectedContent])
+
+  useEffect(() => {
+    if (!sortedTemplates.length) {
+      setSelectedTemplateId('')
+      return
+    }
+    const stillExists = sortedTemplates.some((tpl) => String(tpl.id) === selectedTemplateId)
+    if (!stillExists) {
+      setSelectedTemplateId(String(sortedTemplates[0].id))
+    }
+  }, [sortedTemplates, selectedTemplateId])
 
   if (view === 'topics') {
     return (
@@ -237,6 +282,16 @@ export function CodeAcademyPage({
                           >
                             <Pencil size={13} />
                           </button>
+                          {onDeleteContent ? (
+                            <button
+                              type="button"
+                              className="icon-btn danger"
+                              aria-label={`Delete ${item.title}`}
+                              onClick={() => onDeleteContent(item)}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
@@ -280,6 +335,8 @@ export function CodeAcademyPage({
   }
 
   if (view === 'runs') {
+    const activeWorkflow = activeRun?.workflow_instance ?? null
+
     return (
       <div className="page-stack">
         <PageHeader
@@ -350,10 +407,17 @@ export function CodeAcademyPage({
                 title="Select a content piece"
                 description="Choose an item on the left to inspect runs or start a new production workflow."
               />
+            ) : isLoadingRuns ? (
+              <EmptyState
+                title="Loading production runs"
+                description="Fetching runs and workflow instances from the backend."
+              />
+            ) : runsError ? (
+              <EmptyState title="Could not load production runs" description={runsError} />
             ) : !runs.length ? (
               <EmptyState
                 title="No production runs yet"
-                description="Start a run to generate workflow stages for this content piece."
+                description="Start a run to track production for this content piece."
                 action={
                   <button
                     type="button"
@@ -369,9 +433,8 @@ export function CodeAcademyPage({
                 <div className="run-tabs" role="tablist" aria-label="Production runs">
                   {runs.map((run) => {
                     const isSelected = run.id === activeRun.id
-                    const completedStages = run.workflow_instance.stages.filter(
-                      (s) => s.status === 'completed',
-                    ).length
+                    const stages = run.workflow_instance?.stages ?? []
+                    const completedStages = stages.filter((s) => s.status === 'completed').length
                     return (
                       <button
                         key={run.id}
@@ -386,7 +449,7 @@ export function CodeAcademyPage({
                           {run.status.replace('_', ' ')}
                         </span>
                         <span className="run-tab-count tabular">
-                          {completedStages}/{run.workflow_instance.stages.length}
+                          {run.workflow_instance ? `${completedStages}/${stages.length}` : '—'}
                         </span>
                       </button>
                     )
@@ -399,52 +462,103 @@ export function CodeAcademyPage({
                   aria-label={`Run #${activeRun.run_number} stages`}
                 >
                   <div className="run-block-head">
-                    <strong className="tabular">Run #{activeRun.run_number}</strong>
+                    <strong className="tabular">
+                      Run #{activeRun.run_number}
+                      {activeWorkflow
+                        ? ` · ${activeWorkflow.template_name} (v${activeWorkflow.template_version})`
+                        : ''}
+                    </strong>
                     <span className={`run-status-badge run-status-${activeRun.status}`}>
                       {activeRun.status.replace('_', ' ')}
                     </span>
                   </div>
-                  <div className="list-table">
-                    {activeRun.workflow_instance.stages.map((stage) => (
-                      <div key={stage.id} className="list-row">
-                        <div className="list-row-main">
-                          <span className="list-row-title">{stage.name}</span>
-                          <span className={`list-row-meta run-stage-status run-status-${stage.status}`}>
-                            {stage.status.replace('_', ' ')}
-                          </span>
-                        </div>
-                        <div className="row-actions">
-                          {stage.status === 'pending' ? (
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => onStageAction(stage.id, 'start')}
-                            >
-                              Start
-                            </button>
-                          ) : null}
-                          {stage.status === 'in_progress' ? (
-                            <button
-                              type="button"
-                              className="btn btn-primary btn-sm"
-                              onClick={() => onStageAction(stage.id, 'complete')}
-                            >
-                              Complete
-                            </button>
-                          ) : null}
-                          {stage.status === 'awaiting_approval' ? (
+                  {!activeWorkflow ? (
+                    <EmptyState
+                      title="No workflow attached to this run"
+                      description={
+                        sortedTemplates.length
+                          ? 'Choose an active workflow template to initialize stages for this run.'
+                          : 'No active workflow templates are available yet. Create a template on the backend first.'
+                      }
+                      action={
+                        sortedTemplates.length && onCreateWorkflow ? (
+                          <div className="row-actions">
+                            <CustomSelect
+                              id="workflow-template-select"
+                              ariaLabel="Select workflow template"
+                              compact
+                              value={selectedTemplateId}
+                              onChange={setSelectedTemplateId}
+                              options={sortedTemplates.map((tpl) => ({
+                                value: String(tpl.id),
+                                label: `${tpl.name} (${tpl.content_type.replace('_', ' ')}, v${tpl.version})`,
+                              }))}
+                            />
                             <button
                               type="button"
                               className="btn btn-primary btn-sm"
-                              onClick={() => onStageAction(stage.id, 'approve')}
+                              disabled={!selectedTemplateId || isCreatingWorkflow}
+                              onClick={() =>
+                                onCreateWorkflow(activeRun.id, Number(selectedTemplateId))
+                              }
                             >
-                              Approve
+                              {isCreatingWorkflow ? 'Creating…' : 'Create workflow'}
                             </button>
-                          ) : null}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                          </div>
+                        ) : undefined
+                      }
+                    />
+                  ) : !activeWorkflow.stages.length ? (
+                    <EmptyState
+                      title="Workflow has no stages"
+                      description={`Template "${activeWorkflow.template_name}" contains no stage instances.`}
+                    />
+                  ) : (
+                    <div className="list-table">
+                      {activeWorkflow.stages.map((stage) => {
+                        const actions = getAvailableStageActions(stage)
+                        const incompletePrereqs = getIncompletePrerequisites(
+                          stage,
+                          activeWorkflow.stages,
+                        )
+                        const flags: string[] = []
+                        if (stage.requires_approval) flags.push('Approval required')
+                        if (stage.is_required === false) flags.push('Optional')
+                        if (incompletePrereqs.length) {
+                          flags.push(
+                            `Waiting on: ${incompletePrereqs.map((entry) => entry.name).join(', ')}`,
+                          )
+                        }
+                        return (
+                          <div key={stage.id} className="list-row">
+                            <div className="list-row-main">
+                              <span className="list-row-title">{stage.name}</span>
+                              <span
+                                className={`list-row-meta run-stage-status run-status-${stage.status}`}
+                              >
+                                {stage.status.replace('_', ' ')}
+                                {flags.length ? ` · ${flags.join(' · ')}` : ''}
+                              </span>
+                            </div>
+                            <div className="row-actions">
+                              {actions.map((item) => (
+                                <button
+                                  key={item.action}
+                                  type="button"
+                                  className={`btn btn-${item.variant} btn-sm`}
+                                  onClick={() =>
+                                    onStageAction(activeWorkflow.id, stage, item.action)
+                                  }
+                                >
+                                  {item.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : null}

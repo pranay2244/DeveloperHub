@@ -41,11 +41,32 @@ export interface HealthResponse {
   database: DatabaseHealth
 }
 
+export type CodeAcademyContentType = 'long_form' | 'short' | 'demo'
+export type CodeAcademyContentStatus =
+  | 'idea'
+  | 'planned'
+  | 'in_production'
+  | 'completed'
+  | 'published'
+  | 'archived'
+export type CodeAcademyExecutionType = 'manual' | 'automated' | 'ai_assisted'
+export type CodeAcademyStageStatus =
+  | 'pending'
+  | 'in_progress'
+  | 'awaiting_approval'
+  | 'completed'
+  | 'failed'
+  | 'skipped'
+export type CodeAcademyStageAction = 'start' | 'complete' | 'approve' | 'fail' | 'skip'
+export type CodeAcademyActorType = 'human' | 'ai' | 'system'
+
 export interface Topic {
   id: number
   title: string
   description?: string | null
   status: string
+  created_at?: string
+  updated_at?: string
 }
 
 export interface ContentPiece {
@@ -53,9 +74,11 @@ export interface ContentPiece {
   topic_id: number
   title: string
   description?: string | null
-  content_type: string
+  content_type: CodeAcademyContentType | string
   target_duration_seconds?: number | null
-  status: string
+  status: CodeAcademyContentStatus | string
+  created_at?: string
+  updated_at?: string
 }
 
 export interface Recording {
@@ -82,10 +105,101 @@ export interface Project {
   recordings_count: number
 }
 
-export interface WorkflowStage {
+export interface WorkflowTemplateStage {
+  id: number
+  template_id: number
+  key: string
+  name: string
+  description: string | null
+  position: number
+  execution_type: CodeAcademyExecutionType
+  completion_criteria: string | null
+  is_required: boolean
+  requires_approval: boolean
+  depends_on_stage_ids: number[]
+}
+
+export interface WorkflowTemplate {
   id: number
   name: string
+  description: string | null
+  content_type: CodeAcademyContentType
+  version: number
+  is_active: boolean
+  created_at: string
+  updated_at: string
+  stages: WorkflowTemplateStage[]
+}
+
+export interface BackendWorkflowStageInstance {
+  id: number
+  workflow_instance_id: number
+  stage_key: string
+  name: string
+  description: string | null
+  position: number
+  execution_type: CodeAcademyExecutionType
+  completion_criteria: string | null
+  is_required: boolean
+  requires_approval: boolean
+  status: CodeAcademyStageStatus
+  notes: string | null
+  created_at: string
+  updated_at: string
+  depends_on_stage_instance_ids: number[]
+}
+
+export interface BackendWorkflowInstance {
+  id: number
+  production_run_id: number
+  template_id: number | null
+  template_name: string
+  template_version: number
   status: string
+  created_at: string
+  updated_at: string
+  stage_instances: BackendWorkflowStageInstance[]
+}
+
+export interface BackendProductionRun {
+  id: number
+  content_piece_id: number
+  status: string
+  run_number: number
+  notes: string | null
+  started_at: string | null
+  completed_at: string | null
+  created_at: string
+}
+
+export interface WorkflowStage {
+  id: number
+  workflow_instance_id?: number
+  stage_key?: string
+  name: string
+  description?: string | null
+  position?: number
+  execution_type?: CodeAcademyExecutionType
+  completion_criteria?: string | null
+  is_required?: boolean
+  requires_approval?: boolean
+  status: CodeAcademyStageStatus
+  notes?: string | null
+  depends_on_stage_instance_ids?: number[]
+  created_at?: string
+  updated_at?: string
+}
+
+export interface WorkflowInstance {
+  id: number
+  production_run_id: number
+  template_id: number | null
+  template_name: string
+  template_version: number
+  status: string
+  created_at?: string
+  updated_at?: string
+  stages: WorkflowStage[]
 }
 
 export interface ProductionRun {
@@ -93,9 +207,11 @@ export interface ProductionRun {
   content_piece_id: number
   run_number: number
   status: string
-  workflow_instance: {
-    stages: WorkflowStage[]
-  }
+  notes?: string | null
+  started_at?: string | null
+  completed_at?: string | null
+  created_at?: string
+  workflow_instance: WorkflowInstance | null
 }
 
 export type CalendarService = ServiceId | 'developerhub'
