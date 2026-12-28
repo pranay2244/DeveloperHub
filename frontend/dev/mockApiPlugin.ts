@@ -805,12 +805,24 @@ export function createMockApiHandler(): MockMiddleware {
     const [pathname, queryString = ''] = fullUrl.split('?')
     const method = (req.method || 'GET').toUpperCase()
 
+    if (method === 'GET' && pathname === '/api/health') {
+      return sendJson(res, 200, {
+        status: 'ok',
+        service: 'DeveloperHub API',
+        environment: 'mock',
+        database: {
+          status: 'ok',
+          dialect: 'sqlite',
+          foreign_keys: true,
+          journal_mode: 'wal',
+          busy_timeout_ms: 5000,
+        },
+      })
+    }
+
     if (pathname.startsWith('/api/gamecut/')) {
       const sub = pathname.slice('/api/gamecut'.length)
 
-      if (method === 'GET' && sub === '/health') {
-        return sendJson(res, 200, { status: 'ok', mode: 'mock' })
-      }
       if (method === 'GET' && sub === '/api/recordings') {
         const limitParam = getQueryParam(queryString, 'limit')
         const limit = limitParam ? Math.max(0, Number(limitParam)) : store.recordings.length
@@ -1156,9 +1168,6 @@ export function createMockApiHandler(): MockMiddleware {
 
     if (pathname.startsWith('/api/codeacademy/')) {
       const sub = pathname.slice('/api/codeacademy'.length)
-      if (method === 'GET' && sub === '/health') {
-        return sendJson(res, 200, { status: 'ok', mode: 'mock' })
-      }
 
       if (sub === '/topics') {
         if (method === 'GET') {

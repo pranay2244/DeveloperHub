@@ -6,8 +6,7 @@ export interface ProxyRule {
   rewrite: (path: string) => string
 }
 
-export const DEFAULT_GAMECUT_URL = 'http://127.0.0.1:8001'
-export const DEFAULT_CODEACADEMY_URL = 'http://127.0.0.1:8000'
+export const DEFAULT_DEVELOPERHUB_URL = 'http://127.0.0.1:8000'
 
 /**
  * Resolves API_MODE strictly. Defaults to 'real' so local development never
@@ -48,24 +47,19 @@ export function parseAllowedHosts(raw?: string): string[] | true | undefined {
 }
 
 /**
- * Builds Vite proxy rules for local/real backend integrations.
- * Vision Review is consolidated under the GameCut FastAPI backend (GAMECUT_API_URL, default :8001),
- * so changing GAMECUT_API_URL updates both GameCut and Vision Review in one place.
+ * Builds Vite proxy rules for the unified DeveloperHub FastAPI backend.
+ * Proxies every /api/* request (health, gamecut, vision-review, codeacademy, calendar)
+ * to DEVELOPERHUB_API_URL without stripping or rewriting path prefixes.
  */
 export function buildRealProxyConfig(env: Record<string, string | undefined>): Record<string, ProxyRule> {
-  const gamecutTarget = (env.GAMECUT_API_URL ?? '').trim() || DEFAULT_GAMECUT_URL
-  const codeacademyTarget = (env.CODEACADEMY_API_URL ?? '').trim() || DEFAULT_CODEACADEMY_URL
+  const rawTarget = (env.DEVELOPERHUB_API_URL ?? '').trim()
+  const target = (rawTarget || DEFAULT_DEVELOPERHUB_URL).replace(/\/+$/, '')
 
   return {
-    '/api/gamecut': {
-      target: gamecutTarget,
+    '/api': {
+      target,
       changeOrigin: true,
-      rewrite: (path) => path.replace(/^\/api\/gamecut/, ''),
-    },
-    '/api/codeacademy': {
-      target: codeacademyTarget,
-      changeOrigin: true,
-      rewrite: (path) => path.replace(/^\/api\/codeacademy/, '/api'),
+      rewrite: (path) => path,
     },
   }
 }

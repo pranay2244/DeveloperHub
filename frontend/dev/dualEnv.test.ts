@@ -2,15 +2,21 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
 import {
-  DEFAULT_CODEACADEMY_URL,
-  DEFAULT_GAMECUT_URL,
+  DEFAULT_DEVELOPERHUB_URL,
   buildRealProxyConfig,
   parseAllowedHosts,
   parseApiMode,
   parsePort,
 } from './apiConfig.ts'
+import viteConfig from '../vite.config.ts'
 import { createMockApiHandler, type MockRequest, type MockResponse } from './mockApiPlugin.ts'
-import { apiRequest } from '../src/services/apiClient.ts'
+import {
+  ApiError,
+  apiRequest,
+  healthApi,
+  type PaginatedResponse,
+} from '../src/services/apiClient.ts'
+import type { HealthResponse } from '../src/types/domain.ts'
 import {
   calendarRepository,
   filterEventsByScope,
@@ -93,42 +99,109 @@ test('parseAllowedHosts keeps Vite strict default unless explicitly configured',
   assert.equal(parseAllowedHosts('true'), true)
 })
 
-test('buildRealProxyConfig consolidates Vision Review under GameCut without port 8765', () => {
+test('buildRealProxyConfig routes all /api/* paths unchanged to the unified DeveloperHub backend', () => {
   const proxy = buildRealProxyConfig({})
-  assert.deepEqual(Object.keys(proxy).sort(), ['/api/codeacademy', '/api/gamecut'])
+  assert.deepEqual(Object.keys(proxy), ['/api'])
 
-  assert.equal(proxy['/api/gamecut'].target, DEFAULT_GAMECUT_URL)
-  assert.equal(proxy['/api/gamecut'].rewrite('/api/gamecut/health'), '/health')
-  assert.equal(proxy['/api/gamecut'].rewrite('/api/gamecut/api/recordings?limit=100'), '/api/recordings?limit=100')
-  assert.equal(proxy['/api/gamecut'].rewrite('/api/gamecut/api/vision-review/state'), '/api/vision-review/state')
-  assert.equal(
-    proxy['/api/gamecut'].rewrite('/api/gamecut/api/vision-review/media/clip.mp4'),
-    '/api/vision-review/media/clip.mp4',
-  )
+  const apiRule = proxy['/api']
+  assert.equal(apiRule.target, DEFAULT_DEVELOPERHUB_URL)
+  assert.equal(apiRule.changeOrigin, true)
 
-  assert.equal(proxy['/api/codeacademy'].target, DEFAULT_CODEACADEMY_URL)
-  assert.equal(proxy['/api/codeacademy'].rewrite('/api/codeacademy/health'), '/api/health')
-  assert.equal(proxy['/api/codeacademy'].rewrite('/api/codeacademy/topics?limit=100'), '/api/topics?limit=100')
-
-  for (const rule of Object.values(proxy)) {
-    assert.equal(rule.target.includes('8765'), false)
+  const paths = [
+    '/api/health',
+    '/api/gamecut/recordings',
+    '/api/gamecut/vision-review/state',
+    '/api/gamecut/vision-review/media/candidates/C001/clip',
+    '/api/codeacademy/topics?limit=100',
+    '/api/calendar/events?limit=50',
+  ]
+  for (const path of paths) {
+    assert.equal(apiRule.rewrite(path), path)
   }
 
-  const overridden = buildRealProxyConfig({
-    GAMECUT_API_URL: 'https://gamecut.internal.example',
-    CODEACADEMY_API_URL: 'https://codeacademy.internal.example',
+  // Legacy dual-backend env vars must not affect or reintroduce prefix-rewriting rules
+  const withLegacyVars = buildRealProxyConfig({
+    GAMECUT_API_URL: 'https://legacy-gamecut.example',
+    CODEACADEMY_API_URL: 'https://legacy-codeacademy.example',
   })
-  assert.equal(overridden['/api/gamecut'].target, 'https://gamecut.internal.example')
-  assert.equal(overridden['/api/codeacademy'].target, 'https://codeacademy.internal.example')
+  assert.deepEqual(Object.keys(withLegacyVars), ['/api'])
+  assert.equal(withLegacyVars['/api'].target, DEFAULT_DEVELOPERHUB_URL)
+
+  const overridden = buildRealProxyConfig({
+    DEVELOPERHUB_API_URL: 'https://devhub.internal.example/',
+  })
+  assert.equal(overridden['/api'].target, 'https://devhub.internal.example')
 })
 
-test('mock API handler isolates mock mode header and supports GameCut routes', async () => {
+test('vite config registers mock plugin strictly in mock mode and proxies /api in real mode', () => {
+  const originalApiMode = process.env.API_MODE
+  const originalBackendUrl = process.env.DEVELOPERHUB_API_URL
+
+  const pluginNames = (plugins: unknown): string[] => {
+    if (!Array.isArray(plugins)) return []
+    return plugins
+      .flatMap((entry) => (Array.isArray(entry) ? entry : [entry]))
+      .map((entry) =>
+        entry && typeof entry === 'object' && 'name' in entry ? String(entry.name) : '',
+      )
+      .filter(Boolean)
+  }
+
+  try {
+    delete process.env.API_MODE
+    delete process.env.DEVELOPERHUB_API_URL
+    const resolver = viteConfig as (env: { mode: string; command: string }) => {
+      plugins?: unknown
+      server?: { proxy?: Record<string, { target: string; rewrite?: (path: string) => string }> }
+    }
+
+    const realCfg = resolver({ mode: 'development', command: 'serve' })
+    assert.equal(pluginNames(realCfg.plugins).includes('developerhub-mock-api'), false)
+    assert.deepEqual(Object.keys(realCfg.server?.proxy ?? {}), ['/api'])
+    assert.equal(realCfg.server?.proxy?.['/api'].target, DEFAULT_DEVELOPERHUB_URL)
+    assert.equal(realCfg.server?.proxy?.['/api'].rewrite?.('/api/health'), '/api/health')
+    assert.equal(realCfg.server?.proxy?.['/api'].rewrite?.('/api/calendar/events'), '/api/calendar/events')
+
+    process.env.API_MODE = 'mock'
+    const mockCfg = resolver({ mode: 'development', command: 'serve' })
+    assert.equal(pluginNames(mockCfg.plugins).includes('developerhub-mock-api'), true)
+    assert.deepEqual(Object.keys(mockCfg.server?.proxy ?? {}), [])
+
+    process.env.API_MODE = 'invalid'
+    assert.throws(() => resolver({ mode: 'development', command: 'serve' }), /Invalid API_MODE/)
+  } finally {
+    if (originalApiMode === undefined) delete process.env.API_MODE
+    else process.env.API_MODE = originalApiMode
+    if (originalBackendUrl === undefined) delete process.env.DEVELOPERHUB_API_URL
+    else process.env.DEVELOPERHUB_API_URL = originalBackendUrl
+  }
+})
+
+test('mock API handler serves unified /api/health without legacy module health routes', async () => {
   const handler = createMockApiHandler()
 
-  const health = await invoke(handler, 'GET', '/api/gamecut/health')
+  const health = await invoke(handler, 'GET', '/api/health')
   assert.equal(health.status, 200)
   assert.equal(health.headers['x-developerhub-api-mode'], 'mock')
-  assert.deepEqual(health.body, { status: 'ok', mode: 'mock' })
+  assert.deepEqual(health.body, {
+    status: 'ok',
+    service: 'DeveloperHub API',
+    environment: 'mock',
+    database: {
+      status: 'ok',
+      dialect: 'sqlite',
+      foreign_keys: true,
+      journal_mode: 'wal',
+      busy_timeout_ms: 5000,
+    },
+  })
+  assert.equal('mode' in (health.body as Record<string, unknown>), false)
+
+  const legacyGameCutHealth = await invoke(handler, 'GET', '/api/gamecut/health')
+  assert.equal(legacyGameCutHealth.status, 404)
+
+  const legacyCodeAcademyHealth = await invoke(handler, 'GET', '/api/codeacademy/health')
+  assert.equal(legacyCodeAcademyHealth.status, 404)
 
   const recordings = await invoke(handler, 'GET', '/api/gamecut/api/recordings?limit=1')
   assert.equal(recordings.status, 200)
@@ -442,6 +515,186 @@ test('apiRequest deduplicates concurrent in-flight GET calls while allowing subs
     const r3 = await apiRequest<{ items: Array<{ id: number }> }>('/api/gamecut/api/recordings?limit=100')
     assert.equal(fetchCount, 2)
     assert.deepEqual(r3, { items: [{ id: 2 }] })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('apiRequest parses paginated JSON responses and handles empty 204 responses', async () => {
+  const originalFetch = globalThis.fetch
+  const expected: PaginatedResponse<{ id: number; title: string }> = {
+    items: [{ id: 1, title: 'Unified item' }],
+    total: 42,
+    limit: 50,
+    offset: 0,
+  }
+
+  try {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify(expected), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+
+    const page = await apiRequest<PaginatedResponse<{ id: number; title: string }>>(
+      '/api/codeacademy/topics?limit=50',
+    )
+    assert.deepEqual(page, expected)
+
+    globalThis.fetch = (async () => new Response(null, { status: 204 })) as typeof fetch
+    const deleted = await apiRequest<void>('/api/calendar/events/12', { method: 'DELETE' })
+    assert.equal(deleted, undefined)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('apiRequest preserves 404, 409, and 422 status codes with readable domain and validation messages', async () => {
+  const originalFetch = globalThis.fetch
+
+  try {
+    // 404 domain error
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'not_found', detail: 'Resource not found' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+
+    await assert.rejects(
+      () => apiRequest('/api/calendar/events/999'),
+      (err: unknown) => {
+        assert.ok(err instanceof ApiError)
+        assert.equal(err.status, 404)
+        assert.equal(err.code, 'not_found')
+        assert.equal(err.detail, 'Resource not found')
+        assert.equal(err.message, 'Resource not found')
+        return true
+      },
+    )
+
+    // 409 conflict error
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'conflict', detail: 'Event already exists' }), {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+
+    await assert.rejects(
+      () => apiRequest('/api/calendar/events', { method: 'POST', body: '{}' }),
+      (err: unknown) => {
+        assert.ok(err instanceof ApiError)
+        assert.equal(err.status, 409)
+        assert.equal(err.code, 'conflict')
+        assert.equal(err.message, 'Event already exists')
+        return true
+      },
+    )
+
+    // 422 FastAPI / Pydantic validation array
+    const validationDetail = [
+      { loc: ['body', 'title'], msg: 'Field required', type: 'missing' },
+      { loc: ['body', 'end_at'], msg: 'Must be after start_at', type: 'value_error' },
+    ]
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ detail: validationDetail }), {
+        status: 422,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+
+    await assert.rejects(
+      () => apiRequest('/api/calendar/events', { method: 'POST', body: '{}' }),
+      (err: unknown) => {
+        assert.ok(err instanceof ApiError)
+        assert.equal(err.status, 422)
+        assert.equal(typeof err.message, 'string')
+        assert.equal(err.message, 'title: Field required; end_at: Must be after start_at')
+        assert.deepEqual(err.errors, ['title: Field required', 'end_at: Must be after start_at'])
+        assert.deepEqual(err.detail, validationDetail)
+        return true
+      },
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('healthApi calls /api/health, reads mock mode header, and surfaces 503 degraded payloads', async () => {
+  const originalFetch = globalThis.fetch
+  const healthyPayload: HealthResponse = {
+    status: 'ok',
+    service: 'DeveloperHub API',
+    environment: 'development',
+    database: {
+      status: 'ok',
+      dialect: 'sqlite',
+      foreign_keys: true,
+      journal_mode: 'wal',
+      busy_timeout_ms: 5000,
+    },
+  }
+  const degradedPayload: HealthResponse = {
+    status: 'degraded',
+    service: 'DeveloperHub API',
+    environment: 'development',
+    database: {
+      status: 'error',
+      error: 'OperationalError',
+    },
+  }
+
+  try {
+    let lastUrl = ''
+    globalThis.fetch = (async (input) => {
+      lastUrl = String(input)
+      return new Response(JSON.stringify(healthyPayload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    const direct = await healthApi.get()
+    assert.equal(lastUrl, '/api/health')
+    assert.deepEqual(direct, healthyPayload)
+
+    const realCheck = await healthApi.check()
+    assert.equal(realCheck.httpStatus, 200)
+    assert.equal(realCheck.isMockMode, false)
+    assert.deepEqual(realCheck.health, healthyPayload)
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify(healthyPayload), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-DeveloperHub-Api-Mode': 'mock',
+        },
+      })) as typeof fetch
+
+    const mockCheck = await healthApi.check()
+    assert.equal(mockCheck.isMockMode, true)
+    assert.equal(mockCheck.httpStatus, 200)
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify(degradedPayload), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+
+    const degradedCheck = await healthApi.check()
+    assert.equal(degradedCheck.httpStatus, 503)
+    assert.equal(degradedCheck.isMockMode, false)
+    assert.deepEqual(degradedCheck.health, degradedPayload)
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'internal_error', detail: 'Boom' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+
+    await assert.rejects(
+      () => healthApi.check(),
+      (err: unknown) => err instanceof ApiError && err.status === 500 && err.message === 'Boom',
+    )
   } finally {
     globalThis.fetch = originalFetch
   }

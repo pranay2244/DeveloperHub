@@ -10,7 +10,7 @@ import { CalendarPage } from './pages/CalendarPage'
 import { CodeAcademyPage } from './pages/CodeAcademyPage'
 import { GameCutPage } from './pages/GameCutPage'
 import { OverviewPage } from './pages/OverviewPage'
-import { codeAcademyApi, gameCutApi } from './services/apiClient'
+import { codeAcademyApi, gameCutApi, healthApi } from './services/apiClient'
 import {
   calendarRepository,
   type CalendarMode,
@@ -20,6 +20,7 @@ import {
 import type {
   CalendarEvent,
   ContentPiece,
+  HealthResponse,
   ProductionRun,
   Project,
   Recording,
@@ -55,10 +56,9 @@ export default function App() {
   const [openCalendarCreate, setOpenCalendarCreate] = useState(false)
   const [openNewProjectModal, setOpenNewProjectModal] = useState(false)
 
-  const [gameCutState, setGameCutState] = useState<ServiceState>('checking')
-  const [isGameCutMockMode, setIsGameCutMockMode] = useState(false)
-  const [isCodeAcademyMockMode, setIsCodeAcademyMockMode] = useState(false)
-  const [codeAcademyState, setCodeAcademyState] = useState<ServiceState>('checking')
+  const [backendHealth, setBackendHealth] = useState<HealthResponse | null>(null)
+  const [healthChecked, setHealthChecked] = useState(false)
+  const [isMockMode, setIsMockMode] = useState(false)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [error, setError] = useState('')
 
@@ -68,9 +68,16 @@ export default function App() {
   const [content, setContent] = useState<ContentPiece[]>([])
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([])
 
-  const calendarMode: CalendarMode =
-    isGameCutMockMode || isCodeAcademyMockMode ? 'mock' : 'real'
-  const healthResolved = gameCutState !== 'checking' || codeAcademyState !== 'checking'
+  const backendState: ServiceState = !healthChecked
+    ? 'checking'
+    : backendHealth?.status === 'ok' && backendHealth.database.status === 'ok'
+      ? 'online'
+      : 'offline'
+  const gameCutState: ServiceState = backendState
+  const codeAcademyState: ServiceState = backendState
+  const isGameCutMockMode = isMockMode
+  const calendarMode: CalendarMode = isMockMode ? 'mock' : 'real'
+  const healthResolved = healthChecked
 
   const [selectedContentId, setSelectedContentId] = useState<number | null>(null)
   const [runs, setRuns] = useState<ProductionRun[]>([])
@@ -146,29 +153,40 @@ export default function App() {
     setError('')
     try {
       const results = await Promise.allSettled([
-        gameCutApi.health(),
-        codeAcademyApi.health(),
+        healthApi.check(),
         gameCutApi.listRecordings(100),
         gameCutApi.listProjects(),
         codeAcademyApi.listTopics(100),
         codeAcademyApi.listContent(100),
       ])
 
-      setGameCutState(results[0].status === 'fulfilled' ? 'online' : 'offline')
-      setIsGameCutMockMode(
-        results[0].status === 'fulfilled' && results[0].value.mode === 'mock',
-      )
-      setCodeAcademyState(results[1].status === 'fulfilled' ? 'online' : 'offline')
-      setIsCodeAcademyMockMode(
-        results[1].status === 'fulfilled' && results[1].value.mode === 'mock',
-      )
+      const healthResult = results[0]
+      let degradedMessage = ''
+      if (healthResult.status === 'fulfilled') {
+        const { health, isMockMode: mockHeader } = healthResult.value
+        const isHealthy = health.status === 'ok' && health.database.status === 'ok'
+        setBackendHealth(health)
+        setIsMockMode(mockHeader)
+        setHealthChecked(true)
+        if (!isHealthy) {
+          degradedMessage = health.database.error
+            ? `Backend database health check failed (${health.database.error}).`
+            : 'Backend database health check reported a degraded state.'
+        }
+      } else {
+        setBackendHealth(null)
+        setIsMockMode(false)
+        setHealthChecked(true)
+      }
 
-      if (results[2].status === 'fulfilled') setRecordings(results[2].value.items || [])
-      if (results[3].status === 'fulfilled') setProjects(results[3].value)
-      if (results[4].status === 'fulfilled') setTopics(results[4].value)
-      if (results[5].status === 'fulfilled') setContent(results[5].value)
+      if (results[1].status === 'fulfilled') setRecordings(results[1].value.items || [])
+      if (results[2].status === 'fulfilled') setProjects(results[2].value)
+      if (results[3].status === 'fulfilled') setTopics(results[3].value)
+      if (results[4].status === 'fulfilled') setContent(results[4].value)
 
-      if (results.slice(2).some((res) => res.status === 'rejected')) {
+      if (degradedMessage) {
+        setError(degradedMessage)
+      } else if (results.slice(1).some((res) => res.status === 'rejected')) {
         setError('Some module data could not be loaded. Check the backend services.')
       }
     } finally {

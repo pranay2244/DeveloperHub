@@ -25,6 +25,22 @@ export type RouteState =
 
 export type ServiceState = 'checking' | 'online' | 'offline'
 
+export interface DatabaseHealth {
+  status: 'ok' | 'error'
+  dialect?: string | null
+  foreign_keys?: boolean | null
+  journal_mode?: string | null
+  busy_timeout_ms?: number | null
+  error?: string | null
+}
+
+export interface HealthResponse {
+  status: 'ok' | 'degraded'
+  service: string
+  environment: string
+  database: DatabaseHealth
+}
+
 export interface Topic {
   id: number
   title: string
