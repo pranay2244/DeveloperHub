@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.router import api_router
 from app.core.config import Settings, get_settings
 from app.db.session import engine
+from app.modules.gamecut.api import register_gamecut_exception_handlers
 
 
 @asynccontextmanager
@@ -41,6 +42,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             allow_headers=["*"],
         )
 
+    register_gamecut_exception_handlers(application)
     application.include_router(api_router, prefix=cfg.api_prefix)
     return application
 
