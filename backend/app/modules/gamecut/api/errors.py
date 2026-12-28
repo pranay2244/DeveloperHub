@@ -69,7 +69,7 @@ def register_gamecut_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(RangeNotSatisfiableError)
     async def _handle_range_error(_request: Request, exc: RangeNotSatisfiableError) -> JSONResponse:
         return JSONResponse(
-            status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+            status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE,
             content=_error_payload("range_not_satisfiable", exc.message),
             headers={"Content-Range": f"bytes */{exc.file_size}"},
         )
