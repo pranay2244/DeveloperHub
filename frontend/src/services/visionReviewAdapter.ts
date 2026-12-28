@@ -3,21 +3,36 @@ import type { BackendRecordingSummary } from '../types/domain'
 import type {
   AnnotationDraft,
   BackendAnnotationContractSaveRequest,
+  BackendAnnotationDocument,
   BackendAnnotationSaveRequest,
   BackendAnnotationSegment,
   BackendAnnotationStateResponse,
   BackendVisionReviewCandidate,
   BackendVisionReviewCandidateCreate,
+  BackendVisionReviewRevision,
   CandidateCreateFormInput,
   CandidateView,
   EditPlanCreationMode,
   EditPlanJson,
   EditPlanSegment,
   ManualInstructionParseIssue,
+  ProposedEditAction,
+  ProposedEditApprovalStatus,
+  ProposedEditSource,
+  ReviewAiAnalysisStatus,
+  ReviewLifecycleStatus,
+  RevisionComparison,
   RevisionConflictInfo,
+  RevisionFieldChange,
+  RevisionSegmentDiff,
+  RevisionSnapshot,
   SegmentDecision,
   TimestampMode,
+  VisionReviewCreateInput,
+  VisionReviewCreatePayload,
   VisionReviewDecision,
+  VisionReviewEditSummary,
+  VisionReviewProposedEdit,
   VisionReviewStatus,
 } from '../types/visionReview'
 
@@ -800,5 +815,460 @@ export function buildCandidateEditPlan({
       instructions_text: creationMode === 'manual' ? '' : instructionsText.trim(),
     },
     segments: normalizedSegments,
+  }
+}
+
+/**
+ * Return the author recorded inside an annotation document if the backend stored one.
+ * Never invents placeholder author names when absent.
+ */
+export function getRevisionAuthor(
+  doc: BackendAnnotationDocument | null | undefined,
+): string | null {
+  if (!doc || typeof doc !== 'object') return null
+  const candidate =
+    typeof doc.author === 'string'
+      ? doc.author
+      : typeof doc.created_by === 'string'
+        ? doc.created_by
+        : null
+  const trimmed = candidate?.trim() ?? ''
+  return trimmed ? trimmed : null
+}
+
+function normalizeSegmentsToSource(
+  rawSegments: unknown,
+  timestampMode: TimestampMode,
+  clipOffsetSeconds: number,
+): BackendAnnotationSegment[] {
+  if (!Array.isArray(rawSegments)) return []
+  const normalized: BackendAnnotationSegment[] = []
+  for (const item of rawSegments) {
+    if (!item || typeof item !== 'object') continue
+    const seg = item as Record<string, unknown>
+    const segmentId = typeof seg.segment_id === 'string' ? seg.segment_id.trim() : ''
+    if (!segmentId) continue
+    const action: SegmentDecision =
+      seg.action === 'trim' || seg.action === 'remove' ? seg.action : 'keep'
+    const rawStart = Number(seg.start_seconds)
+    const rawEnd = Number(seg.end_seconds)
+    const safeStart = Number.isFinite(rawStart) && rawStart >= 0 ? rawStart : 0
+    const safeEnd = Number.isFinite(rawEnd) && rawEnd >= safeStart ? rawEnd : safeStart
+    const startSeconds = convertTimestamp(safeStart, clipOffsetSeconds, timestampMode, 'source')
+    const endSeconds = Math.max(
+      startSeconds,
+      convertTimestamp(safeEnd, clipOffsetSeconds, timestampMode, 'source'),
+    )
+    normalized.push({
+      segment_id: segmentId,
+      action,
+      label: typeof seg.label === 'string' ? seg.label.trim() : '',
+      start_seconds: startSeconds,
+      end_seconds: endSeconds,
+      notes: typeof seg.notes === 'string' ? normalizeNullableText(seg.notes) : null,
+    })
+  }
+  return normalized
+}
+
+export function revisionToSnapshot(
+  revision: BackendVisionReviewRevision,
+  clipOffsetSeconds = 0,
+): RevisionSnapshot {
+  const doc = revision.annotation_json ?? {}
+  const timestampMode: TimestampMode =
+    revision.timestamp_mode === 'clip' || doc.timestamp_mode === 'clip' ? 'clip' : 'source'
+  const summaryNote =
+    normalizeNullableText(revision.summary_note) ??
+    (typeof doc.summary_note === 'string' ? normalizeNullableText(doc.summary_note) : null)
+  const notes = typeof doc.notes === 'string' ? normalizeNullableText(doc.notes) : null
+  return {
+    label: `Rev ${revision.revision_number}`,
+    revision_number: revision.revision_number,
+    sha256: revision.sha256,
+    parent_sha256: revision.parent_sha256,
+    created_at: revision.created_at,
+    author: getRevisionAuthor(doc),
+    review_status: revision.review_status,
+    decision: revision.decision,
+    timestamp_mode: timestampMode,
+    summary_note: summaryNote,
+    notes,
+    labels: normalizeLabels(doc.labels),
+    segments: normalizeSegmentsToSource(doc.segments, timestampMode, clipOffsetSeconds),
+    is_draft: false,
+  }
+}
+
+export function annotationStateToSnapshot(
+  state: BackendAnnotationStateResponse,
+  clipOffsetSeconds = 0,
+): RevisionSnapshot {
+  const doc = state.annotation ?? {}
+  const timestampMode: TimestampMode = doc.timestamp_mode === 'clip' ? 'clip' : 'source'
+  const savedAt = typeof doc.saved_at === 'string' && doc.saved_at.trim() ? doc.saved_at : null
+  return {
+    label: state.revision_number > 0 ? `Current (Rev ${state.revision_number})` : 'Current (unsaved)',
+    revision_number: state.revision_number > 0 ? state.revision_number : null,
+    sha256: state.sha256,
+    parent_sha256: typeof doc.parent_sha256 === 'string' ? doc.parent_sha256 : null,
+    created_at: savedAt,
+    author: getRevisionAuthor(doc),
+    review_status: state.review_status,
+    decision: state.decision,
+    timestamp_mode: timestampMode,
+    summary_note: typeof doc.summary_note === 'string' ? normalizeNullableText(doc.summary_note) : null,
+    notes: typeof doc.notes === 'string' ? normalizeNullableText(doc.notes) : null,
+    labels: normalizeLabels(doc.labels),
+    segments: normalizeSegmentsToSource(doc.segments, timestampMode, clipOffsetSeconds),
+    is_draft: !state.persisted,
+  }
+}
+
+export function draftToSnapshot(
+  draft: AnnotationDraft,
+  label = 'Working draft (unsaved)',
+): RevisionSnapshot {
+  return {
+    label,
+    revision_number: null,
+    sha256: null,
+    parent_sha256: null,
+    created_at: null,
+    author: null,
+    review_status: draft.review_status,
+    decision: draft.decision,
+    timestamp_mode: draft.timestamp_mode,
+    summary_note: normalizeNullableText(draft.summary_note),
+    notes: normalizeNullableText(draft.notes),
+    labels: normalizeLabels(draft.labels),
+    // In-editor AnnotationDraft segments are already stored in source coordinates.
+    segments: draft.segments.map((seg) => ({
+      segment_id: seg.segment_id.trim(),
+      action: seg.action,
+      label: seg.label.trim(),
+      start_seconds: roundSeconds(Math.max(0, seg.start_seconds)),
+      end_seconds: roundSeconds(Math.max(seg.start_seconds, seg.end_seconds)),
+      notes: normalizeNullableText(seg.notes),
+    })),
+    is_draft: true,
+  }
+}
+
+/**
+ * Compare a historical snapshot (`base`) against a newer/current snapshot (`target`).
+ * Only compares fields actually stored by the backend (never invents missing attributes).
+ */
+export function compareRevisionSnapshots(
+  base: RevisionSnapshot,
+  target: RevisionSnapshot,
+): RevisionComparison {
+  const metadataChanges: RevisionFieldChange<string | null>[] = []
+  const pushMeta = (
+    field: string,
+    label: string,
+    before: string | null,
+    after: string | null,
+  ) => {
+    if ((before ?? null) !== (after ?? null)) {
+      metadataChanges.push({ field, label, before: before ?? null, after: after ?? null })
+    }
+  }
+
+  pushMeta(
+    'review_status',
+    'Review status',
+    REVIEW_STATUS_LABELS[base.review_status] ?? base.review_status,
+    REVIEW_STATUS_LABELS[target.review_status] ?? target.review_status,
+  )
+  pushMeta(
+    'decision',
+    'Decision',
+    DECISION_LABELS[base.decision] ?? base.decision,
+    DECISION_LABELS[target.decision] ?? target.decision,
+  )
+  pushMeta('timestamp_mode', 'Timestamp mode', base.timestamp_mode, target.timestamp_mode)
+  pushMeta('summary_note', 'Summary note', base.summary_note, target.summary_note)
+  pushMeta('notes', 'Notes', base.notes, target.notes)
+
+  const baseLabels = new Set(base.labels)
+  const targetLabels = new Set(target.labels)
+  const addedLabels = target.labels.filter((lbl) => !baseLabels.has(lbl))
+  const removedLabels = base.labels.filter((lbl) => !targetLabels.has(lbl))
+
+  const baseById = new Map<string, BackendAnnotationSegment>()
+  for (const seg of base.segments) baseById.set(seg.segment_id, seg)
+  const targetById = new Map<string, BackendAnnotationSegment>()
+  for (const seg of target.segments) targetById.set(seg.segment_id, seg)
+
+  const orderedIds: string[] = []
+  const seen = new Set<string>()
+  for (const seg of base.segments) {
+    if (!seen.has(seg.segment_id)) {
+      seen.add(seg.segment_id)
+      orderedIds.push(seg.segment_id)
+    }
+  }
+  for (const seg of target.segments) {
+    if (!seen.has(seg.segment_id)) {
+      seen.add(seg.segment_id)
+      orderedIds.push(seg.segment_id)
+    }
+  }
+
+  const segmentDiffs: RevisionSegmentDiff[] = []
+  let addedSegments = 0
+  let removedSegments = 0
+  let modifiedSegments = 0
+  let unchangedSegments = 0
+
+  for (const segmentId of orderedIds) {
+    const before = baseById.get(segmentId) ?? null
+    const after = targetById.get(segmentId) ?? null
+    if (!before && after) {
+      addedSegments += 1
+      segmentDiffs.push({ segment_id: segmentId, kind: 'added', before: null, after, changes: [] })
+      continue
+    }
+    if (before && !after) {
+      removedSegments += 1
+      segmentDiffs.push({ segment_id: segmentId, kind: 'removed', before, after: null, changes: [] })
+      continue
+    }
+    if (!before || !after) continue
+
+    const changes: RevisionFieldChange[] = []
+    if (before.action !== after.action) {
+      changes.push({ field: 'action', label: 'Action', before: before.action, after: after.action })
+    }
+    if (before.label !== after.label) {
+      changes.push({ field: 'label', label: 'Label', before: before.label, after: after.label })
+    }
+    if (Math.abs(before.start_seconds - after.start_seconds) > 0.001) {
+      changes.push({
+        field: 'start_seconds',
+        label: 'Start',
+        before: before.start_seconds,
+        after: after.start_seconds,
+      })
+    }
+    if (Math.abs(before.end_seconds - after.end_seconds) > 0.001) {
+      changes.push({
+        field: 'end_seconds',
+        label: 'End',
+        before: before.end_seconds,
+        after: after.end_seconds,
+      })
+    }
+    if ((before.notes ?? null) !== (after.notes ?? null)) {
+      changes.push({
+        field: 'notes',
+        label: 'Notes',
+        before: before.notes ?? null,
+        after: after.notes ?? null,
+      })
+    }
+
+    if (changes.length > 0) {
+      modifiedSegments += 1
+      segmentDiffs.push({ segment_id: segmentId, kind: 'modified', before, after, changes })
+    } else {
+      unchangedSegments += 1
+      segmentDiffs.push({ segment_id: segmentId, kind: 'unchanged', before, after, changes: [] })
+    }
+  }
+
+  const hasChanges =
+    metadataChanges.length > 0 ||
+    addedLabels.length > 0 ||
+    removedLabels.length > 0 ||
+    addedSegments > 0 ||
+    removedSegments > 0 ||
+    modifiedSegments > 0
+
+  return {
+    base,
+    target,
+    metadata_changes: metadataChanges,
+    added_labels: addedLabels,
+    removed_labels: removedLabels,
+    segment_diffs: segmentDiffs,
+    summary: {
+      has_changes: hasChanges,
+      metadata_changes: metadataChanges.length,
+      added_labels: addedLabels.length,
+      removed_labels: removedLabels.length,
+      added_segments: addedSegments,
+      removed_segments: removedSegments,
+      modified_segments: modifiedSegments,
+      unchanged_segments: unchangedSegments,
+    },
+  }
+}
+
+export const REVIEW_LIFECYCLE_LABELS: Record<ReviewLifecycleStatus, string> = {
+  draft: 'Draft',
+  queued_for_ai: 'Queued for AI',
+  manual_review: 'Manual review',
+  in_review: 'In review',
+  approved: 'Approved',
+  rendering: 'Rendering',
+  rendered: 'Rendered',
+  failed: 'Failed',
+  archived: 'Archived',
+}
+
+export const REVIEW_AI_STATUS_LABELS: Record<ReviewAiAnalysisStatus, string> = {
+  disabled: 'AI disabled',
+  queued: 'AI queued',
+  running: 'AI running',
+  completed: 'AI complete',
+  failed: 'AI failed',
+}
+
+export const PROPOSED_EDIT_ACTION_LABELS: Record<ProposedEditAction, string> = {
+  keep: 'Keep',
+  trim: 'Trim',
+  remove: 'Remove',
+  cut: 'Cut',
+  highlight: 'Highlight',
+  reorder: 'Reorder',
+  custom: 'Custom',
+}
+
+export const PROPOSED_EDIT_APPROVAL_LABELS: Record<ProposedEditApprovalStatus, string> = {
+  pending: 'Pending',
+  approved: 'Approved',
+  rejected: 'Rejected',
+}
+
+export const PROPOSED_EDIT_SOURCE_LABELS: Record<ProposedEditSource, string> = {
+  manual: 'Manual',
+  ai_proposal: 'AI proposal',
+  ai_alternative: 'AI alternative',
+}
+
+export const PROPOSED_EDIT_ACTION_OPTIONS: Array<{ value: ProposedEditAction; label: string }> = [
+  { value: 'keep', label: 'Keep' },
+  { value: 'trim', label: 'Trim' },
+  { value: 'remove', label: 'Remove' },
+  { value: 'cut', label: 'Cut' },
+  { value: 'highlight', label: 'Highlight' },
+  { value: 'reorder', label: 'Reorder' },
+  { value: 'custom', label: 'Custom' },
+]
+
+export function getReviewLifecycleTone(
+  status: ReviewLifecycleStatus,
+): 'warn' | 'info' | 'ok' | 'danger' | 'accent' | 'neutral' {
+  switch (status) {
+    case 'queued_for_ai':
+      return 'accent'
+    case 'manual_review':
+      return 'warn'
+    case 'in_review':
+      return 'info'
+    case 'approved':
+    case 'rendered':
+      return 'ok'
+    case 'rendering':
+      return 'info'
+    case 'failed':
+      return 'danger'
+    case 'draft':
+    case 'archived':
+    default:
+      return 'neutral'
+  }
+}
+
+export function getReviewAiStatusTone(
+  status: ReviewAiAnalysisStatus,
+): 'warn' | 'info' | 'ok' | 'danger' | 'accent' | 'neutral' {
+  switch (status) {
+    case 'queued':
+      return 'accent'
+    case 'running':
+      return 'info'
+    case 'completed':
+      return 'ok'
+    case 'failed':
+      return 'danger'
+    case 'disabled':
+    default:
+      return 'neutral'
+  }
+}
+
+export function getProposedEditApprovalTone(
+  status: ProposedEditApprovalStatus,
+): 'warn' | 'ok' | 'danger' {
+  switch (status) {
+    case 'approved':
+      return 'ok'
+    case 'rejected':
+      return 'danger'
+    case 'pending':
+    default:
+      return 'warn'
+  }
+}
+
+export function computeReviewApprovalProgress(
+  edits: Array<Pick<VisionReviewProposedEdit, 'approval_status'>>,
+): VisionReviewEditSummary {
+  const total = edits.length
+  const approved = edits.filter((e) => e.approval_status === 'approved').length
+  const rejected = edits.filter((e) => e.approval_status === 'rejected').length
+  const pending = edits.filter((e) => e.approval_status === 'pending').length
+  const approval_progress_pct = total > 0 ? Math.round((approved / total) * 100) : 0
+  return { total, pending, approved, rejected, approval_progress_pct }
+}
+
+export function validateCreateReviewInput(input: VisionReviewCreateInput): string[] {
+  const errors: string[] = []
+  const name = input.name.trim()
+  if (!name) {
+    errors.push('Review name is required.')
+  } else if (name.length > 200) {
+    errors.push('Review name must be 200 characters or fewer.')
+  }
+
+  if (!Array.isArray(input.recording_ids) || input.recording_ids.length === 0) {
+    errors.push('Select at least one GameCut recording for this Review.')
+  } else {
+    const seen = new Set<number>()
+    for (const rid of input.recording_ids) {
+      if (!Number.isInteger(rid) || rid < 1) {
+        errors.push('Selected recordings must have valid positive IDs.')
+        break
+      }
+      if (seen.has(rid)) {
+        errors.push(`Duplicate recording #${rid} selected.`)
+        break
+      }
+      seen.add(rid)
+    }
+  }
+
+  return errors
+}
+
+export function toBackendCreateReviewPayload(
+  input: VisionReviewCreateInput,
+): VisionReviewCreatePayload {
+  const errors = validateCreateReviewInput(input)
+  if (errors.length > 0) {
+    throw new Error(errors.join(' '))
+  }
+  const instructions = normalizeNullableText(input.instructions)
+  return {
+    name: input.name.trim(),
+    recording_ids: [...input.recording_ids],
+    ai_review_enabled: Boolean(input.ai_review_enabled),
+    instructions,
+    project_id: input.project_id ?? null,
+    deliverable_id: input.deliverable_id ?? null,
+    scheduled_upload_at: input.scheduled_upload_at ?? null,
   }
 }

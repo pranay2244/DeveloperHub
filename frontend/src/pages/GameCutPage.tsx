@@ -49,6 +49,7 @@ function formatSize(bytes?: number): string {
 
 export function GameCutPage({
   view,
+  selectedReviewId,
   selectedCandidateId,
   selectedProjectId,
   selectedDeliverableId,
@@ -64,6 +65,7 @@ export function GameCutPage({
   onNavigate,
 }: {
   view: GameCutView
+  selectedReviewId?: string
   selectedCandidateId?: string
   selectedProjectId?: string
   selectedDeliverableId?: string
@@ -629,9 +631,15 @@ export function GameCutPage({
           <NewReviewModal
             recordings={recordings}
             isMockMode={isMockMode}
-            backendUnavailable={projectsPending}
             onClose={() => setNewProjectModalOpen(false)}
-            onCreate={handleCreateProject}
+            onCreated={(created) =>
+              onNavigate({
+                section: 'service',
+                service: 'gamecut',
+                view: 'vision-review',
+                reviewId: String(created.id),
+              })
+            }
           />
         ) : null}
       </div>
@@ -642,6 +650,7 @@ export function GameCutPage({
     return (
       <>
         <VisionReviewWorkspace
+          selectedReviewId={selectedReviewId}
           selectedCandidateId={selectedCandidateId}
           selectedProjectId={selectedProjectId}
           selectedDeliverableId={selectedDeliverableId}
@@ -659,6 +668,7 @@ export function GameCutPage({
               section: 'service',
               service: 'gamecut',
               view: 'vision-review',
+              reviewId: target.reviewId,
               candidateId: target.candidateId,
               projectId: target.projectId,
               deliverableId: target.deliverableId,
@@ -674,6 +684,14 @@ export function GameCutPage({
     return (
       <ReviewHistoryView
         isMockMode={isMockMode}
+        onOpenReview={(reviewId) =>
+          onNavigate({
+            section: 'service',
+            service: 'gamecut',
+            view: 'vision-review',
+            reviewId: String(reviewId),
+          })
+        }
         onOpenCandidate={(candidateKey) =>
           onNavigate({
             section: 'service',

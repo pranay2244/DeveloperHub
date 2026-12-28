@@ -17,8 +17,19 @@ import type {
   BackendVisionReviewStateResponse,
   CandidateView,
   MediaProbeResult,
+  ReviewAiAnalysisStatus,
+  ReviewLifecycleStatus,
+  VisionReviewCreatePayload,
   VisionReviewDecision,
+  VisionReviewDetail,
+  VisionReviewEditPlanRevision,
+  VisionReviewEditPlanRevisionCreate,
+  VisionReviewProposedEdit,
+  VisionReviewProposedEditCreate,
+  VisionReviewProposedEditUpdate,
   VisionReviewStatus,
+  VisionReviewSummary,
+  VisionReviewUpdatePayload,
 } from '../types/visionReview'
 
 const VISION_BASE = '/vision-review'
@@ -37,6 +48,15 @@ function buildQuery(params: Record<string, string | number | undefined | null>):
 export interface VisionReviewStateParams {
   projectId?: number
   recordingId?: number
+}
+
+export interface ListReviewsParams {
+  lifecycleStatus?: ReviewLifecycleStatus
+  aiAnalysisStatus?: ReviewAiAnalysisStatus
+  projectId?: number
+  search?: string
+  limit?: number
+  offset?: number
 }
 
 export interface ListCandidatesParams {
@@ -60,9 +80,98 @@ export interface AdaptedVisionReviewState {
 
 /**
  * Unified Vision Review API client targeting /api/gamecut/vision-review/*.
- * All optimistic concurrency checks use per-candidate expected_sha256 values.
+ * Reviews are the primary editing & approval unit; legacy candidate endpoints remain supported.
  */
 export const visionReviewApi = {
+  listReviews: (params: ListReviewsParams = {}): Promise<PaginatedResponse<VisionReviewSummary>> => {
+    const query = buildQuery({
+      lifecycle_status: params.lifecycleStatus,
+      ai_analysis_status: params.aiAnalysisStatus,
+      project_id: params.projectId,
+      search: params.search?.trim(),
+      limit: params.limit,
+      offset: params.offset,
+    })
+    return apiRequest<PaginatedResponse<VisionReviewSummary>>(
+      gameCutPath(`${VISION_BASE}/reviews${query}`),
+      { cache: 'no-store' },
+    )
+  },
+
+  getReview: (reviewId: number): Promise<VisionReviewDetail> =>
+    apiRequest<VisionReviewDetail>(gameCutPath(`${VISION_BASE}/reviews/${reviewId}`), {
+      cache: 'no-store',
+    }),
+
+  createReview: (payload: VisionReviewCreatePayload): Promise<VisionReviewDetail> =>
+    apiRequest<VisionReviewDetail>(gameCutPath(`${VISION_BASE}/reviews`), {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateReview: (
+    reviewId: number,
+    payload: VisionReviewUpdatePayload,
+  ): Promise<VisionReviewDetail> =>
+    apiRequest<VisionReviewDetail>(gameCutPath(`${VISION_BASE}/reviews/${reviewId}`), {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteReview: (reviewId: number): Promise<void> =>
+    apiRequest<void>(gameCutPath(`${VISION_BASE}/reviews/${reviewId}`), {
+      method: 'DELETE',
+    }),
+
+  addProposedEdit: (
+    reviewId: number,
+    payload: VisionReviewProposedEditCreate,
+  ): Promise<VisionReviewProposedEdit> =>
+    apiRequest<VisionReviewProposedEdit>(gameCutPath(`${VISION_BASE}/reviews/${reviewId}/edits`), {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateProposedEdit: (
+    reviewId: number,
+    editId: number,
+    payload: VisionReviewProposedEditUpdate,
+  ): Promise<VisionReviewProposedEdit> =>
+    apiRequest<VisionReviewProposedEdit>(
+      gameCutPath(`${VISION_BASE}/reviews/${reviewId}/edits/${editId}`),
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  listReviewRevisions: (reviewId: number): Promise<VisionReviewEditPlanRevision[]> =>
+    apiRequest<VisionReviewEditPlanRevision[]>(
+      gameCutPath(`${VISION_BASE}/reviews/${reviewId}/revisions`),
+      { cache: 'no-store' },
+    ),
+
+  getReviewRevision: (
+    reviewId: number,
+    revisionNumber: number,
+  ): Promise<VisionReviewEditPlanRevision> =>
+    apiRequest<VisionReviewEditPlanRevision>(
+      gameCutPath(`${VISION_BASE}/reviews/${reviewId}/revisions/${revisionNumber}`),
+      { cache: 'no-store' },
+    ),
+
+  saveReviewRevision: (
+    reviewId: number,
+    payload: VisionReviewEditPlanRevisionCreate,
+  ): Promise<VisionReviewEditPlanRevision> =>
+    apiRequest<VisionReviewEditPlanRevision>(
+      gameCutPath(`${VISION_BASE}/reviews/${reviewId}/revisions`),
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
   getState: async (params: VisionReviewStateParams = {}): Promise<AdaptedVisionReviewState> => {
     const query = buildQuery({
       project_id: params.projectId,
@@ -226,6 +335,7 @@ export { buildCandidateClipUrl, buildCandidateThumbnailUrl, buildRecordingMediaU
 export {
   buildCandidateEditPlan,
   cloneDraft,
+  computeReviewApprovalProgress,
   formatClock,
   formatSeconds,
   fromDisplayTime,
@@ -233,6 +343,8 @@ export {
   parseManualInstructions,
   segmentsToEditPlanSegments,
   serializeSegmentsToManualInstructions,
+  toBackendCreateReviewPayload,
   toDisplayTime,
   validateAnnotationDraft,
+  validateCreateReviewInput,
 } from './visionReviewAdapter.ts'

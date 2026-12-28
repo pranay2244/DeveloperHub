@@ -149,6 +149,85 @@ type MockVisionReviewRevision = {
   created_at: string
 }
 
+type MockReviewAiAnalysisStatus = 'disabled' | 'queued' | 'running' | 'completed' | 'failed'
+type MockReviewLifecycleStatus =
+  | 'draft'
+  | 'queued_for_ai'
+  | 'manual_review'
+  | 'in_review'
+  | 'approved'
+  | 'rendering'
+  | 'rendered'
+  | 'failed'
+  | 'archived'
+type MockReviewRenderStatus = 'not_started' | 'queued' | 'rendering' | 'completed' | 'failed'
+type MockProposedEditSource = 'manual' | 'ai_proposal' | 'ai_alternative'
+type MockProposedEditAction = 'keep' | 'trim' | 'remove' | 'cut' | 'highlight' | 'reorder' | 'custom'
+type MockProposedEditApprovalStatus = 'pending' | 'approved' | 'rejected'
+type MockEditPlanRevisionSource = 'manual' | 'ai_proposal' | 'approval_update'
+
+type MockVisionReviewRecordingLink = {
+  id: number
+  review_id: number
+  recording_id: number
+  sort_order: number
+  created_at: string
+}
+
+type MockVisionReviewProposedEdit = {
+  id: number
+  review_id: number
+  recording_id: number | null
+  candidate_id: number | null
+  source: MockProposedEditSource
+  action: MockProposedEditAction
+  title: string
+  rationale: string | null
+  start_seconds: number | null
+  end_seconds: number | null
+  approval_status: MockProposedEditApprovalStatus
+  alternative_group_key: string | null
+  is_selected_alternative: boolean
+  sort_order: number
+  metadata_json: Record<string, unknown> | null
+  created_at: string
+  updated_at: string
+}
+
+type MockVisionReviewEditPlanRevision = {
+  id: number
+  review_id: number
+  revision_number: number
+  sha256: string
+  parent_sha256: string | null
+  source: MockEditPlanRevisionSource
+  lifecycle_status: MockReviewLifecycleStatus
+  instructions_snapshot: string | null
+  plan_json: Record<string, unknown>
+  summary_note: string | null
+  created_at: string
+}
+
+type MockVisionReview = {
+  id: number
+  name: string
+  instructions: string | null
+  ai_review_enabled: boolean
+  ai_analysis_status: MockReviewAiAnalysisStatus
+  ai_analysis_error: string | null
+  lifecycle_status: MockReviewLifecycleStatus
+  project_id: number | null
+  deliverable_id: number | null
+  production_id: number | null
+  render_status: MockReviewRenderStatus
+  render_output_path: string | null
+  scheduled_upload_at: string | null
+  current_revision_number: number
+  current_revision_sha256: string | null
+  created_at: string
+  updated_at: string
+}
+
 type MockDeliverableType = 'full_video' | 'short'
 type MockLifecycle =
   | 'planned'
@@ -1161,6 +1240,28 @@ function createInitialMockStore() {
       created_at: seedTimestamp,
       updated_at: seedTimestamp,
     },
+    {
+      id: 4,
+      game_id: 1,
+      storage_volume_id: 1,
+      filename: 'mock-offline-archive-04.mp4',
+      original_filename: 'OBS_2026-12-18_archive-04.mp4',
+      relative_path: 'captures/sample-game/mock-offline-archive-04.mp4',
+      sha256: 'mocksha04',
+      duration_seconds: 600,
+      file_size_bytes: 524_288_000,
+      availability: 'offline',
+      review_status: 'unreviewed',
+      recorded_at: seedTimestamp,
+      ingested_at: seedTimestamp,
+      is_deleted: false,
+      file_verified: false,
+      notes: 'Offline drive recording used to verify unavailable video rejection.',
+      media_metadata: null,
+      file_versions: [],
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
+    },
   ]
 
   const coreProjects: MockCoreProject[] = [
@@ -1715,6 +1816,93 @@ function createInitialMockStore() {
     visionCandidates,
     visionAnnotations,
     visionRevisions,
+    visionReviews: [
+      {
+        id: 1,
+        name: 'Season Finale Multi-Session Cut',
+        instructions: 'Keep boss fight momentum tight; cut long menu pauses between matches.',
+        ai_review_enabled: false,
+        ai_analysis_status: 'disabled',
+        ai_analysis_error: null,
+        lifecycle_status: 'in_review',
+        project_id: coreProjects[0]?.id ?? null,
+        deliverable_id: coreDeliverables[0]?.id ?? null,
+        production_id: null,
+        render_status: 'not_started',
+        render_output_path: null,
+        scheduled_upload_at: null,
+        current_revision_number: 0,
+        current_revision_sha256: null,
+        created_at: seedTimestamp,
+        updated_at: seedTimestamp,
+      },
+      {
+        id: 2,
+        name: 'Boss Rush Highlight Reel',
+        instructions: 'Identify clutch dodges and phase transitions across both recordings.',
+        ai_review_enabled: true,
+        ai_analysis_status: 'queued',
+        ai_analysis_error: null,
+        lifecycle_status: 'queued_for_ai',
+        project_id: coreProjects[0]?.id ?? null,
+        deliverable_id: null,
+        production_id: null,
+        render_status: 'not_started',
+        render_output_path: null,
+        scheduled_upload_at: null,
+        current_revision_number: 0,
+        current_revision_sha256: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+    ] as MockVisionReview[],
+    visionReviewRecordings: [
+      { id: 1, review_id: 1, recording_id: 2, sort_order: 0, created_at: seedTimestamp },
+      { id: 2, review_id: 1, recording_id: 3, sort_order: 1, created_at: seedTimestamp },
+      { id: 3, review_id: 2, recording_id: 2, sort_order: 0, created_at: nowIso },
+      { id: 4, review_id: 2, recording_id: 3, sort_order: 1, created_at: nowIso },
+    ] as MockVisionReviewRecordingLink[],
+    visionReviewProposedEdits: [
+      {
+        id: 1,
+        review_id: 1,
+        recording_id: 2,
+        candidate_id: null,
+        source: 'manual',
+        action: 'keep',
+        title: 'Keep opening arena duel',
+        rationale: 'Clean parry sequence sets the pacing for the finale.',
+        start_seconds: 12,
+        end_seconds: 74,
+        approval_status: 'approved',
+        alternative_group_key: null,
+        is_selected_alternative: false,
+        sort_order: 0,
+        metadata_json: null,
+        created_at: seedTimestamp,
+        updated_at: seedTimestamp,
+      },
+      {
+        id: 2,
+        review_id: 1,
+        recording_id: 3,
+        candidate_id: null,
+        source: 'manual',
+        action: 'remove',
+        title: 'Remove inventory pause',
+        rationale: 'Dead air between phase 1 and phase 2 attempts.',
+        start_seconds: 185,
+        end_seconds: 242,
+        approval_status: 'pending',
+        alternative_group_key: null,
+        is_selected_alternative: false,
+        sort_order: 1,
+        metadata_json: null,
+        created_at: seedTimestamp,
+        updated_at: seedTimestamp,
+      },
+    ] as MockVisionReviewProposedEdit[],
+    visionReviewEditPlanRevisions: [] as MockVisionReviewEditPlanRevision[],
     reviewProjects,
     renderJobs,
   }
@@ -1743,9 +1931,120 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
   let nextCoreAttemptId = 1
   let nextVisionCandidateId = store.visionCandidates.length + 1
   let nextVisionRevisionId = store.visionRevisions.length + 1
+  let nextVisionReviewId = store.visionReviews.length + 1
+  let nextVisionReviewRecLinkId = store.visionReviewRecordings.length + 1
+  let nextVisionReviewEditId = store.visionReviewProposedEdits.length + 1
+  let nextVisionReviewPlanRevId = store.visionReviewEditPlanRevisions.length + 1
   let nextReviewProjectNum = 102
   let nextDeliverableNum = 104
   let nextRenderNum = 1003
+
+  const VALID_EDIT_ACTIONS = new Set<MockProposedEditAction>([
+    'keep',
+    'trim',
+    'remove',
+    'cut',
+    'highlight',
+    'reorder',
+    'custom',
+  ])
+  const VALID_EDIT_SOURCES = new Set<MockProposedEditSource>([
+    'manual',
+    'ai_proposal',
+    'ai_alternative',
+  ])
+  const VALID_EDIT_APPROVALS = new Set<MockProposedEditApprovalStatus>([
+    'pending',
+    'approved',
+    'rejected',
+  ])
+  const VALID_REVIEW_LIFECYCLES = new Set<MockReviewLifecycleStatus>([
+    'draft',
+    'queued_for_ai',
+    'manual_review',
+    'in_review',
+    'approved',
+    'rendering',
+    'rendered',
+    'failed',
+    'archived',
+  ])
+
+  const computeReviewEditSummary = (edits: MockVisionReviewProposedEdit[]) => {
+    const total = edits.length
+    const approved = edits.filter((e) => e.approval_status === 'approved').length
+    const rejected = edits.filter((e) => e.approval_status === 'rejected').length
+    const pending = edits.filter((e) => e.approval_status === 'pending').length
+    const approval_progress_pct = total > 0 ? Math.round((approved / total) * 100) : 0
+    return { total, pending, approved, rejected, approval_progress_pct }
+  }
+
+  const serializeMockReviewSummary = (review: MockVisionReview) => {
+    const links = store.visionReviewRecordings.filter((l) => l.review_id === review.id)
+    const edits = store.visionReviewProposedEdits.filter((e) => e.review_id === review.id)
+    const summary = computeReviewEditSummary(edits)
+    return {
+      ...review,
+      recording_count: links.length,
+      proposed_edit_count: summary.total,
+      approved_edit_count: summary.approved,
+      rejected_edit_count: summary.rejected,
+      pending_edit_count: summary.pending,
+      approval_progress_pct: summary.approval_progress_pct,
+    }
+  }
+
+  const serializeMockReviewDetail = (review: MockVisionReview) => {
+    const links = store.visionReviewRecordings
+      .filter((l) => l.review_id === review.id)
+      .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+      .map((l) => {
+        const rec = store.coreRecordings.find((r) => r.id === l.recording_id)
+        return {
+          ...l,
+          recording: rec ? buildCoreRecordingSummary(rec) : null,
+        }
+      })
+    const edits = store.visionReviewProposedEdits
+      .filter((e) => e.review_id === review.id)
+      .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+    return {
+      ...serializeMockReviewSummary(review),
+      recordings: links,
+      proposed_edits: edits,
+      edit_summary: computeReviewEditSummary(edits),
+    }
+  }
+
+  const validateMockReviewRecordingIds = (rawIds: unknown): { ids?: number[]; status?: number; detail?: string } => {
+    if (!Array.isArray(rawIds) || rawIds.length === 0) {
+      return { status: 422, detail: 'A Review must include at least one source recording.' }
+    }
+    const seen = new Set<number>()
+    const validated: number[] = []
+    for (const raw of rawIds) {
+      const rid = Number(raw)
+      if (!Number.isInteger(rid) || rid < 1) {
+        return { status: 422, detail: 'recording_ids must contain positive integers.' }
+      }
+      if (seen.has(rid)) {
+        return { status: 422, detail: `Duplicate recording_id ${rid} in recording_ids.` }
+      }
+      seen.add(rid)
+      const rec = store.coreRecordings.find((r) => r.id === rid && !r.is_deleted)
+      if (!rec) {
+        return { status: 404, detail: `Recording ${rid} not found.` }
+      }
+      if (rec.availability === 'missing' || rec.availability === 'offline') {
+        return {
+          status: 422,
+          detail: `Recording ${rid} ('${rec.filename}') is currently ${rec.availability} and cannot be added to a review.`,
+        }
+      }
+      validated.push(rid)
+    }
+    return { ids: validated }
+  }
 
   const buildVisionCandidateResponse = (cand: MockVisionReviewCandidate) => {
     const rec = store.coreRecordings.find((r) => r.id === cand.recording_id && !r.is_deleted)
@@ -3120,6 +3419,515 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
       // Unified Vision Review routes: /api/gamecut/vision-review/*
       if (sub.startsWith('/vision-review/')) {
         const vrSub = sub.slice('/vision-review'.length)
+
+        // First-class VisionReview routes: /api/gamecut/vision-review/reviews*
+        if (vrSub === '/reviews') {
+          if (method === 'GET') {
+            res.setHeader('Cache-Control', 'no-store')
+            const lifecycleFilter = getQueryParam(queryString, 'lifecycle_status')
+            const aiStatusFilter = getQueryParam(queryString, 'ai_analysis_status')
+            const projectIdParam = getQueryParam(queryString, 'project_id')
+            const searchParam = getQueryParam(queryString, 'search')?.trim().toLowerCase() ?? ''
+            const limit = Math.min(200, Math.max(1, Number(getQueryParam(queryString, 'limit') ?? 50)))
+            const offset = Math.max(0, Number(getQueryParam(queryString, 'offset') ?? 0))
+
+            let items = store.visionReviews.slice()
+            if (lifecycleFilter) items = items.filter((r) => r.lifecycle_status === lifecycleFilter)
+            if (aiStatusFilter) items = items.filter((r) => r.ai_analysis_status === aiStatusFilter)
+            if (projectIdParam) items = items.filter((r) => r.project_id === Number(projectIdParam))
+            if (searchParam) {
+              items = items.filter(
+                (r) =>
+                  r.name.toLowerCase().includes(searchParam) ||
+                  (r.instructions ?? '').toLowerCase().includes(searchParam),
+              )
+            }
+            items.sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id)
+            const total = items.length
+            const page = items.slice(offset, offset + limit).map(serializeMockReviewSummary)
+            return sendJson(res, 200, { items: page, total, limit, offset })
+          }
+
+          if (method === 'POST') {
+            const body = await readJson(req)
+            const name = typeof body.name === 'string' ? body.name.trim() : ''
+            if (!name) {
+              return sendJson(res, 422, { code: 'validation_error', detail: 'Review name is required.' })
+            }
+            if (name.length > 200) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: 'Review name must be 200 characters or fewer.',
+              })
+            }
+            const recCheck = validateMockReviewRecordingIds(body.recording_ids)
+            if (!recCheck.ids) {
+              return sendJson(res, recCheck.status ?? 422, {
+                code: recCheck.status === 404 ? 'not_found' : 'validation_error',
+                detail: recCheck.detail,
+              })
+            }
+            const projectId =
+              typeof body.project_id === 'number' && Number.isInteger(body.project_id) ? body.project_id : null
+            const deliverableId =
+              typeof body.deliverable_id === 'number' && Number.isInteger(body.deliverable_id)
+                ? body.deliverable_id
+                : null
+            if (projectId !== null && !store.coreProjects.some((p) => p.id === projectId)) {
+              return sendJson(res, 404, { code: 'not_found', detail: `Project ${projectId} not found.` })
+            }
+            if (deliverableId !== null) {
+              const del = store.coreDeliverables.find((d) => d.id === deliverableId)
+              if (!del) {
+                return sendJson(res, 404, {
+                  code: 'not_found',
+                  detail: `Deliverable ${deliverableId} not found.`,
+                })
+              }
+              if (projectId !== null && del.project_id !== projectId) {
+                return sendJson(res, 422, {
+                  code: 'validation_error',
+                  detail: `Deliverable ${deliverableId} does not belong to project ${projectId}.`,
+                })
+              }
+            }
+
+            const now = new Date().toISOString()
+            const aiEnabled = Boolean(body.ai_review_enabled)
+            const instructions =
+              typeof body.instructions === 'string' && body.instructions.trim()
+                ? body.instructions.trim()
+                : null
+            const created: MockVisionReview = {
+              id: nextVisionReviewId++,
+              name,
+              instructions,
+              ai_review_enabled: aiEnabled,
+              ai_analysis_status: aiEnabled ? 'queued' : 'disabled',
+              ai_analysis_error: null,
+              lifecycle_status: aiEnabled ? 'queued_for_ai' : 'manual_review',
+              project_id: projectId,
+              deliverable_id: deliverableId,
+              production_id: null,
+              render_status: 'not_started',
+              render_output_path: null,
+              scheduled_upload_at:
+                typeof body.scheduled_upload_at === 'string' ? body.scheduled_upload_at : null,
+              current_revision_number: 0,
+              current_revision_sha256: null,
+              created_at: now,
+              updated_at: now,
+            }
+            store.visionReviews.push(created)
+            recCheck.ids.forEach((rid, idx) => {
+              store.visionReviewRecordings.push({
+                id: nextVisionReviewRecLinkId++,
+                review_id: created.id,
+                recording_id: rid,
+                sort_order: idx,
+                created_at: now,
+              })
+            })
+            return sendJson(res, 201, serializeMockReviewDetail(created))
+          }
+        }
+
+        const revEditMatch = vrSub.match(/^\/reviews\/(\d+)\/edits\/(\d+)$/)
+        if (revEditMatch && method === 'PATCH') {
+          const reviewId = Number(revEditMatch[1])
+          const editId = Number(revEditMatch[2])
+          const review = store.visionReviews.find((r) => r.id === reviewId)
+          if (!review) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Vision Review ${reviewId} not found.` })
+          }
+          const edit = store.visionReviewProposedEdits.find(
+            (e) => e.id === editId && e.review_id === reviewId,
+          )
+          if (!edit) {
+            return sendJson(res, 404, {
+              code: 'not_found',
+              detail: `Proposed edit ${editId} not found in Review ${reviewId}.`,
+            })
+          }
+          const body = await readJson(req)
+          if (body.recording_id !== undefined && body.recording_id !== null) {
+            const rid = Number(body.recording_id)
+            const attached = store.visionReviewRecordings.some(
+              (l) => l.review_id === reviewId && l.recording_id === rid,
+            )
+            if (!attached) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: `Recording ${rid} is not attached to Review ${reviewId}.`,
+              })
+            }
+            edit.recording_id = rid
+          } else if (body.recording_id === null) {
+            edit.recording_id = null
+          }
+          if (typeof body.action === 'string') {
+            if (!VALID_EDIT_ACTIONS.has(body.action as MockProposedEditAction)) {
+              return sendJson(res, 422, { code: 'validation_error', detail: `Invalid action: ${body.action}` })
+            }
+            edit.action = body.action as MockProposedEditAction
+          }
+          if (typeof body.approval_status === 'string') {
+            if (!VALID_EDIT_APPROVALS.has(body.approval_status as MockProposedEditApprovalStatus)) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: `Invalid approval_status: ${body.approval_status}`,
+              })
+            }
+            edit.approval_status = body.approval_status as MockProposedEditApprovalStatus
+          }
+          if (typeof body.title === 'string') {
+            const t = body.title.trim()
+            if (!t) {
+              return sendJson(res, 422, { code: 'validation_error', detail: 'title cannot be empty.' })
+            }
+            edit.title = t
+          }
+          if (body.rationale !== undefined) {
+            edit.rationale = typeof body.rationale === 'string' ? body.rationale : null
+          }
+          const nextStart =
+            body.start_seconds !== undefined
+              ? body.start_seconds === null
+                ? null
+                : Number(body.start_seconds)
+              : edit.start_seconds
+          const nextEnd =
+            body.end_seconds !== undefined
+              ? body.end_seconds === null
+                ? null
+                : Number(body.end_seconds)
+              : edit.end_seconds
+          if (
+            (nextStart !== null && (!Number.isFinite(nextStart) || nextStart < 0)) ||
+            (nextEnd !== null && (!Number.isFinite(nextEnd) || nextEnd < 0))
+          ) {
+            return sendJson(res, 422, { code: 'validation_error', detail: 'Timestamps must be >= 0.' })
+          }
+          if (nextStart !== null && nextEnd !== null && nextEnd < nextStart) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: 'end_seconds must be greater than or equal to start_seconds.',
+            })
+          }
+          edit.start_seconds = nextStart
+          edit.end_seconds = nextEnd
+          if (typeof body.is_selected_alternative === 'boolean') {
+            edit.is_selected_alternative = body.is_selected_alternative
+          }
+          if (body.alternative_group_key !== undefined) {
+            edit.alternative_group_key =
+              typeof body.alternative_group_key === 'string' ? body.alternative_group_key : null
+          }
+          edit.updated_at = new Date().toISOString()
+          review.updated_at = edit.updated_at
+          return sendJson(res, 200, edit)
+        }
+
+        const revEditsMatch = vrSub.match(/^\/reviews\/(\d+)\/edits$/)
+        if (revEditsMatch && method === 'POST') {
+          const reviewId = Number(revEditsMatch[1])
+          const review = store.visionReviews.find((r) => r.id === reviewId)
+          if (!review) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Vision Review ${reviewId} not found.` })
+          }
+          const body = await readJson(req)
+          const title = typeof body.title === 'string' ? body.title.trim() : ''
+          if (!title) {
+            return sendJson(res, 422, { code: 'validation_error', detail: 'Edit title is required.' })
+          }
+          let recordingId: number | null = null
+          if (body.recording_id !== undefined && body.recording_id !== null) {
+            recordingId = Number(body.recording_id)
+            const attached = store.visionReviewRecordings.some(
+              (l) => l.review_id === reviewId && l.recording_id === recordingId,
+            )
+            if (!attached) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: `Recording ${recordingId} is not attached to Review ${reviewId}.`,
+              })
+            }
+          }
+          const source = (typeof body.source === 'string' ? body.source : 'manual') as MockProposedEditSource
+          if (!VALID_EDIT_SOURCES.has(source)) {
+            return sendJson(res, 422, { code: 'validation_error', detail: `Invalid source: ${source}` })
+          }
+          const action = (typeof body.action === 'string' ? body.action : 'keep') as MockProposedEditAction
+          if (!VALID_EDIT_ACTIONS.has(action)) {
+            return sendJson(res, 422, { code: 'validation_error', detail: `Invalid action: ${action}` })
+          }
+          const startSec =
+            body.start_seconds !== undefined && body.start_seconds !== null
+              ? Number(body.start_seconds)
+              : null
+          const endSec =
+            body.end_seconds !== undefined && body.end_seconds !== null
+              ? Number(body.end_seconds)
+              : null
+          if (
+            (startSec !== null && (!Number.isFinite(startSec) || startSec < 0)) ||
+            (endSec !== null && (!Number.isFinite(endSec) || endSec < 0))
+          ) {
+            return sendJson(res, 422, { code: 'validation_error', detail: 'Timestamps must be >= 0.' })
+          }
+          if (startSec !== null && endSec !== null && endSec < startSec) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: 'end_seconds must be greater than or equal to start_seconds.',
+            })
+          }
+          const now = new Date().toISOString()
+          const existingCount = store.visionReviewProposedEdits.filter(
+            (e) => e.review_id === reviewId,
+          ).length
+          const edit: MockVisionReviewProposedEdit = {
+            id: nextVisionReviewEditId++,
+            review_id: reviewId,
+            recording_id: recordingId,
+            candidate_id: typeof body.candidate_id === 'number' ? body.candidate_id : null,
+            source,
+            action,
+            title,
+            rationale: typeof body.rationale === 'string' && body.rationale.trim() ? body.rationale.trim() : null,
+            start_seconds: startSec,
+            end_seconds: endSec,
+            approval_status: 'pending',
+            alternative_group_key:
+              typeof body.alternative_group_key === 'string' ? body.alternative_group_key : null,
+            is_selected_alternative: Boolean(body.is_selected_alternative),
+            sort_order: typeof body.sort_order === 'number' && body.sort_order > 0 ? body.sort_order : existingCount,
+            metadata_json:
+              body.metadata_json && typeof body.metadata_json === 'object'
+                ? (body.metadata_json as Record<string, unknown>)
+                : null,
+            created_at: now,
+            updated_at: now,
+          }
+          store.visionReviewProposedEdits.push(edit)
+          if (review.lifecycle_status === 'manual_review') {
+            review.lifecycle_status = 'in_review'
+          }
+          review.updated_at = now
+          return sendJson(res, 201, edit)
+        }
+
+        const revPlanSingleMatch = vrSub.match(/^\/reviews\/(\d+)\/revisions\/(\d+)$/)
+        if (revPlanSingleMatch && method === 'GET') {
+          const reviewId = Number(revPlanSingleMatch[1])
+          const revNum = Number(revPlanSingleMatch[2])
+          const review = store.visionReviews.find((r) => r.id === reviewId)
+          if (!review) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Vision Review ${reviewId} not found.` })
+          }
+          const found = store.visionReviewEditPlanRevisions.find(
+            (r) => r.review_id === reviewId && r.revision_number === revNum,
+          )
+          if (!found) {
+            return sendJson(res, 404, {
+              code: 'not_found',
+              detail: `Revision ${revNum} for Review ${reviewId} not found.`,
+            })
+          }
+          return sendJson(res, 200, found)
+        }
+
+        const revPlansMatch = vrSub.match(/^\/reviews\/(\d+)\/revisions$/)
+        if (revPlansMatch) {
+          const reviewId = Number(revPlansMatch[1])
+          const review = store.visionReviews.find((r) => r.id === reviewId)
+          if (!review) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Vision Review ${reviewId} not found.` })
+          }
+          if (method === 'GET') {
+            res.setHeader('Cache-Control', 'no-store')
+            const list = store.visionReviewEditPlanRevisions
+              .filter((r) => r.review_id === reviewId)
+              .sort((a, b) => b.revision_number - a.revision_number)
+            return sendJson(res, 200, list)
+          }
+          if (method === 'POST') {
+            const body = await readJson(req)
+            const expectedSha =
+              body.expected_sha256 === null || body.expected_sha256 === undefined
+                ? null
+                : typeof body.expected_sha256 === 'string'
+                  ? body.expected_sha256
+                  : ''
+            if (expectedSha !== review.current_revision_sha256) {
+              return sendJson(res, 409, {
+                code: 'conflict',
+                detail: 'Review edit-plan version mismatch. Reload the latest review state before saving.',
+                current_sha256: review.current_revision_sha256,
+                current_revision_number: review.current_revision_number,
+                expected_sha256: expectedSha,
+              })
+            }
+            const nextNum = review.current_revision_number + 1
+            const savedAt = new Date().toISOString()
+            const links = store.visionReviewRecordings
+              .filter((l) => l.review_id === reviewId)
+              .sort((a, b) => a.sort_order - b.sort_order)
+            const edits = store.visionReviewProposedEdits
+              .filter((e) => e.review_id === reviewId)
+              .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+            const planJson = {
+              schema_version: '1.0',
+              review_id: review.id,
+              revision_number: nextNum,
+              name: review.name,
+              instructions: review.instructions,
+              ai_review_enabled: review.ai_review_enabled,
+              ai_analysis_status: review.ai_analysis_status,
+              lifecycle_status: review.lifecycle_status,
+              recording_ids: links.map((l) => l.recording_id),
+              proposed_edits: edits.map((e) => ({
+                id: e.id,
+                recording_id: e.recording_id,
+                candidate_id: e.candidate_id,
+                source: e.source,
+                action: e.action,
+                title: e.title,
+                rationale: e.rationale,
+                start_seconds: e.start_seconds,
+                end_seconds: e.end_seconds,
+                approval_status: e.approval_status,
+                alternative_group_key: e.alternative_group_key,
+                is_selected_alternative: e.is_selected_alternative,
+                sort_order: e.sort_order,
+              })),
+              saved_at: savedAt,
+            }
+            const sha = computeMockSha256(planJson)
+            const source: MockEditPlanRevisionSource =
+              body.source === 'ai_proposal' || body.source === 'approval_update'
+                ? body.source
+                : 'manual'
+            const revision: MockVisionReviewEditPlanRevision = {
+              id: nextVisionReviewPlanRevId++,
+              review_id: review.id,
+              revision_number: nextNum,
+              sha256: sha,
+              parent_sha256: review.current_revision_sha256,
+              source,
+              lifecycle_status: review.lifecycle_status,
+              instructions_snapshot: review.instructions,
+              plan_json: planJson,
+              summary_note: typeof body.summary_note === 'string' ? body.summary_note.trim() || null : null,
+              created_at: savedAt,
+            }
+            store.visionReviewEditPlanRevisions.push(revision)
+            review.current_revision_number = nextNum
+            review.current_revision_sha256 = sha
+            review.updated_at = savedAt
+            return sendJson(res, 201, revision)
+          }
+        }
+
+        const revSingleMatch = vrSub.match(/^\/reviews\/(\d+)$/)
+        if (revSingleMatch) {
+          const reviewId = Number(revSingleMatch[1])
+          const idx = store.visionReviews.findIndex((r) => r.id === reviewId)
+          if (idx === -1) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Vision Review ${reviewId} not found.` })
+          }
+          const review = store.visionReviews[idx]
+          if (method === 'GET') {
+            res.setHeader('Cache-Control', 'no-store')
+            return sendJson(res, 200, serializeMockReviewDetail(review))
+          }
+          if (method === 'PATCH') {
+            const body = await readJson(req)
+            if (body.recording_ids !== undefined) {
+              const check = validateMockReviewRecordingIds(body.recording_ids)
+              if (!check.ids) {
+                return sendJson(res, check.status ?? 422, {
+                  code: check.status === 404 ? 'not_found' : 'validation_error',
+                  detail: check.detail,
+                })
+              }
+              store.visionReviewRecordings = store.visionReviewRecordings.filter(
+                (l) => l.review_id !== reviewId,
+              )
+              const now = new Date().toISOString()
+              check.ids.forEach((rid, i) => {
+                store.visionReviewRecordings.push({
+                  id: nextVisionReviewRecLinkId++,
+                  review_id: reviewId,
+                  recording_id: rid,
+                  sort_order: i,
+                  created_at: now,
+                })
+              })
+            }
+            if (typeof body.name === 'string') {
+              const trimmed = body.name.trim()
+              if (!trimmed) {
+                return sendJson(res, 422, { code: 'validation_error', detail: 'Review name is required.' })
+              }
+              review.name = trimmed
+            }
+            if (body.instructions !== undefined) {
+              review.instructions =
+                typeof body.instructions === 'string' && body.instructions.trim()
+                  ? body.instructions.trim()
+                  : null
+            }
+            if (typeof body.ai_review_enabled === 'boolean') {
+              const enabled = body.ai_review_enabled
+              if (enabled && !review.ai_review_enabled) {
+                review.ai_analysis_status = 'queued'
+                if (body.lifecycle_status === undefined && review.lifecycle_status === 'manual_review') {
+                  review.lifecycle_status = 'queued_for_ai'
+                }
+              } else if (
+                !enabled &&
+                review.ai_review_enabled &&
+                (review.ai_analysis_status === 'queued' || review.ai_analysis_status === 'disabled')
+              ) {
+                review.ai_analysis_status = 'disabled'
+                if (body.lifecycle_status === undefined && review.lifecycle_status === 'queued_for_ai') {
+                  review.lifecycle_status = 'manual_review'
+                }
+              }
+              review.ai_review_enabled = enabled
+            }
+            if (typeof body.lifecycle_status === 'string') {
+              if (!VALID_REVIEW_LIFECYCLES.has(body.lifecycle_status as MockReviewLifecycleStatus)) {
+                return sendJson(res, 422, {
+                  code: 'validation_error',
+                  detail: `Invalid lifecycle_status: ${body.lifecycle_status}`,
+                })
+              }
+              review.lifecycle_status = body.lifecycle_status as MockReviewLifecycleStatus
+            }
+            if (body.scheduled_upload_at !== undefined) {
+              review.scheduled_upload_at =
+                typeof body.scheduled_upload_at === 'string' ? body.scheduled_upload_at : null
+            }
+            review.updated_at = new Date().toISOString()
+            return sendJson(res, 200, serializeMockReviewDetail(review))
+          }
+          if (method === 'DELETE') {
+            store.visionReviews.splice(idx, 1)
+            store.visionReviewRecordings = store.visionReviewRecordings.filter(
+              (l) => l.review_id !== reviewId,
+            )
+            store.visionReviewProposedEdits = store.visionReviewProposedEdits.filter(
+              (e) => e.review_id !== reviewId,
+            )
+            store.visionReviewEditPlanRevisions = store.visionReviewEditPlanRevisions.filter(
+              (r) => r.review_id !== reviewId,
+            )
+            res.statusCode = 204
+            res.end()
+            return
+          }
+        }
 
         if (method === 'GET' && vrSub === '/state') {
           res.setHeader('Cache-Control', 'no-store')

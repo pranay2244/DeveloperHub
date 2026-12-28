@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, ArrowLeft, Check, Plus, RotateCcw, Save, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, History, Plus, RotateCcw, Save, Trash2 } from 'lucide-react'
 import { PageHeader } from '../../components/layout/PageHeader'
 import { CustomSelect } from '../../components/ui/SelectControls'
 import { EmptyState, Panel, SegmentedControl } from '../../components/ui/UiPrimitives'
@@ -12,15 +12,19 @@ import {
   REVIEW_STATUS_OPTIONS,
   SEGMENT_ACTION_OPTIONS,
   annotationFromState,
+  annotationStateToSnapshot,
   buildCandidateEditPlan,
   cloneDraft,
   createBlankSegment,
+  draftToSnapshot,
   editPlanSegmentsToAnnotationSegments,
   formatSeconds,
   fromDisplayTime,
+  getRevisionAuthor,
   isReopenableStatus,
   parseConflictInfo,
   parseManualInstructions,
+  revisionToSnapshot,
   roundSeconds,
   segmentsToEditPlanSegments,
   serializeSegmentsToManualInstructions,
@@ -54,14 +58,17 @@ import type {
   SegmentDecision,
   TimestampMode,
   VisionReviewDecision,
+  VisionReviewDetail,
   VisionReviewStatus,
+  VisionReviewSummary,
 } from '../../types/visionReview'
-import { CandidateCreateModal } from './CandidateCreateModal'
 import { ClipTimeline } from './ClipTimeline'
 import { DeliverableModal } from './DeliverableModal'
 import { EditPlanWorkflowTab } from './EditPlanPanel'
 import { NewReviewModal } from './NewReviewModal'
-import { RecordingLibrary } from './RecordingLibrary'
+import { ReviewDashboard } from './ReviewDashboard'
+import { ReviewWorkspaceView } from './ReviewWorkspaceView'
+import { RevisionComparisonPanel } from './RevisionComparisonPanel'
 
 type InspectorTab = 'segments' | 'plan' | 'revisions'
 
@@ -72,20 +79,17 @@ const MANUAL_EXAMPLE = [
 ].join('\n')
 
 export function VisionReviewWorkspace({
+  selectedReviewId,
   selectedCandidateId,
   selectedProjectId,
   selectedDeliverableId,
   recordings,
-  projects = [],
   reviewProjects,
   isMockMode,
-  pendingProjectsBackend,
-  onCreateProject,
   onAddDeliverable,
-  onToggleDeliverableDone,
-  onPrepareUpload,
   onSelectTarget,
 }: {
+  selectedReviewId?: string
   selectedCandidateId?: string
   selectedProjectId?: string
   selectedDeliverableId?: string
@@ -98,14 +102,19 @@ export function VisionReviewWorkspace({
   onAddDeliverable: (projectId: string, input: CreateDeliverableInput) => Promise<void>
   onToggleDeliverableDone: (projectId: string, deliverable: ReviewDeliverable) => Promise<void>
   onPrepareUpload: (project: ReviewProject, deliverable: ReviewDeliverable) => void
-  onSelectTarget: (target: { candidateId?: string; projectId?: string; deliverableId?: string }) => void
+  onSelectTarget: (target: {
+    reviewId?: string
+    candidateId?: string
+    projectId?: string
+    deliverableId?: string
+  }) => void
 }) {
   const [state, setState] = useState<AdaptedVisionReviewState | null>(null)
+  const [reviews, setReviews] = useState<VisionReviewSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [loadErrorStatus, setLoadErrorStatus] = useState<number | null>(null)
 
-  const [createCandidateOpen, setCreateCandidateOpen] = useState(false)
   const [libraryNotice, setLibraryNotice] = useState<{
     kind: 'success' | 'error'
     text: string
@@ -133,6 +142,7 @@ export function VisionReviewWorkspace({
     useState<BackendVisionReviewRevision | null>(null)
   const [revisionDetailLoading, setRevisionDetailLoading] = useState(false)
   const [revisionError, setRevisionError] = useState('')
+  const [revisionCompareTarget, setRevisionCompareTarget] = useState<'saved' | 'draft'>('saved')
 
   const [creationModeByCandidate, setCreationModeByCandidate] = useState<
     Record<string, EditPlanCreationMode>
@@ -173,13 +183,28 @@ export function VisionReviewWorkspace({
     setLoadError('')
     setLoadErrorStatus(null)
     try {
-      const data = await visionReviewApi.getState()
-      setState(data)
+      const [reviewsResp, stateResp] = await Promise.all([
+        visionReviewApi.listReviews({ limit: 200 }),
+        visionReviewApi.getState().catch(() => null),
+      ])
+      setReviews(reviewsResp.items)
+      if (stateResp) {
+        setState(stateResp)
+      } else {
+        setState({
+          candidates: [],
+          recordings: [],
+          status_counts: {},
+          total_candidates: 0,
+          media_roots_configured: 1,
+        })
+      }
       if (clearAllDrafts) {
         setDrafts({})
         setApprovalsByCandidate({})
       }
     } catch (err) {
+      setReviews([])
       setState(null)
       setLoadErrorStatus(err instanceof ApiError ? err.status : null)
       setLoadError(err instanceof Error ? err.message : String(err))
@@ -227,51 +252,22 @@ export function VisionReviewWorkspace({
     return Array.from(byId.values()).sort((a, b) => a.id - b.id)
   }, [state?.recordings, recordings])
 
-  const existingCandidateKeys = useMemo(
-    () => (state?.candidates ?? []).map((c) => c.candidate_key),
-    [state?.candidates],
-  )
-
-  const handleCandidateCreated = useCallback(
-    async (created: CandidateView) => {
-      setCreateCandidateOpen(false)
-      const successText = `Created candidate ${created.candidate_key} — ${created.title}.`
+  const handleReviewCreated = useCallback(
+    async (created: VisionReviewDetail) => {
+      setNewReviewOpen(false)
+      setLibraryNotice({
+        kind: 'success',
+        text: created.ai_review_enabled
+          ? `Created Review "${created.name}" and queued it for future local AI analysis.`
+          : `Created Review "${created.name}" in manual review mode.`,
+      })
       try {
-        const refreshed = await visionReviewApi.getState()
-        const hasCreated = refreshed.candidates.some(
-          (c) => c.candidate_key === created.candidate_key,
-        )
-        setState(
-          hasCreated
-            ? refreshed
-            : {
-                ...refreshed,
-                candidates: [...refreshed.candidates, created],
-                total_candidates: refreshed.total_candidates + 1,
-              },
-        )
+        const refreshed = await visionReviewApi.listReviews({ limit: 200 })
+        setReviews(refreshed.items)
       } catch {
-        setState((prev) => {
-          if (!prev) return prev
-          const nextCandidates = prev.candidates.some(
-            (c) => c.candidate_key === created.candidate_key,
-          )
-            ? prev.candidates
-            : [...prev.candidates, created]
-          return {
-            ...prev,
-            candidates: nextCandidates,
-            total_candidates: nextCandidates.length,
-            status_counts: {
-              ...prev.status_counts,
-              [created.review_status]: (prev.status_counts[created.review_status] ?? 0) + 1,
-            },
-          }
-        })
+        setReviews((prev) => [created, ...prev.filter((r) => r.id !== created.id)])
       }
-      setLibraryNotice({ kind: 'success', text: successText })
-      setSaveFeedback({ kind: 'success', text: successText })
-      onSelectTarget({ candidateId: created.candidate_key })
+      onSelectTarget({ reviewId: String(created.id) })
     },
     [onSelectTarget],
   )
@@ -905,56 +901,48 @@ export function VisionReviewWorkspace({
 
   if (!state) return null
 
+  const numericReviewId = selectedReviewId ? Number(selectedReviewId) : Number.NaN
+  if (selectedReviewId && Number.isInteger(numericReviewId) && numericReviewId > 0) {
+    return (
+      <ReviewWorkspaceView
+        reviewId={numericReviewId}
+        mediaRootsConfigured={state.media_roots_configured}
+        isMockMode={isMockMode}
+        onBack={() => onSelectTarget({})}
+        onReviewChanged={() => {
+          void visionReviewApi
+            .listReviews({ limit: 200 })
+            .then((resp) => setReviews(resp.items))
+            .catch(() => {})
+        }}
+      />
+    )
+  }
+
   if (!activeCandidate || !activeDraft) {
     return (
       <>
-        <RecordingLibrary
-          candidates={state.candidates}
-          drafts={drafts}
-          recordings={recordings}
-          reviewProjects={reviewProjects}
-          statusCounts={state.status_counts}
+        <ReviewDashboard
+          reviews={reviews}
+          legacyCandidates={state.candidates}
           mediaRootsConfigured={state.media_roots_configured}
           isMockMode={isMockMode}
           notice={libraryNotice}
           onDismissNotice={() => setLibraryNotice(null)}
-          onCreateCandidate={() => setCreateCandidateOpen(true)}
           onNewReview={() => setNewReviewOpen(true)}
-          onAddDeliverable={(project, type) => setDeliverableModalTarget({ project, type })}
-          onToggleDeliverableDone={onToggleDeliverableDone}
-          onOpenDeliverable={(project, deliverable) => {
-            const matchedKey =
-              deliverable.primary_candidate_id ||
-              state.candidates.find((c) => deliverable.source_recording_ids.includes(c.recording_id))
-                ?.candidate_key ||
-              state.candidates[0]?.candidate_key
-            setSaveFeedback(null)
-            onSelectTarget({ candidateId: matchedKey, projectId: project.id, deliverableId: deliverable.id })
-          }}
-          onPrepareUpload={onPrepareUpload}
-          onSelectCandidate={(key) => {
+          onOpenReview={(reviewId) => onSelectTarget({ reviewId: String(reviewId) })}
+          onOpenLegacyCandidate={(key) => {
             setSaveFeedback(null)
             onSelectTarget({ candidateId: key })
           }}
         />
 
-        {createCandidateOpen ? (
-          <CandidateCreateModal
-            recordings={availableRecordings}
-            projects={projects}
-            existingCandidateKeys={existingCandidateKeys}
-            onCreated={handleCandidateCreated}
-            onClose={() => setCreateCandidateOpen(false)}
-          />
-        ) : null}
-
-        {isMockMode && newReviewOpen ? (
+        {newReviewOpen ? (
           <NewReviewModal
-            recordings={recordings}
+            recordings={availableRecordings.length ? availableRecordings : recordings}
             isMockMode={isMockMode}
-            backendUnavailable={pendingProjectsBackend}
             onClose={() => setNewReviewOpen(false)}
-            onCreate={onCreateProject}
+            onCreated={handleReviewCreated}
           />
         ) : null}
 
@@ -1008,17 +996,17 @@ export function VisionReviewWorkspace({
             <button
               type="button"
               className="btn btn-secondary"
-              aria-label="Create Vision Review candidate"
-              onClick={() => setCreateCandidateOpen(true)}
+              aria-label="Open candidate revision history"
+              onClick={() => setInspectorTab('revisions')}
             >
-              <Plus size={14} /> New candidate
+              <History size={14} /> History ({activeRevisions.length})
             </button>
             <button
               type="button"
               className="btn btn-secondary"
               onClick={() => onSelectTarget({})}
             >
-              <ArrowLeft size={14} /> Library
+              <ArrowLeft size={14} /> Reviews
             </button>
             <button
               type="button"
@@ -1481,7 +1469,8 @@ export function VisionReviewWorkspace({
             <div className="vr-inspector-section">
               <div className="vr-manual-head">
                 <span className="vr-subtle-label">
-                  Immutable candidate revisions (SHA {currentExpectedSha ? currentExpectedSha.slice(0, 10) : 'none'})
+                  Immutable candidate revisions (SHA{' '}
+                  {currentExpectedSha ? currentExpectedSha.slice(0, 10) : 'none'})
                 </span>
                 <button
                   type="button"
@@ -1501,6 +1490,18 @@ export function VisionReviewWorkspace({
               {revisionError ? (
                 <div className="inline-notice notice-error" role="alert">
                   <span>{revisionError}</span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      void loadCandidateDetails(activeCandidate, {
+                        discardDraft: false,
+                        preserveNotice: true,
+                      })
+                    }
+                  >
+                    Retry
+                  </button>
                 </div>
               ) : null}
 
@@ -1508,52 +1509,121 @@ export function VisionReviewWorkspace({
                 <p className="vr-note">Loading revision history...</p>
               ) : activeRevisions.length ? (
                 <div className="vr-rev-list">
-                  {activeRevisions.map((rev) => (
-                    <button
-                      key={rev.id}
-                      type="button"
-                      className={`vr-rev-row${selectedRevisionNumber === rev.revision_number ? ' selected' : ''}`}
-                      onClick={() => void handleInspectRevision(rev.revision_number)}
-                    >
-                      <div className="vr-rev-top">
-                        <strong>Rev {rev.revision_number}</strong>
-                        <span className={`vr-status-text vr-status-${rev.review_status}`}>
-                          {REVIEW_STATUS_LABELS[rev.review_status]} · {DECISION_LABELS[rev.decision]}
+                  {activeRevisions.map((rev) => {
+                    const author = getRevisionAuthor(rev.annotation_json)
+                    const isCurrent =
+                      rev.revision_number === activeCandidate.current_revision_number ||
+                      (Boolean(currentExpectedSha) && rev.sha256 === currentExpectedSha)
+                    return (
+                      <button
+                        key={rev.id}
+                        type="button"
+                        className={`vr-rev-row${selectedRevisionNumber === rev.revision_number ? ' selected' : ''}`}
+                        onClick={() => {
+                          setRevisionCompareTarget(
+                            isCurrent && hasUnsavedDraft ? 'draft' : 'saved',
+                          )
+                          void handleInspectRevision(rev.revision_number)
+                        }}
+                      >
+                        <div className="vr-rev-top">
+                          <span className="vr-rev-title-group">
+                            <strong>Rev {rev.revision_number}</strong>
+                            <span
+                              className={`vr-rev-badge ${isCurrent ? 'is-current' : 'is-historical'}`}
+                            >
+                              {isCurrent ? 'Current' : 'Historical'}
+                            </span>
+                          </span>
+                          <span className={`vr-status-text vr-status-${rev.review_status}`}>
+                            {REVIEW_STATUS_LABELS[rev.review_status]} ·{' '}
+                            {DECISION_LABELS[rev.decision]}
+                          </span>
+                        </div>
+                        <span className="vr-rev-meta tabular">
+                          {new Date(rev.created_at).toLocaleString()} · {rev.timestamp_mode} · SHA{' '}
+                          {rev.sha256.slice(0, 10)}
+                          {rev.parent_sha256 ? ` · parent ${rev.parent_sha256.slice(0, 8)}` : ''}
+                          {author ? ` · ${author}` : ''}
                         </span>
-                      </div>
-                      <span className="vr-rev-meta">
-                        {new Date(rev.created_at).toLocaleString()} · {rev.timestamp_mode} · SHA{' '}
-                        {rev.sha256.slice(0, 10)}
-                      </span>
-                      {rev.summary_note ? (
-                        <span className="list-row-meta">{rev.summary_note}</span>
-                      ) : null}
-                    </button>
-                  ))}
+                        {rev.summary_note ? (
+                          <span className="list-row-meta">{rev.summary_note}</span>
+                        ) : null}
+                      </button>
+                    )
+                  })}
                 </div>
-              ) : (
+              ) : !revisionError ? (
                 <EmptyState
                   title="No saved revisions yet"
                   description="Save this candidate review to create Revision 1 with immutable SHA-256 history."
                 />
-              )}
+              ) : null}
 
               {selectedRevisionNumber !== null ? (
                 <div className="vr-seg-editor">
                   <div className="vr-seg-editor-head">
-                    <span>Revision {selectedRevisionNumber} snapshot</span>
+                    <span>Revision {selectedRevisionNumber}</span>
                     {selectedRevisionDetail ? (
                       <span className="vr-rev-meta">
-                        <Check size={11} className="inline-icon" /> {selectedRevisionDetail.sha256.slice(0, 12)}
+                        SHA {selectedRevisionDetail.sha256.slice(0, 12)}
                       </span>
                     ) : null}
                   </div>
                   {revisionDetailLoading ? (
                     <p className="vr-note">Loading revision details...</p>
                   ) : selectedRevisionDetail ? (
-                    <pre className="vr-json-preview" aria-label="Historical revision annotation JSON">
-                      {JSON.stringify(selectedRevisionDetail.annotation_json, null, 2)}
-                    </pre>
+                    (() => {
+                      const isCurrentSelected =
+                        selectedRevisionDetail.revision_number ===
+                          activeCandidate.current_revision_number ||
+                        (Boolean(currentExpectedSha) &&
+                          selectedRevisionDetail.sha256 === currentExpectedSha)
+                      const savedSnapshot = activeServerAnnotation
+                        ? annotationStateToSnapshot(activeServerAnnotation, offset)
+                        : null
+                      const draftSnapshot = hasUnsavedDraft
+                        ? draftToSnapshot(activeDraft)
+                        : null
+                      const compareOptions = [
+                        ...(savedSnapshot && !isCurrentSelected
+                          ? [
+                              {
+                                value: 'saved',
+                                label:
+                                  activeCandidate.current_revision_number > 0
+                                    ? `vs Rev ${activeCandidate.current_revision_number}`
+                                    : 'vs Saved',
+                              },
+                            ]
+                          : []),
+                        ...(draftSnapshot ? [{ value: 'draft', label: 'vs Draft' }] : []),
+                      ]
+                      const effectiveTarget =
+                        compareOptions.some((o) => o.value === revisionCompareTarget)
+                          ? revisionCompareTarget
+                          : compareOptions[0]?.value ?? 'saved'
+                      const targetSnapshot =
+                        effectiveTarget === 'draft' && draftSnapshot
+                          ? draftSnapshot
+                          : isCurrentSelected
+                            ? null
+                            : savedSnapshot
+
+                      return (
+                        <RevisionComparisonPanel
+                          historical={revisionToSnapshot(selectedRevisionDetail, offset)}
+                          current={targetSnapshot}
+                          isCurrentRevision={isCurrentSelected}
+                          rawJson={selectedRevisionDetail.annotation_json}
+                          compareTargetOptions={compareOptions}
+                          activeCompareTarget={effectiveTarget}
+                          onCompareTargetChange={(next) =>
+                            setRevisionCompareTarget(next === 'draft' ? 'draft' : 'saved')
+                          }
+                        />
+                      )
+                    })()
                   ) : null}
                 </div>
               ) : null}
@@ -1561,16 +1631,6 @@ export function VisionReviewWorkspace({
           ) : null}
         </Panel>
       </div>
-
-      {createCandidateOpen ? (
-        <CandidateCreateModal
-          recordings={availableRecordings}
-          projects={projects}
-          existingCandidateKeys={existingCandidateKeys}
-          onCreated={handleCandidateCreated}
-          onClose={() => setCreateCandidateOpen(false)}
-        />
-      ) : null}
     </div>
   )
 }

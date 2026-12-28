@@ -9,6 +9,7 @@ from app.modules.gamecut.api import (
     productions,
     projects,
     recordings,
+    reviews,
     storage_volumes,
     vision_review,
 )
@@ -23,5 +24,6 @@ gamecut_router.include_router(deliverables.router)
 gamecut_router.include_router(productions.router)
 gamecut_router.include_router(production_jobs.router)
 gamecut_router.include_router(vision_review.router)
+gamecut_router.include_router(reviews.router)
 
 __all__ = ["gamecut_router", "register_gamecut_exception_handlers"]

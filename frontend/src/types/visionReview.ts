@@ -187,6 +187,59 @@ export interface RevisionConflictInfo {
   expected_sha256: string | null
 }
 
+export interface RevisionFieldChange<T = string | number | null> {
+  field: string
+  label: string
+  before: T
+  after: T
+}
+
+export interface RevisionSegmentDiff {
+  segment_id: string
+  kind: 'added' | 'removed' | 'modified' | 'unchanged'
+  before: BackendAnnotationSegment | null
+  after: BackendAnnotationSegment | null
+  changes: RevisionFieldChange[]
+}
+
+export interface RevisionSnapshot {
+  label: string
+  revision_number: number | null
+  sha256: string | null
+  parent_sha256: string | null
+  created_at: string | null
+  author: string | null
+  review_status: VisionReviewStatus
+  decision: VisionReviewDecision
+  timestamp_mode: TimestampMode
+  summary_note: string | null
+  notes: string | null
+  labels: string[]
+  segments: BackendAnnotationSegment[]
+  is_draft: boolean
+}
+
+export interface RevisionComparisonSummary {
+  has_changes: boolean
+  metadata_changes: number
+  added_labels: number
+  removed_labels: number
+  added_segments: number
+  removed_segments: number
+  modified_segments: number
+  unchanged_segments: number
+}
+
+export interface RevisionComparison {
+  base: RevisionSnapshot
+  target: RevisionSnapshot
+  metadata_changes: RevisionFieldChange<string | null>[]
+  added_labels: string[]
+  removed_labels: string[]
+  segment_diffs: RevisionSegmentDiff[]
+  summary: RevisionComparisonSummary
+}
+
 /**
  * UI-adapted view of a backend Vision Review candidate.
  * Never fabricates missing backend fields (e.g. recording_number, provisional_category).
@@ -275,4 +328,177 @@ export interface EditPlanJson {
     instructions_text: string
   }
   segments: EditPlanSegment[]
+}
+
+export type ReviewAiAnalysisStatus = 'disabled' | 'queued' | 'running' | 'completed' | 'failed'
+export type ReviewLifecycleStatus =
+  | 'draft'
+  | 'queued_for_ai'
+  | 'manual_review'
+  | 'in_review'
+  | 'approved'
+  | 'rendering'
+  | 'rendered'
+  | 'failed'
+  | 'archived'
+export type ReviewRenderStatus = 'not_started' | 'queued' | 'rendering' | 'completed' | 'failed'
+export type ProposedEditSource = 'manual' | 'ai_proposal' | 'ai_alternative'
+export type ProposedEditAction =
+  | 'keep'
+  | 'trim'
+  | 'remove'
+  | 'cut'
+  | 'highlight'
+  | 'reorder'
+  | 'custom'
+export type ProposedEditApprovalStatus = 'pending' | 'approved' | 'rejected'
+export type EditPlanRevisionSource = 'manual' | 'ai_proposal' | 'approval_update'
+
+export interface VisionReviewRecordingLink {
+  id: number
+  review_id: number
+  recording_id: number
+  sort_order: number
+  created_at: string
+  recording: BackendRecordingSummary
+}
+
+export interface VisionReviewProposedEdit {
+  id: number
+  review_id: number
+  recording_id: number | null
+  candidate_id: number | null
+  source: ProposedEditSource
+  action: ProposedEditAction
+  title: string
+  rationale: string | null
+  start_seconds: number | null
+  end_seconds: number | null
+  approval_status: ProposedEditApprovalStatus
+  alternative_group_key: string | null
+  is_selected_alternative: boolean
+  sort_order: number
+  metadata_json: Record<string, unknown> | null
+  created_at: string
+  updated_at: string
+}
+
+export interface VisionReviewProposedEditCreate {
+  recording_id?: number | null
+  candidate_id?: number | null
+  source?: ProposedEditSource
+  action?: ProposedEditAction
+  title: string
+  rationale?: string | null
+  start_seconds?: number | null
+  end_seconds?: number | null
+  alternative_group_key?: string | null
+  is_selected_alternative?: boolean
+  sort_order?: number
+  metadata_json?: Record<string, unknown> | null
+}
+
+export interface VisionReviewProposedEditUpdate {
+  recording_id?: number | null
+  action?: ProposedEditAction
+  title?: string
+  rationale?: string | null
+  start_seconds?: number | null
+  end_seconds?: number | null
+  approval_status?: ProposedEditApprovalStatus
+  alternative_group_key?: string | null
+  is_selected_alternative?: boolean
+  sort_order?: number
+  metadata_json?: Record<string, unknown> | null
+}
+
+export interface VisionReviewEditSummary {
+  total: number
+  pending: number
+  approved: number
+  rejected: number
+  approval_progress_pct: number
+}
+
+export interface VisionReviewEditPlanRevision {
+  id: number
+  review_id: number
+  revision_number: number
+  sha256: string
+  parent_sha256: string | null
+  source: EditPlanRevisionSource
+  lifecycle_status: ReviewLifecycleStatus
+  instructions_snapshot: string | null
+  plan_json: Record<string, unknown>
+  summary_note: string | null
+  created_at: string
+}
+
+export interface VisionReviewEditPlanRevisionCreate {
+  expected_sha256: string | null
+  source?: EditPlanRevisionSource
+  summary_note?: string | null
+}
+
+export interface VisionReviewCreateInput {
+  name: string
+  recording_ids: number[]
+  ai_review_enabled: boolean
+  instructions?: string | null
+  project_id?: number | null
+  deliverable_id?: number | null
+  scheduled_upload_at?: string | null
+}
+
+export interface VisionReviewCreatePayload {
+  name: string
+  recording_ids: number[]
+  ai_review_enabled: boolean
+  instructions?: string | null
+  project_id?: number | null
+  deliverable_id?: number | null
+  scheduled_upload_at?: string | null
+}
+
+export interface VisionReviewUpdatePayload {
+  name?: string
+  instructions?: string | null
+  ai_review_enabled?: boolean
+  lifecycle_status?: ReviewLifecycleStatus
+  project_id?: number | null
+  deliverable_id?: number | null
+  scheduled_upload_at?: string | null
+  recording_ids?: number[]
+}
+
+export interface VisionReviewSummary {
+  id: number
+  name: string
+  instructions: string | null
+  ai_review_enabled: boolean
+  ai_analysis_status: ReviewAiAnalysisStatus
+  ai_analysis_error: string | null
+  lifecycle_status: ReviewLifecycleStatus
+  project_id: number | null
+  deliverable_id: number | null
+  production_id: number | null
+  render_status: ReviewRenderStatus
+  render_output_path: string | null
+  scheduled_upload_at: string | null
+  current_revision_number: number
+  current_revision_sha256: string | null
+  recording_count: number
+  proposed_edit_count: number
+  approved_edit_count: number
+  rejected_edit_count: number
+  pending_edit_count: number
+  approval_progress_pct: number
+  created_at: string
+  updated_at: string
+}
+
+export interface VisionReviewDetail extends VisionReviewSummary {
+  recordings: VisionReviewRecordingLink[]
+  proposed_edits: VisionReviewProposedEdit[]
+  edit_summary: VisionReviewEditSummary
 }

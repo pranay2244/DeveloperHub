@@ -77,22 +77,31 @@ import {
   annotationFromState,
   buildCandidateClipUrl,
   buildCandidateThumbnailUrl,
+  annotationStateToSnapshot,
   buildRecordingMediaUrl,
+  compareRevisionSnapshots,
+  computeReviewApprovalProgress,
   convertTimestamp,
+  draftToSnapshot,
   fromDisplayTime,
   getCandidateClipOffsetSeconds,
   getReviewStatusTone,
+  getRevisionAuthor,
   isReopenableStatus,
   isSafeMediaUrl,
   isValidCandidateKey,
   parseConflictInfo,
+  revisionToSnapshot,
   suggestCandidateKey,
   toBackendAnnotationSavePayload,
   toBackendCandidateCreatePayload,
+  toBackendCreateReviewPayload,
   toDisplayTime,
   validateAnnotationDraft,
   validateCandidateCreateInput,
+  validateCreateReviewInput,
 } from '../src/services/visionReviewAdapter.ts'
+import { formatHashRoute, parseHashRoute } from '../src/utils/routing.ts'
 import { visionReviewApi } from '../src/services/visionReviewApi.ts'
 import type {
   BackendAnnotationStateResponse,
@@ -3331,5 +3340,602 @@ test('visionReviewApi.createCandidate posts to unified endpoint, adapts response
     globalThis.fetch = originalFetch
   }
 })
+
+test('visionReviewAdapter builds honest revision snapshots and diffs added, removed, modified, and unchanged segments', () => {
+  assert.equal(getRevisionAuthor(null), null)
+  assert.equal(getRevisionAuthor({}), null)
+  assert.equal(getRevisionAuthor({ author: '   ' }), null)
+  assert.equal(getRevisionAuthor({ author: 'Alice' }), 'Alice')
+  assert.equal(getRevisionAuthor({ created_by: 'Bob' }), 'Bob')
+
+  const rev1: BackendVisionReviewRevision = {
+    id: 1,
+    candidate_id: 10,
+    revision_number: 1,
+    sha256: 'sha111111111111',
+    parent_sha256: null,
+    review_status: 'in_review',
+    decision: 'candidate',
+    timestamp_mode: 'clip',
+    summary_note: 'Initial pass',
+    snapshot_rel_path: null,
+    backup_rel_path: null,
+    created_at: '2026-12-27T10:00:00Z',
+    annotation_json: {
+      timestamp_mode: 'clip',
+      summary_note: 'Initial pass',
+      notes: 'Old note',
+      labels: ['opening', 'clutch'],
+      segments: [
+        {
+          segment_id: 'seg-1',
+          action: 'keep',
+          label: 'Intro',
+          start_seconds: 0,
+          end_seconds: 10,
+          notes: null,
+        },
+        {
+          segment_id: 'seg-2',
+          action: 'trim',
+          label: 'Pause',
+          start_seconds: 10,
+          end_seconds: 20,
+          notes: 'Slightly long',
+        },
+        {
+          segment_id: 'seg-3',
+          action: 'remove',
+          label: 'Menu',
+          start_seconds: 20,
+          end_seconds: 25,
+          notes: null,
+        },
+      ],
+    },
+  }
+
+  // Offset 100s converts clip coordinates (0-10) -> source coordinates (100-110).
+  const snap1 = revisionToSnapshot(rev1, 100)
+  assert.equal(snap1.author, null)
+  assert.equal(snap1.segments[0].start_seconds, 100)
+  assert.equal(snap1.segments[0].end_seconds, 110)
+
+  const currentState: BackendAnnotationStateResponse = {
+    candidate_key: 'C001',
+    recording_id: 1,
+    revision_number: 2,
+    sha256: 'sha222222222222',
+    review_status: 'approved',
+    decision: 'keep',
+    annotation_rel_path: null,
+    persisted: true,
+    annotation: {
+      timestamp_mode: 'source',
+      summary_note: 'Final approved cut',
+      notes: 'Ready for edit',
+      labels: ['clutch', 'highlight'],
+      saved_at: '2026-12-27T11:00:00Z',
+      segments: [
+        {
+          segment_id: 'seg-1',
+          action: 'keep',
+          label: 'Intro',
+          start_seconds: 100,
+          end_seconds: 110,
+          notes: null,
+        },
+        {
+          segment_id: 'seg-2',
+          action: 'keep',
+          label: 'Fight',
+          start_seconds: 110,
+          end_seconds: 122,
+          notes: 'Keep full fight',
+        },
+        {
+          segment_id: 'seg-4',
+          action: 'keep',
+          label: 'Victory screen',
+          start_seconds: 130,
+          end_seconds: 140,
+          notes: 'End card',
+        },
+      ],
+    },
+  }
+
+  const snap2 = annotationStateToSnapshot(currentState, 100)
+  const diff = compareRevisionSnapshots(snap1, snap2)
+
+  assert.equal(diff.summary.has_changes, true)
+  assert.equal(diff.summary.metadata_changes, 5)
+  assert.deepEqual(diff.added_labels, ['highlight'])
+  assert.deepEqual(diff.removed_labels, ['opening'])
+  assert.equal(diff.summary.added_segments, 1)
+  assert.equal(diff.summary.removed_segments, 1)
+  assert.equal(diff.summary.modified_segments, 1)
+  assert.equal(diff.summary.unchanged_segments, 1)
+
+  const seg2Diff = diff.segment_diffs.find((d) => d.segment_id === 'seg-2')
+  assert.equal(seg2Diff?.kind, 'modified')
+  assert.deepEqual(
+    seg2Diff?.changes.map((c) => c.field),
+    ['action', 'label', 'end_seconds', 'notes'],
+  )
+
+  const identicalDiff = compareRevisionSnapshots(snap2, snap2)
+  assert.equal(identicalDiff.summary.has_changes, false)
+  assert.equal(identicalDiff.summary.unchanged_segments, 3)
+
+  // Draft snapshots keep source coordinates directly.
+  const draftSnap = draftToSnapshot({
+    candidate_key: 'C001',
+    review_status: 'approved',
+    decision: 'keep',
+    timestamp_mode: 'clip',
+    summary_note: 'Final approved cut',
+    notes: 'Ready for edit',
+    labels: ['clutch', 'highlight'],
+    segments: [
+      {
+        segment_id: 'seg-1',
+        action: 'keep',
+        label: 'Intro',
+        start_seconds: 100,
+        end_seconds: 110,
+        notes: null,
+      },
+    ],
+  })
+  assert.equal(draftSnap.is_draft, true)
+  assert.equal(draftSnap.segments[0].start_seconds, 100)
+})
+
+test('mock candidate revision history stays immutable, compares cleanly, and blocks stale overwrites', async () => {
+  const handler = createMockApiHandler()
+  const stateRes = await invoke(handler, 'GET', '/api/gamecut/vision-review/state')
+  const recId = (stateRes.body as BackendVisionReviewStateResponse).recordings[0].id
+
+  const createRes = await invoke(handler, 'POST', '/api/gamecut/vision-review/candidates', {
+    candidate_key: 'C980',
+    recording_id: recId,
+    title: 'Revision diff test candidate',
+  })
+  assert.equal(createRes.status, 201)
+
+  // Empty history initially.
+  const emptyList = await invoke(handler, 'GET', '/api/gamecut/vision-review/candidates/C980/revisions')
+  assert.equal(emptyList.status, 200)
+  assert.deepEqual(emptyList.body, [])
+
+  // Save Rev 1.
+  const save1Res = await invoke(
+    handler,
+    'PUT',
+    '/api/gamecut/vision-review/candidates/C980/annotations',
+    {
+      expected_sha256: null,
+      review_status: 'in_review',
+      decision: 'candidate',
+      timestamp_mode: 'source',
+      summary_note: 'First pass',
+      notes: 'Needs trim',
+      labels: ['raw'],
+      segments: [
+        { segment_id: 's1', action: 'keep', label: 'Start', start_seconds: 0, end_seconds: 10, notes: null },
+        { segment_id: 's2', action: 'remove', label: 'Dead air', start_seconds: 10, end_seconds: 15, notes: null },
+      ],
+    },
+  )
+  assert.equal(save1Res.status, 200)
+  const rev1Sha = (save1Res.body as { sha256: string }).sha256
+
+  // Save Rev 2.
+  const save2Res = await invoke(
+    handler,
+    'PUT',
+    '/api/gamecut/vision-review/candidates/C980/annotations',
+    {
+      expected_sha256: rev1Sha,
+      review_status: 'approved',
+      decision: 'keep',
+      timestamp_mode: 'source',
+      summary_note: 'Approved final',
+      notes: 'Looks sharp',
+      labels: ['final'],
+      segments: [
+        { segment_id: 's1', action: 'trim', label: 'Tight start', start_seconds: 2, end_seconds: 10, notes: 'Cut 2s' },
+        { segment_id: 's3', action: 'keep', label: 'Outro', start_seconds: 16, end_seconds: 22, notes: null },
+      ],
+    },
+  )
+  assert.equal(save2Res.status, 200)
+
+  // Stale save using Rev 1 SHA fails with 409 and does not alter history.
+  const staleRes = await invoke(
+    handler,
+    'PUT',
+    '/api/gamecut/vision-review/candidates/C980/annotations',
+    {
+      expected_sha256: rev1Sha,
+      review_status: 'rejected',
+      decision: 'remove',
+      timestamp_mode: 'source',
+      segments: [],
+    },
+  )
+  assert.equal(staleRes.status, 409)
+
+  const listRes = await invoke(handler, 'GET', '/api/gamecut/vision-review/candidates/C980/revisions')
+  assert.equal(listRes.status, 200)
+  const list = listRes.body as BackendVisionReviewRevision[]
+  assert.deepEqual(
+    list.map((r) => r.revision_number),
+    [2, 1],
+  )
+
+  const rev1Res = await invoke(handler, 'GET', '/api/gamecut/vision-review/candidates/C980/revisions/1')
+  assert.equal(rev1Res.status, 200)
+  const rev1Detail = rev1Res.body as BackendVisionReviewRevision
+  assert.equal(rev1Detail.sha256, rev1Sha)
+
+  const rev2Res = await invoke(handler, 'GET', '/api/gamecut/vision-review/candidates/C980/revisions/2')
+  assert.equal(rev2Res.status, 200)
+  const rev2Detail = rev2Res.body as BackendVisionReviewRevision
+  assert.equal(rev2Detail.parent_sha256, rev1Sha)
+
+  const comparison = compareRevisionSnapshots(
+    revisionToSnapshot(rev1Detail),
+    revisionToSnapshot(rev2Detail),
+  )
+  assert.equal(comparison.summary.added_segments, 1)
+  assert.equal(comparison.summary.removed_segments, 1)
+  assert.equal(comparison.summary.modified_segments, 1)
+  assert.deepEqual(comparison.added_labels, ['final'])
+  assert.deepEqual(comparison.removed_labels, ['raw'])
+
+  const missingRev = await invoke(handler, 'GET', '/api/gamecut/vision-review/candidates/C980/revisions/99')
+  assert.equal(missingRev.status, 404)
+})
+
+test('visionReviewApi.listRevisions and getRevision target unified endpoints and surface 404 ApiError', async () => {
+  const originalFetch = globalThis.fetch
+  const calls: string[] = []
+  let status = 200
+  let body: unknown = [
+    {
+      id: 11,
+      candidate_id: 5,
+      revision_number: 2,
+      sha256: 'abc2',
+      parent_sha256: 'abc1',
+      review_status: 'approved',
+      decision: 'keep',
+      timestamp_mode: 'source',
+      annotation_json: { segments: [], labels: [] },
+      snapshot_rel_path: null,
+      backup_rel_path: null,
+      summary_note: 'Final',
+      created_at: '2026-12-28T00:00:00Z',
+    },
+  ]
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    calls.push(String(input))
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    const listed = await visionReviewApi.listRevisions('C001')
+    assert.equal(listed.length, 1)
+    assert.equal(calls[0], '/api/gamecut/vision-review/candidates/C001/revisions')
+
+    body = listed[0]
+    const detail = await visionReviewApi.getRevision('C001', 2)
+    assert.equal(detail.revision_number, 2)
+    assert.equal(calls[1], '/api/gamecut/vision-review/candidates/C001/revisions/2')
+
+    status = 404
+    body = { code: 'not_found', detail: "Revision 99 for candidate 'C001' not found." }
+    await assert.rejects(
+      () => visionReviewApi.getRevision('C001', 99),
+      (err: unknown) => err instanceof ApiError && err.status === 404 && err.code === 'not_found',
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('routing parses and formats Vision Review workspace URLs alongside legacy candidate routes', () => {
+  const reviewRoute = parseHashRoute('#/gamecut/vision-review/reviews/42')
+  assert.deepEqual(reviewRoute, {
+    section: 'service',
+    service: 'gamecut',
+    view: 'vision-review',
+    reviewId: '42',
+    candidateId: undefined,
+    projectId: undefined,
+    deliverableId: undefined,
+  })
+  assert.equal(formatHashRoute(reviewRoute), '#/gamecut/vision-review/reviews/42')
+
+  const legacyRoute = parseHashRoute('#/gamecut/vision-review/C001')
+  assert.equal(legacyRoute.section, 'service')
+  if (legacyRoute.section === 'service' && legacyRoute.service === 'gamecut') {
+    assert.equal(legacyRoute.reviewId, undefined)
+    assert.equal(legacyRoute.candidateId, 'C001')
+  }
+  assert.equal(formatHashRoute(legacyRoute), '#/gamecut/vision-review/C001')
+})
+
+test('Review adapter validates creation inputs, builds payloads, and computes approval progress', () => {
+  assert.ok(validateCreateReviewInput({ name: '  ', recording_ids: [], ai_review_enabled: false }).length >= 2)
+  assert.ok(
+    validateCreateReviewInput({ name: 'Dup', recording_ids: [2, 2], ai_review_enabled: false }).some((e) =>
+      e.includes('Duplicate'),
+    ),
+  )
+
+  const payload = toBackendCreateReviewPayload({
+    name: '  Multi-Session Review  ',
+    recording_ids: [2, 3],
+    ai_review_enabled: true,
+    instructions: '  Keep clutch moments  ',
+  })
+  assert.equal(payload.name, 'Multi-Session Review')
+  assert.deepEqual(payload.recording_ids, [2, 3])
+  assert.equal(payload.ai_review_enabled, true)
+  assert.equal(payload.instructions, 'Keep clutch moments')
+
+  const summary = computeReviewApprovalProgress([
+    { approval_status: 'approved' },
+    { approval_status: 'pending' },
+    { approval_status: 'rejected' },
+    { approval_status: 'approved' },
+  ])
+  assert.deepEqual(summary, {
+    total: 4,
+    pending: 1,
+    approved: 2,
+    rejected: 1,
+    approval_progress_pct: 50,
+  })
+})
+
+test('mock API supports full VisionReview lifecycle, multi-video validation, AI queue, edit approvals, and revisions', async () => {
+  const handler = createMockApiHandler()
+
+  // Seeded reviews include 1 manual/in_review and 1 queued_for_ai with zero fake AI edits
+  const initialList = await invoke(handler, 'GET', '/api/gamecut/vision-review/reviews')
+  assert.equal(initialList.status, 200)
+  const initialData = initialList.body as {
+    items: Array<{ id: number; ai_analysis_status: string; proposed_edit_count: number }>
+    total: number
+  }
+  assert.equal(initialData.total, 2)
+  const seededQueued = initialData.items.find((r) => r.ai_analysis_status === 'queued')
+  assert.ok(seededQueued)
+  assert.equal(seededQueued.proposed_edit_count, 0)
+
+  // Validation failures
+  const blankRes = await invoke(handler, 'POST', '/api/gamecut/vision-review/reviews', {
+    name: '   ',
+    recording_ids: [2],
+  })
+  assert.equal(blankRes.status, 422)
+
+  const emptyRecsRes = await invoke(handler, 'POST', '/api/gamecut/vision-review/reviews', {
+    name: 'No Videos',
+    recording_ids: [],
+  })
+  assert.equal(emptyRecsRes.status, 422)
+
+  const dupRecsRes = await invoke(handler, 'POST', '/api/gamecut/vision-review/reviews', {
+    name: 'Dup Videos',
+    recording_ids: [2, 2],
+  })
+  assert.equal(dupRecsRes.status, 422)
+
+  const missingRecRes = await invoke(handler, 'POST', '/api/gamecut/vision-review/reviews', {
+    name: 'Unknown Video',
+    recording_ids: [9999],
+  })
+  assert.equal(missingRecRes.status, 404)
+
+  // Verify unavailable (offline) recording is rejected with 422
+  const offlineList = await invoke(
+    handler,
+    'GET',
+    '/api/gamecut/recordings?availability=offline',
+  )
+  assert.equal(offlineList.status, 200)
+  const offlineItems = (offlineList.body as { items: Array<{ id: number; availability: string }> }).items
+  assert.ok(offlineItems.length > 0)
+  const offlineId = offlineItems[0].id
+  const rejectOffline = await invoke(handler, 'POST', '/api/gamecut/vision-review/reviews', {
+    name: 'Offline Test',
+    recording_ids: [offlineId],
+  })
+  assert.equal(rejectOffline.status, 422)
+
+  // Single-video manual Review
+  const singleRes = await invoke(handler, 'POST', '/api/gamecut/vision-review/reviews', {
+    name: 'Single Manual Review',
+    recording_ids: [2],
+    ai_review_enabled: false,
+    instructions: 'Manual edit pass',
+  })
+  assert.equal(singleRes.status, 201)
+  const single = singleRes.body as {
+    id: number
+    ai_analysis_status: string
+    lifecycle_status: string
+    recording_count: number
+    proposed_edits: unknown[]
+  }
+  assert.equal(single.ai_analysis_status, 'disabled')
+  assert.equal(single.lifecycle_status, 'manual_review')
+  assert.equal(single.recording_count, 1)
+  assert.equal(single.proposed_edits.length, 0)
+
+  // Multi-video AI-enabled Review -> queued, NO fake AI edits
+  const multiRes = await invoke(handler, 'POST', '/api/gamecut/vision-review/reviews', {
+    name: 'Multi AI Review',
+    recording_ids: [3, 2],
+    ai_review_enabled: true,
+    instructions: 'Find highlight moments',
+  })
+  assert.equal(multiRes.status, 201)
+  const multi = multiRes.body as {
+    id: number
+    ai_analysis_status: string
+    lifecycle_status: string
+    recording_count: number
+    recordings: Array<{ recording_id: number; sort_order: number }>
+    proposed_edits: unknown[]
+  }
+  assert.equal(multi.ai_analysis_status, 'queued')
+  assert.equal(multi.lifecycle_status, 'queued_for_ai')
+  assert.equal(multi.recording_count, 2)
+  assert.deepEqual(
+    multi.recordings.map((r) => r.recording_id),
+    [3, 2],
+  )
+  assert.equal(multi.proposed_edits.length, 0)
+
+  // Proposed edits validation & independent approval
+  const unattachedEdit = await invoke(
+    handler,
+    'POST',
+    `/api/gamecut/vision-review/reviews/${single.id}/edits`,
+    {
+      recording_id: 3,
+      title: 'Bad video ref',
+      action: 'cut',
+    },
+  )
+  assert.equal(unattachedEdit.status, 422)
+
+  const e1Res = await invoke(
+    handler,
+    'POST',
+    `/api/gamecut/vision-review/reviews/${single.id}/edits`,
+    {
+      recording_id: 2,
+      title: 'Keep opening duel',
+      action: 'keep',
+      start_seconds: 10,
+      end_seconds: 30,
+    },
+  )
+  const e2Res = await invoke(
+    handler,
+    'POST',
+    `/api/gamecut/vision-review/reviews/${single.id}/edits`,
+    {
+      recording_id: 2,
+      title: 'Remove loading pause',
+      action: 'remove',
+      start_seconds: 40,
+      end_seconds: 55,
+    },
+  )
+  assert.equal(e1Res.status, 201)
+  assert.equal(e2Res.status, 201)
+  const e1 = e1Res.body as { id: number; approval_status: string }
+  const e2 = e2Res.body as { id: number; approval_status: string }
+  assert.equal(e1.approval_status, 'pending')
+  assert.equal(e2.approval_status, 'pending')
+
+  const approveOne = await invoke(
+    handler,
+    'PATCH',
+    `/api/gamecut/vision-review/reviews/${single.id}/edits/${e1.id}`,
+    { approval_status: 'approved' },
+  )
+  assert.equal(approveOne.status, 200)
+  const detailAfter = await invoke(handler, 'GET', `/api/gamecut/vision-review/reviews/${single.id}`)
+  const afterData = detailAfter.body as {
+    lifecycle_status: string
+    approved_edit_count: number
+    pending_edit_count: number
+    approval_progress_pct: number
+    proposed_edits: Array<{ id: number; approval_status: string }>
+  }
+  assert.equal(afterData.lifecycle_status, 'in_review')
+  assert.equal(afterData.approved_edit_count, 1)
+  assert.equal(afterData.pending_edit_count, 1)
+  assert.equal(afterData.approval_progress_pct, 50)
+  assert.equal(afterData.proposed_edits.find((e) => e.id === e2.id)?.approval_status, 'pending')
+
+  // Edit-plan revisions + 409 conflict
+  const rev1Res = await invoke(
+    handler,
+    'POST',
+    `/api/gamecut/vision-review/reviews/${single.id}/revisions`,
+    {
+      expected_sha256: null,
+      summary_note: 'First snapshot',
+    },
+  )
+  assert.equal(rev1Res.status, 201)
+  const rev1 = rev1Res.body as { revision_number: number; sha256: string }
+  assert.equal(rev1.revision_number, 1)
+
+  const staleRes = await invoke(
+    handler,
+    'POST',
+    `/api/gamecut/vision-review/reviews/${single.id}/revisions`,
+    {
+      expected_sha256: null,
+      summary_note: 'Stale',
+    },
+  )
+  assert.equal(staleRes.status, 409)
+
+  const revList = await invoke(handler, 'GET', `/api/gamecut/vision-review/reviews/${single.id}/revisions`)
+  assert.equal(revList.status, 200)
+  assert.equal((revList.body as unknown[]).length, 1)
+
+  // Delete review keeps recordings intact
+  const delRes = await invoke(handler, 'DELETE', `/api/gamecut/vision-review/reviews/${single.id}`)
+  assert.equal(delRes.status, 204)
+  const recStillThere = await invoke(handler, 'GET', '/api/gamecut/recordings/2')
+  assert.equal(recStillThere.status, 200)
+})
+
+test('visionReviewApi Review methods target unified /reviews endpoints and propagate 409 conflicts', async () => {
+  const originalFetch = globalThis.fetch
+  const calls: Array<{ url: string; method: string }> = []
+  let status = 200
+  let body: unknown = { items: [], total: 0, limit: 50, offset: 0 }
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: String(input), method: init?.method ?? 'GET' })
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    await visionReviewApi.listReviews({ aiAnalysisStatus: 'queued' })
+    assert.equal(calls[0].url, '/api/gamecut/vision-review/reviews?ai_analysis_status=queued')
+
+    status = 409
+    body = { code: 'conflict', detail: 'Review edit-plan version mismatch.' }
+    await assert.rejects(
+      () => visionReviewApi.saveReviewRevision(1, { expected_sha256: 'stale' }),
+      (err: unknown) => err instanceof ApiError && err.status === 409 && err.code === 'conflict',
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 
 

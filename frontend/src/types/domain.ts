@@ -17,6 +17,7 @@ export type RouteState =
       section: 'service'
       service: 'gamecut'
       view: GameCutView
+      reviewId?: string
       candidateId?: string
       projectId?: string
       deliverableId?: string

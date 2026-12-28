@@ -636,6 +636,7 @@ export default function App() {
       {route.section === 'service' && route.service === 'gamecut' ? (
         <GameCutPage
           view={route.view}
+          selectedReviewId={route.reviewId}
           selectedCandidateId={route.candidateId}
           selectedProjectId={route.projectId}
           selectedDeliverableId={route.deliverableId}

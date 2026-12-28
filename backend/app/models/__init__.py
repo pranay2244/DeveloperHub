@@ -36,7 +36,11 @@ from app.modules.gamecut.models import (
     RecordingFileVersion,
     StorageVolume,
     Transcription,
+    VisionReview,
     VisionReviewCandidate,
+    VisionReviewEditPlanRevision,
+    VisionReviewProposedEdit,
+    VisionReviewRecording,
     VisionReviewRevision,
     VisualSampling,
 )
@@ -63,6 +67,10 @@ __all__ = [
     "VisualSampling",
     "VisionReviewCandidate",
     "VisionReviewRevision",
+    "VisionReview",
+    "VisionReviewRecording",
+    "VisionReviewProposedEdit",
+    "VisionReviewEditPlanRevision",
     # CodeAcademy
     "Topic",
     "ContentPiece",
