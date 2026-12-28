@@ -107,12 +107,16 @@ def test_import_recordings_persists_metadata_and_skips_duplicates(
     assert result["skipped_count"] == 2
     assert result["error_count"] == 0
 
-    statuses = {item["relative_path"]: item["status"] for item in result["results"]}
-    assert statuses["alpha.mp4"] == "imported"
-    assert statuses["alpha_copy.mp4"] == "skipped_duplicate"
-    assert statuses["beta.mkv"] == "imported"
+    statuses = [(item["relative_path"], item["status"]) for item in result["results"]]
+    assert statuses == [
+        ("alpha.mp4", "imported"),
+        ("alpha_copy.mp4", "skipped_duplicate"),
+        ("beta.mkv", "imported"),
+        ("alpha.mp4", "skipped_duplicate"),
+    ]
 
-    alpha_rec = next(item["recording"] for item in result["results"] if item["relative_path"] == "alpha.mp4")
+    alpha_rec = result["results"][0]["recording"]
+    assert result["results"][1]["recording_id"] == alpha_rec["id"]
     assert alpha_rec["file_verified"] is True
     assert alpha_rec["availability"] == "available"
     assert alpha_rec["game_id"] == game["id"]

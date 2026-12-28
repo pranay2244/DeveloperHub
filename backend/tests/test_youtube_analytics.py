@@ -6,11 +6,16 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings
+from app.modules.shared.analytics.models.youtube import YouTubeChannel
 from app.modules.shared.analytics.services.analytics_service import (
+    _sync_channel_row,
     get_youtube_analytics_bundle,
     list_channel_snapshots,
 )
@@ -228,12 +233,15 @@ def test_concurrent_requests_coalesce_to_single_upstream_fetch(
     test_settings: Settings,
     db_session_factory: sessionmaker[Session],
 ) -> None:
+    """Cold-start concurrent requests must create one channel row and perform one fetch."""
     settings = _configured_settings(test_settings, ttl_seconds=7200)
     fake_client = _FakeYouTubeClient(delay_seconds=0.1)
     fixed_now = datetime(2026, 12, 28, 12, 0, 0, tzinfo=timezone.utc)
+    barrier = threading.Barrier(2)
 
-    def _run_fetch() -> str:
+    def _run_fetch() -> tuple[str, int | None]:
         with db_session_factory() as db:
+            barrier.wait(timeout=5)
             bundle = get_youtube_analytics_bundle(
                 db,
                 settings,
@@ -242,15 +250,108 @@ def test_concurrent_requests_coalesce_to_single_upstream_fetch(
                 client_factory=lambda _s: fake_client,
                 now_fn=lambda: fixed_now,
             )
-            return bundle.cache_status
+            views = bundle.channels[0].metrics.views if bundle.channels[0].metrics else None
+            return bundle.cache_status, views
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         f1 = pool.submit(_run_fetch)
         f2 = pool.submit(_run_fetch)
-        statuses = {f1.result(), f2.result()}
+        results = [f1.result(), f2.result()]
 
+    statuses = {status for status, _views in results}
+    views_values = {views for _status, views in results}
     assert len(fake_client.calls) == 1
     assert statuses <= {"refreshed", "fresh"}
+    assert len(views_values) == 1 and None not in views_values
+
+    with db_session_factory() as db:
+        channels = list(
+            db.execute(
+                select(YouTubeChannel).where(YouTubeChannel.channel_key == "gamecut-main")
+            )
+            .scalars()
+            .all()
+        )
+        assert len(channels) == 1
+        page = list_channel_snapshots(db, "gamecut-main")
+        assert page is not None and page.total == 1
+
+
+def test_concurrent_refresh_of_existing_expired_channel_coalesces(
+    test_settings: Settings,
+    db_session_factory: sessionmaker[Session],
+) -> None:
+    """Concurrent refreshes of an already-existing expired channel must perform one fetch."""
+    settings = _configured_settings(test_settings, ttl_seconds=7200)
+    fake_client = _FakeYouTubeClient(delay_seconds=0.1)
+    initial_now = datetime(2026, 12, 28, 10, 0, 0, tzinfo=timezone.utc)
+
+    with db_session_factory() as db:
+        seed = get_youtube_analytics_bundle(
+            db,
+            settings,
+            scope="gamecut",
+            period_days=28,
+            client_factory=lambda _s: fake_client,
+            now_fn=lambda: initial_now,
+        )
+        assert seed.cache_status == "refreshed"
+        assert len(fake_client.calls) == 1
+
+    expired_now = initial_now + timedelta(hours=3)
+    barrier = threading.Barrier(2)
+
+    def _run_refresh() -> tuple[str, int | None]:
+        with db_session_factory() as db:
+            barrier.wait(timeout=5)
+            bundle = get_youtube_analytics_bundle(
+                db,
+                settings,
+                scope="gamecut",
+                period_days=28,
+                client_factory=lambda _s: fake_client,
+                now_fn=lambda: expired_now,
+            )
+            views = bundle.channels[0].metrics.views if bundle.channels[0].metrics else None
+            return bundle.cache_status, views
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(_run_refresh)
+        f2 = pool.submit(_run_refresh)
+        results = [f1.result(), f2.result()]
+
+    assert len(fake_client.calls) == 2
+    assert {status for status, _views in results} <= {"refreshed", "fresh"}
+    assert len({views for _status, views in results}) == 1
+    with db_session_factory() as db:
+        page = list_channel_snapshots(db, "gamecut-main")
+        assert page is not None and page.total == 2
+
+
+def test_sync_channel_row_does_not_swallow_unrelated_integrity_error(
+    db_session_factory: sessionmaker[Session],
+) -> None:
+    """A duplicate youtube_channel_id under a different channel_key must still raise."""
+    with db_session_factory() as db:
+        _sync_channel_row(
+            db,
+            {
+                "channel_key": "existing-ch",
+                "service_scope": "gamecut",
+                "channel_id": "UC_SHARED_UNIQUE",
+                "label": "Existing Channel",
+            },
+        )
+        with pytest.raises(IntegrityError):
+            _sync_channel_row(
+                db,
+                {
+                    "channel_key": "conflicting-ch",
+                    "service_scope": "codeacademy",
+                    "channel_id": "UC_SHARED_UNIQUE",
+                    "label": "Conflicting Channel",
+                },
+            )
 
 
 def test_http_error_classification() -> None:

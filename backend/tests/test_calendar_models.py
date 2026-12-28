@@ -42,6 +42,13 @@ EXPECTED_GAMECUT_TABLES: set[str] = {
     "gamecut_vision_review_revisions",
 }
 
+EXPECTED_VISION_REVIEW_TABLES: set[str] = {
+    "gamecut_vision_reviews",
+    "gamecut_vision_review_recordings",
+    "gamecut_vision_review_proposed_edits",
+    "gamecut_vision_review_edit_plan_revisions",
+}
+
 EXPECTED_CODEACADEMY_TABLES: set[str] = {
     "topics",
     "content_pieces",
@@ -55,7 +62,20 @@ EXPECTED_CODEACADEMY_TABLES: set[str] = {
     "workflow_activity_events",
 }
 
-ALL_EXPECTED_TABLES: set[str] = EXPECTED_GAMECUT_TABLES | EXPECTED_CODEACADEMY_TABLES | {"calendar_events"}
+EXPECTED_ANALYTICS_TABLES: set[str] = {
+    "analytics_youtube_channels",
+    "analytics_youtube_cache",
+    "analytics_youtube_snapshots",
+}
+
+EXPECTED_PRE_CALENDAR_TABLES: set[str] = EXPECTED_GAMECUT_TABLES | EXPECTED_CODEACADEMY_TABLES
+ALL_EXPECTED_TABLES: set[str] = (
+    EXPECTED_PRE_CALENDAR_TABLES
+    | {"calendar_events"}
+    | EXPECTED_VISION_REVIEW_TABLES
+    | EXPECTED_ANALYTICS_TABLES
+)
+CURRENT_MIGRATION_HEAD = "0007_youtube_analytics"
 
 
 def _base_event_kwargs(**overrides: object) -> dict[str, object]:
@@ -76,7 +96,9 @@ def test_calendar_registered_alongside_gamecut_and_codeacademy_models() -> None:
     registered = set(Base.metadata.tables.keys())
     assert "calendar_events" in registered
     assert EXPECTED_GAMECUT_TABLES.issubset(registered)
+    assert EXPECTED_VISION_REVIEW_TABLES.issubset(registered)
     assert EXPECTED_CODEACADEMY_TABLES.issubset(registered)
+    assert EXPECTED_ANALYTICS_TABLES.issubset(registered)
     assert registered == ALL_EXPECTED_TABLES
 
 
@@ -94,7 +116,7 @@ def test_alembic_upgrade_downgrade_and_reupgrade(
         assert tables == ALL_EXPECTED_TABLES | {"alembic_version"}
         with engine.connect() as conn:
             revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert revision == "0005_calendar_events"
+        assert revision == CURRENT_MIGRATION_HEAD
         # Calendar table must have zero foreign keys to other modules.
         assert inspect(engine).get_foreign_keys("calendar_events") == []
     finally:
@@ -104,16 +126,22 @@ def test_alembic_upgrade_downgrade_and_reupgrade(
     engine = create_db_engine(test_settings)
     try:
         tables_after_down = set(inspect(engine).get_table_names())
+        with engine.connect() as conn:
+            down_revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        assert down_revision == "0004_codeacademy_models"
         assert "calendar_events" not in tables_after_down
-        assert tables_after_down == EXPECTED_GAMECUT_TABLES | EXPECTED_CODEACADEMY_TABLES | {
-            "alembic_version"
-        }
+        assert EXPECTED_VISION_REVIEW_TABLES.isdisjoint(tables_after_down)
+        assert EXPECTED_ANALYTICS_TABLES.isdisjoint(tables_after_down)
+        assert tables_after_down == EXPECTED_PRE_CALENDAR_TABLES | {"alembic_version"}
     finally:
         engine.dispose()
 
     command.upgrade(alembic_cfg, "head")
     engine = create_db_engine(test_settings)
     try:
+        with engine.connect() as conn:
+            reup_revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        assert reup_revision == CURRENT_MIGRATION_HEAD
         assert set(inspect(engine).get_table_names()) == ALL_EXPECTED_TABLES | {"alembic_version"}
     finally:
         engine.dispose()

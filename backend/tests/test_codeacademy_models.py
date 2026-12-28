@@ -60,22 +60,46 @@ EXPECTED_GAMECUT_TABLES: set[str] = {
     "gamecut_vision_review_revisions",
 }
 
+EXPECTED_VISION_REVIEW_TABLES: set[str] = {
+    "gamecut_vision_reviews",
+    "gamecut_vision_review_recordings",
+    "gamecut_vision_review_proposed_edits",
+    "gamecut_vision_review_edit_plan_revisions",
+}
+
+EXPECTED_CALENDAR_TABLES: set[str] = {"calendar_events"}
+
+EXPECTED_ANALYTICS_TABLES: set[str] = {
+    "analytics_youtube_channels",
+    "analytics_youtube_cache",
+    "analytics_youtube_snapshots",
+}
+
+ALL_EXPECTED_TABLES: set[str] = (
+    EXPECTED_GAMECUT_TABLES
+    | EXPECTED_CODEACADEMY_TABLES
+    | EXPECTED_CALENDAR_TABLES
+    | EXPECTED_VISION_REVIEW_TABLES
+    | EXPECTED_ANALYTICS_TABLES
+)
+CURRENT_MIGRATION_HEAD = "0007_youtube_analytics"
+
 
 def test_all_codeacademy_tables_registered_on_shared_base() -> None:
     registered_tables = set(Base.metadata.tables.keys())
     assert EXPECTED_CODEACADEMY_TABLES.issubset(registered_tables)
     assert EXPECTED_GAMECUT_TABLES.issubset(registered_tables)
+    assert registered_tables == ALL_EXPECTED_TABLES
 
 
 def test_alembic_upgrades_and_reaches_codeacademy_head(migrated_engine: Engine) -> None:
     inspector = inspect(migrated_engine)
     db_tables = set(inspector.get_table_names())
-    assert (EXPECTED_GAMECUT_TABLES | EXPECTED_CODEACADEMY_TABLES).issubset(db_tables)
-    assert "alembic_version" in db_tables
+    assert db_tables == ALL_EXPECTED_TABLES | {"alembic_version"}
 
     with migrated_engine.connect() as conn:
         revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-    assert revision == "0005_calendar_events"
+    assert revision == CURRENT_MIGRATION_HEAD
 
 
 def test_alembic_downgrade_to_phase4_and_reupgrade(
@@ -90,8 +114,14 @@ def test_alembic_downgrade_to_phase4_and_reupgrade(
     engine = create_db_engine(test_settings)
     try:
         tables_after_down = set(inspect(engine).get_table_names())
+        with engine.connect() as conn:
+            down_revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        assert down_revision == "0003_vision_review_models"
         assert tables_after_down == EXPECTED_GAMECUT_TABLES | {"alembic_version"}
         assert EXPECTED_CODEACADEMY_TABLES.isdisjoint(tables_after_down)
+        assert EXPECTED_CALENDAR_TABLES.isdisjoint(tables_after_down)
+        assert EXPECTED_VISION_REVIEW_TABLES.isdisjoint(tables_after_down)
+        assert EXPECTED_ANALYTICS_TABLES.isdisjoint(tables_after_down)
     finally:
         engine.dispose()
 
@@ -99,7 +129,10 @@ def test_alembic_downgrade_to_phase4_and_reupgrade(
     engine = create_db_engine(test_settings)
     try:
         tables_after_up = set(inspect(engine).get_table_names())
-        assert (EXPECTED_GAMECUT_TABLES | EXPECTED_CODEACADEMY_TABLES).issubset(tables_after_up)
+        with engine.connect() as conn:
+            reup_revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        assert reup_revision == CURRENT_MIGRATION_HEAD
+        assert tables_after_up == ALL_EXPECTED_TABLES | {"alembic_version"}
     finally:
         engine.dispose()
 

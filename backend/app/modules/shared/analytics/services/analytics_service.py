@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -33,6 +34,9 @@ from app.modules.shared.analytics.services.youtube_client import (
     YouTubeApiError,
     YouTubeConfigError,
 )
+
+# Serializes channel row creation/sync so concurrent cold-start requests cannot collide.
+_CHANNEL_SYNC_LOCK = threading.Lock()
 
 # Per-(channel_key, period_days) locks prevent concurrent requests from triggering duplicate API calls.
 _LOCKS_GUARD = threading.Lock()
@@ -104,31 +108,43 @@ def _sync_channel_row(
     channel_cfg: dict[str, str],
 ) -> YouTubeChannel:
     channel_key = channel_cfg["channel_key"]
-    row = db.execute(
-        select(YouTubeChannel).where(YouTubeChannel.channel_key == channel_key)
-    ).scalar_one_or_none()
-    if row is None:
-        row = YouTubeChannel(
-            channel_key=channel_key,
-            service_scope=channel_cfg["service_scope"],
-            youtube_channel_id=channel_cfg["channel_id"] or None,
-            channel_title=channel_cfg["label"] or None,
-        )
-        db.add(row)
-        db.commit()
-        db.refresh(row)
-    else:
-        changed = False
-        if row.service_scope != channel_cfg["service_scope"]:
-            row.service_scope = channel_cfg["service_scope"]
-            changed = True
-        if channel_cfg["channel_id"] and not row.youtube_channel_id:
-            row.youtube_channel_id = channel_cfg["channel_id"]
-            changed = True
-        if changed:
-            db.commit()
-            db.refresh(row)
-    return row
+    with _CHANNEL_SYNC_LOCK:
+        row = db.execute(
+            select(YouTubeChannel).where(YouTubeChannel.channel_key == channel_key)
+        ).scalar_one_or_none()
+        if row is None:
+            row = YouTubeChannel(
+                channel_key=channel_key,
+                service_scope=channel_cfg["service_scope"],
+                youtube_channel_id=channel_cfg["channel_id"] or None,
+                channel_title=channel_cfg["label"] or None,
+            )
+            db.add(row)
+            try:
+                db.commit()
+                db.refresh(row)
+            except IntegrityError:
+                # Re-query by channel_key to tolerate a cross-process create race for this
+                # exact channel only; re-raise unrelated conflicts (e.g. duplicate
+                # youtube_channel_id on a different channel_key or CHECK violations).
+                db.rollback()
+                row = db.execute(
+                    select(YouTubeChannel).where(YouTubeChannel.channel_key == channel_key)
+                ).scalar_one_or_none()
+                if row is None:
+                    raise
+        else:
+            changed = False
+            if row.service_scope != channel_cfg["service_scope"]:
+                row.service_scope = channel_cfg["service_scope"]
+                changed = True
+            if channel_cfg["channel_id"] and not row.youtube_channel_id:
+                row.youtube_channel_id = channel_cfg["channel_id"]
+                changed = True
+            if changed:
+                db.commit()
+                db.refresh(row)
+        return row
 
 
 def list_youtube_channels(

@@ -504,53 +504,77 @@ def list_storage_files(
     discovered: list[StorageMediaFileResponse] = []
     truncated = False
 
-    for current_dir, dirnames, filenames in os.walk(scan_dir, followlinks=False):
-        # Skip hidden directories deterministically.
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
-        current_path = Path(current_dir)
-        for fname in sorted(filenames):
-            if fname.startswith(".") or fname.endswith(".part") or fname.endswith(".tmp"):
-                continue
-            ext = Path(fname).suffix.lower()
-            if ext not in _ALLOWED_EXT_SET:
-                continue
-            full_path = current_path / fname
-            if full_path.is_symlink():
-                # Never follow symlinks escaping the storage root.
-                try:
-                    resolved_link = full_path.resolve(strict=True)
-                except OSError:
-                    continue
-                if not _is_within_root(resolved_link, root):
-                    continue
-                target_path = resolved_link
-            else:
-                target_path = full_path.resolve(strict=False)
-                if not _is_within_root(target_path, root):
-                    continue
+    # Traverse entries in deterministic POSIX relative_path lexicographical order
+    # (sorting directory names with a trailing '/' matches full relative_path sorting
+    # while keeping traversal bounded by capped_limit).
+    stack: list[tuple[bool, Path, bool]] = [(True, scan_dir, False)]
+    while stack:
+        is_dir, full_path, is_symlink = stack.pop()
+        if is_dir:
             try:
-                stat = target_path.stat()
+                with os.scandir(full_path) as it:
+                    entries: list[tuple[str, bool, Path, bool]] = []
+                    for entry in it:
+                        name = entry.name
+                        if name.startswith("."):
+                            continue
+                        try:
+                            entry_is_symlink = entry.is_symlink()
+                            entry_is_dir = (
+                                False if entry_is_symlink else entry.is_dir(follow_symlinks=False)
+                            )
+                        except OSError:
+                            continue
+                        sort_key = f"{name}/" if entry_is_dir else name
+                        entries.append((sort_key, entry_is_dir, Path(entry.path), entry_is_symlink))
             except OSError:
                 continue
-            rel_posix = full_path.relative_to(root).as_posix()
-            existing_id = existing_by_path.get(rel_posix)
-            discovered.append(
-                StorageMediaFileResponse(
-                    relative_path=rel_posix,
-                    filename=fname,
-                    extension=ext,
-                    file_size_bytes=stat.st_size,
-                    modified_at=datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc),
-                    storage_volume_id=effective_volume_id,
-                    already_imported=existing_id is not None,
-                    existing_recording_id=existing_id,
-                )
-            )
-            if len(discovered) >= capped_limit:
-                truncated = True
-                break
-        if truncated:
+            # Push in reverse sorted order so the smallest key is popped next.
+            entries.sort(key=lambda item: item[0], reverse=True)
+            for _sort_key, entry_is_dir, entry_path, entry_is_symlink in entries:
+                stack.append((entry_is_dir, entry_path, entry_is_symlink))
+            continue
+
+        fname = full_path.name
+        if fname.endswith(".part") or fname.endswith(".tmp"):
+            continue
+        ext = full_path.suffix.lower()
+        if ext not in _ALLOWED_EXT_SET:
+            continue
+        if is_symlink:
+            # Never follow symlinks escaping the storage root.
+            try:
+                resolved_link = full_path.resolve(strict=True)
+            except OSError:
+                continue
+            if not _is_within_root(resolved_link, root):
+                continue
+            target_path = resolved_link
+        else:
+            target_path = full_path.resolve(strict=False)
+            if not _is_within_root(target_path, root):
+                continue
+        try:
+            stat = target_path.stat()
+        except OSError:
+            continue
+        if len(discovered) >= capped_limit:
+            truncated = True
             break
+        rel_posix = full_path.relative_to(root).as_posix()
+        existing_id = existing_by_path.get(rel_posix)
+        discovered.append(
+            StorageMediaFileResponse(
+                relative_path=rel_posix,
+                filename=fname,
+                extension=ext,
+                file_size_bytes=stat.st_size,
+                modified_at=datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc),
+                storage_volume_id=effective_volume_id,
+                already_imported=existing_id is not None,
+                existing_recording_id=existing_id,
+            )
+        )
 
     normalized_subpath = None if rel_dir == Path(".") else rel_dir.as_posix()
     return StorageFileListResponse(
