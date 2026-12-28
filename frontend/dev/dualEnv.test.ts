@@ -16,11 +16,26 @@ import {
   healthApi,
   type PaginatedResponse,
 } from '../src/services/apiClient.ts'
-import type { HealthResponse } from '../src/types/domain.ts'
+import {
+  buildUtcDateRange,
+  formatServiceLabel,
+  getEventTypeLabel,
+  isStatusOnlyUpdate,
+  localDateTimeToUtcIso,
+  toBackendCreatePayload,
+  toBackendEventType,
+  toBackendUpdatePayload,
+  toFrontendCalendarEvent,
+  toFrontendEventType,
+  utcIsoToLocalParts,
+} from '../src/services/calendarAdapter.ts'
+import { calendarApi } from '../src/services/calendarApi.ts'
+import type { BackendCalendarEvent, HealthResponse } from '../src/types/domain.ts'
 import {
   calendarRepository,
   filterEventsByScope,
   getCalendarStorageKey,
+  getUpcomingEvents,
 } from '../src/services/calendarRepository.ts'
 
 function invoke(
@@ -760,8 +775,292 @@ test('calendarRepository isolates seed fixtures to mock mode and keeps real mode
       filterEventsByScope(realAfter, 'codeacademy').map((e) => e.id),
       [createdCa.id],
     )
+
+    // Mock mode supports completed & cancelled status updates and excludes them from upcoming
+    const mockTarget = calendarRepository.list('mock')[0]
+    const cancelled = calendarRepository.update(mockTarget.id, { status: 'cancelled' }, 'mock')
+    assert.equal(cancelled?.status, 'cancelled')
+    assert.equal(cancelled?.completed, false)
+    const upcoming = getUpcomingEvents(calendarRepository.list('mock'), '2026-01-01', 20)
+    assert.equal(upcoming.some((e) => e.id === mockTarget.id), false)
   } finally {
     ;(globalThis as { window?: unknown }).window = originalWindow
+  }
+})
+
+test('calendarAdapter converts local date/time across IANA timezones and DST boundaries without UTC drift', () => {
+  // Winter PST (UTC-8)
+  const pstUtc = localDateTimeToUtcIso('2026-12-28', '10:00', 'America/Los_Angeles')
+  assert.equal(pstUtc, '2026-12-28T18:00:00Z')
+  assert.deepEqual(utcIsoToLocalParts(pstUtc, 'America/Los_Angeles'), {
+    date: '2026-12-28',
+    time: '10:00',
+  })
+
+  // Summer PDT (UTC-7)
+  const pdtUtc = localDateTimeToUtcIso('2026-07-15', '10:00', 'America/Los_Angeles')
+  assert.equal(pdtUtc, '2026-07-15T17:00:00Z')
+  assert.deepEqual(utcIsoToLocalParts(pdtUtc, 'America/Los_Angeles'), {
+    date: '2026-07-15',
+    time: '10:00',
+  })
+
+  // Eastern time round-trip crossing UTC midnight
+  const nyLateUtc = localDateTimeToUtcIso('2026-12-28', '21:30', 'America/New_York')
+  assert.equal(nyLateUtc, '2026-12-29T02:30:00Z')
+  assert.deepEqual(utcIsoToLocalParts(nyLateUtc, 'America/New_York'), {
+    date: '2026-12-28',
+    time: '21:30',
+  })
+
+  // Range covers exact start/end of local calendar days in target timezone
+  const range = buildUtcDateRange('2026-12-01', '2026-12-31', 'America/Los_Angeles')
+  assert.equal(range.startAtFrom, '2026-12-01T08:00:00Z')
+  assert.equal(range.startAtTo, '2027-01-01T07:59:59.999Z')
+})
+
+test('calendarAdapter maps IDs, metadata, services, event types, and statuses losslessly', () => {
+  assert.equal(toBackendEventType('target'), 'milestone')
+  assert.equal(toBackendEventType('deadline'), 'deadline')
+  assert.equal(toBackendEventType('reminder'), 'reminder')
+  assert.equal(toFrontendEventType('milestone'), 'target')
+  assert.equal(toFrontendEventType('production'), 'reminder')
+  assert.equal(formatServiceLabel('developerhub'), 'DeveloperHub')
+
+  const backendEvent: BackendCalendarEvent = {
+    id: 42,
+    title: 'Edit pass for launch video',
+    description: 'Trim intro pacing',
+    service: 'developerhub',
+    event_type: 'production',
+    status: 'completed',
+    start_at: '2026-12-28T18:00:00Z',
+    end_at: '2026-12-28T19:00:00Z',
+    all_day: false,
+    timezone: 'America/Los_Angeles',
+    location: 'Studio A',
+    external_url: 'https://example.com/brief',
+    source_type: 'gamecut_deliverable',
+    source_id: 'DEL-42',
+    metadata_json: {
+      linkedEntityType: 'gamecut_deliverable',
+      linkedEntityId: 'DEL-42',
+      visibility: 'unlisted',
+    },
+    created_at: '2026-12-20T12:00:00Z',
+    updated_at: '2026-12-21T12:00:00Z',
+  }
+
+  const fe = toFrontendCalendarEvent(backendEvent)
+  assert.equal(fe.id, '42')
+  assert.equal(fe.service, 'developerhub')
+  assert.equal(fe.date, '2026-12-28')
+  assert.equal(fe.time, '10:00')
+  assert.equal(fe.notes, 'Trim intro pacing')
+  assert.equal(fe.createdAt, '2026-12-20T12:00:00Z')
+  assert.equal(fe.completed, true)
+  assert.equal(fe.status, 'completed')
+  assert.equal(fe.backendEventType, 'production')
+  assert.equal(getEventTypeLabel(fe), 'production')
+  assert.deepEqual(fe.meta?.linkedEntityId, 'DEL-42')
+
+  // Editing title without changing fallback type preserves original backend event_type
+  const titlePatch = toBackendUpdatePayload(
+    { title: 'Updated launch edit', type: 'reminder' },
+    fe,
+    'America/Los_Angeles',
+  )
+  assert.equal(titlePatch.event_type, 'production')
+  assert.equal(titlePatch.description, undefined)
+
+  // Clearing notes/time sends explicit null description and all_day=true
+  const clearPatch = toBackendUpdatePayload(
+    { notes: '', time: '' },
+    fe,
+    'America/Los_Angeles',
+  )
+  assert.equal(clearPatch.description, null)
+  assert.equal(clearPatch.all_day, true)
+  assert.equal(clearPatch.start_at, '2026-12-28T08:00:00Z')
+
+  // Create payload maps target -> milestone and links deliverable source pair
+  const createPayload = toBackendCreatePayload(
+    {
+      service: 'gamecut',
+      title: 'Publish highlight cut',
+      date: '2026-12-30',
+      type: 'target',
+      notes: 'All-day target',
+      meta: {
+        linkedEntityType: 'gamecut_deliverable',
+        linkedEntityId: 'DEL-99',
+      },
+    },
+    'UTC',
+  )
+  assert.equal(createPayload.event_type, 'milestone')
+  assert.equal(createPayload.all_day, true)
+  assert.equal(createPayload.start_at, '2026-12-30T00:00:00Z')
+  assert.equal(createPayload.source_type, 'gamecut_deliverable')
+  assert.equal(createPayload.source_id, 'DEL-99')
+  assert.equal(isStatusOnlyUpdate({ completed: true }), true)
+  assert.equal(isStatusOnlyUpdate({ status: 'cancelled' }), true)
+  assert.equal(isStatusOnlyUpdate({ status: 'cancelled', title: 'Renamed' }), false)
+})
+
+test('calendarApi executes CRUD, status, range-filtered list, pagination, and surfaces API errors', async () => {
+  const originalFetch = globalThis.fetch
+  const calls: Array<{ url: string; method: string; body?: unknown }> = []
+
+  const sampleBackend = (overrides: Partial<BackendCalendarEvent> = {}): BackendCalendarEvent => ({
+    id: 7,
+    title: 'Sprint milestone',
+    description: 'Finalize video plan',
+    service: 'codeacademy',
+    event_type: 'milestone',
+    status: 'scheduled',
+    start_at: '2026-12-28T18:00:00Z',
+    end_at: null,
+    all_day: false,
+    timezone: 'America/Los_Angeles',
+    location: null,
+    external_url: null,
+    source_type: null,
+    source_id: null,
+    metadata_json: null,
+    created_at: '2026-12-27T00:00:00Z',
+    updated_at: '2026-12-27T00:00:00Z',
+    ...overrides,
+  })
+
+  try {
+    // listEvents with date-range filtering
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input)
+      calls.push({ url, method: init?.method ?? 'GET' })
+      return new Response(
+        JSON.stringify({ items: [sampleBackend()], total: 1, limit: 200, offset: 0 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as typeof fetch
+
+    const listRes = await calendarApi.listEvents({
+      fromDate: '2026-12-01',
+      toDate: '2026-12-31',
+      timeZone: 'America/Los_Angeles',
+      service: 'codeacademy',
+    })
+    assert.equal(listRes.total, 1)
+    assert.equal(listRes.items[0].id, '7')
+    assert.equal(listRes.items[0].type, 'target')
+    assert.match(calls[0].url, /^\/api\/calendar\/events\?/)
+    assert.ok(calls[0].url.includes('start_at_from=2026-12-01T08%3A00%3A00Z'))
+    assert.ok(calls[0].url.includes('start_at_to=2027-01-01T07%3A59%3A59.999Z'))
+    assert.ok(calls[0].url.includes('service=codeacademy'))
+
+    // createEvent (POST)
+    globalThis.fetch = (async (input, init) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined
+      calls.push({ url: String(input), method: init?.method ?? 'GET', body })
+      return new Response(JSON.stringify(sampleBackend()), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    const created = await calendarApi.createEvent(
+      {
+        service: 'codeacademy',
+        title: 'Sprint milestone',
+        date: '2026-12-28',
+        time: '10:00',
+        type: 'target',
+        notes: 'Finalize video plan',
+      },
+      'America/Los_Angeles',
+    )
+    assert.equal(created.id, '7')
+    assert.equal(calls[1].method, 'POST')
+    assert.equal(calls[1].url, '/api/calendar/events')
+    assert.equal((calls[1].body as { event_type: string }).event_type, 'milestone')
+    assert.equal((calls[1].body as { start_at: string }).start_at, '2026-12-28T18:00:00Z')
+
+    // updateEvent (PATCH)
+    globalThis.fetch = (async (input, init) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined
+      calls.push({ url: String(input), method: init?.method ?? 'GET', body })
+      return new Response(JSON.stringify(sampleBackend({ title: 'Updated milestone' })), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    const updated = await calendarApi.updateEvent('7', { title: 'Updated milestone' }, created)
+    assert.equal(updated.title, 'Updated milestone')
+    assert.equal(calls[2].method, 'PATCH')
+    assert.equal(calls[2].url, '/api/calendar/events/7')
+
+    // updateEventStatus (PATCH /status)
+    globalThis.fetch = (async (input, init) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined
+      calls.push({ url: String(input), method: init?.method ?? 'GET', body })
+      return new Response(JSON.stringify(sampleBackend({ status: 'cancelled' })), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    const cancelled = await calendarApi.updateEventStatus('7', 'cancelled')
+    assert.equal(cancelled.status, 'cancelled')
+    assert.equal(cancelled.completed, false)
+    assert.equal(calls[3].url, '/api/calendar/events/7/status')
+    assert.deepEqual(calls[3].body, { status: 'cancelled' })
+
+    // deleteEvent (DELETE 204)
+    globalThis.fetch = (async (input, init) => {
+      calls.push({ url: String(input), method: init?.method ?? 'GET' })
+      return new Response(null, { status: 204 })
+    }) as typeof fetch
+
+    await calendarApi.deleteEvent('7')
+    assert.equal(calls[4].method, 'DELETE')
+    assert.equal(calls[4].url, '/api/calendar/events/7')
+
+    // Error propagation (409 conflict & 422 validation)
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'conflict', detail: 'Duplicate source event' }), {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+
+    await assert.rejects(
+      () =>
+        calendarApi.createEvent({
+          service: 'gamecut',
+          title: 'Dup',
+          date: '2026-12-28',
+          type: 'reminder',
+        }),
+      (err: unknown) => err instanceof ApiError && err.status === 409 && err.code === 'conflict',
+    )
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          detail: [{ loc: ['body', 'timezone'], msg: 'Invalid IANA timezone', type: 'value_error' }],
+        }),
+        { status: 422, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch
+
+    await assert.rejects(
+      () => calendarApi.updateEventStatus('7', 'completed'),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 422 &&
+        err.message === 'timezone: Invalid IANA timezone',
+    )
+  } finally {
+    globalThis.fetch = originalFetch
   }
 })
 

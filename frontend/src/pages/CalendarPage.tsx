@@ -4,14 +4,22 @@ import { PageHeader } from '../components/layout/PageHeader'
 import { CustomSelect } from '../components/ui/SelectControls'
 import { EmptyState, Modal, Panel, SegmentedControl } from '../components/ui/UiPrimitives'
 import {
+  formatServiceLabel,
+  getEventTypeLabel,
+  toBackendEventType,
+  toFrontendEventType,
+} from '../services/calendarAdapter.ts'
+import {
   filterEventsByScope,
   todayIsoDate,
   type CreateCalendarEventInput,
   type UpdateCalendarEventInput,
 } from '../services/calendarRepository'
 import type {
+  BackendCalendarEventType,
   CalendarEvent,
   CalendarEventType,
+  CalendarService,
   RouteState,
   ServiceId,
 } from '../types/domain'
@@ -19,6 +27,13 @@ import type {
 type CalendarView = 'month' | 'week' | 'agenda'
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+
+const EXTRA_EVENT_TYPE_LABELS: Record<string, string> = {
+  production: 'Production',
+  publishing: 'Publishing',
+  meeting: 'Meeting',
+  other: 'Other',
+}
 
 function toIsoDate(date: Date): string {
   const year = date.getFullYear()
@@ -67,13 +82,23 @@ function buildWeekCells(anchor: Date): Array<{ iso: string; label: string; day: 
   })
 }
 
+export function computeMonthGridRange(isoDate: string): { fromDate: string; toDate: string } {
+  const cells = buildMonthCells(parseIsoDate(isoDate))
+  return {
+    fromDate: cells[0].iso,
+    toDate: cells[cells.length - 1].iso,
+  }
+}
+
 export function CalendarPage({
   events,
   activeService,
   isMockMode = false,
+  isLoading = false,
   onCreateEvent,
   onUpdateEvent,
   onDeleteEvent,
+  onRangeChange,
   initialCreateOpen,
   onConsumedInitialCreate,
   onNavigate,
@@ -81,9 +106,11 @@ export function CalendarPage({
   events: CalendarEvent[]
   activeService: ServiceId
   isMockMode?: boolean
-  onCreateEvent: (input: CreateCalendarEventInput) => void
-  onUpdateEvent: (id: string, patch: UpdateCalendarEventInput) => void
-  onDeleteEvent: (id: string) => void
+  isLoading?: boolean
+  onCreateEvent: (input: CreateCalendarEventInput) => string | Promise<string>
+  onUpdateEvent: (id: string, patch: UpdateCalendarEventInput) => void | Promise<void>
+  onDeleteEvent: (id: string) => void | Promise<void>
+  onRangeChange?: (fromDate: string | null, toDate: string | null) => void
   initialCreateOpen?: boolean
   onConsumedInitialCreate?: () => void
   onNavigate?: (next: RouteState) => void
@@ -92,31 +119,34 @@ export function CalendarPage({
   const [anchor, setAnchor] = useState<Date>(() => parseIsoDate(todayIsoDate()))
   const [modalOpen, setModalOpen] = useState(Boolean(initialCreateOpen))
   const [editing, setEditing] = useState<CalendarEvent | null>(null)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [modalError, setModalError] = useState('')
   const [form, setForm] = useState<{
     title: string
-    service: ServiceId
+    service: CalendarService
     date: string
     time: string
-    type: CalendarEventType
+    typeSelect: string
     notes: string
   }>(() => ({
     title: '',
     service: activeService,
     date: todayIsoDate(),
     time: '',
-    type: 'reminder',
+    typeSelect: 'reminder',
     notes: '',
   }))
 
   useEffect(() => {
     if (!initialCreateOpen) return
     setEditing(null)
+    setModalError('')
     setForm({
       title: '',
       service: activeService,
       date: todayIsoDate(),
       time: '',
-      type: 'reminder',
+      typeSelect: 'reminder',
       notes: '',
     })
     setModalOpen(true)
@@ -130,6 +160,21 @@ export function CalendarPage({
     [events, activeService],
   )
 
+  const monthCells = useMemo(() => buildMonthCells(anchor), [anchor])
+  const weekCells = useMemo(() => buildWeekCells(anchor), [anchor])
+
+  const visibleRange = useMemo(() => {
+    if (view === 'agenda') return { fromDate: null, toDate: null }
+    if (view === 'week') {
+      return { fromDate: weekCells[0].iso, toDate: weekCells[weekCells.length - 1].iso }
+    }
+    return { fromDate: monthCells[0].iso, toDate: monthCells[monthCells.length - 1].iso }
+  }, [view, monthCells, weekCells])
+
+  useEffect(() => {
+    onRangeChange?.(visibleRange.fromDate, visibleRange.toDate)
+  }, [onRangeChange, visibleRange.fromDate, visibleRange.toDate])
+
   const eventsByDate = useMemo(() => {
     const map = new Map<string, CalendarEvent[]>()
     for (const ev of filteredEvents) {
@@ -142,12 +187,13 @@ export function CalendarPage({
 
   const openCreate = (presetDate?: string) => {
     setEditing(null)
+    setModalError('')
     setForm({
       title: '',
       service: activeService,
       date: presetDate || today,
       time: '',
-      type: 'reminder',
+      typeSelect: 'reminder',
       notes: '',
     })
     setModalOpen(true)
@@ -155,39 +201,87 @@ export function CalendarPage({
 
   const openEdit = (event: CalendarEvent) => {
     setEditing(event)
+    setModalError('')
+    const typeSelect =
+      event.backendEventType && event.backendEventType in EXTRA_EVENT_TYPE_LABELS
+        ? event.backendEventType
+        : event.type
     setForm({
       title: event.title,
       service: event.service,
       date: event.date,
       time: event.time ?? '',
-      type: event.type,
+      typeSelect,
       notes: event.notes ?? '',
     })
     setModalOpen(true)
   }
 
-  const submitForm = () => {
-    if (!form.title.trim() || !form.date) return
-    if (editing) {
-      onUpdateEvent(editing.id, {
-        title: form.title,
-        service: form.service,
-        date: form.date,
-        time: form.time || undefined,
-        type: form.type,
-        notes: form.notes || undefined,
-      })
-    } else {
-      onCreateEvent({
-        title: form.title,
-        service: form.service,
-        date: form.date,
-        time: form.time || undefined,
-        type: form.type,
-        notes: form.notes || undefined,
-      })
+  const resolveFormType = (): {
+    type: CalendarEventType
+    backendEventType: BackendCalendarEventType
+  } => {
+    if (form.typeSelect in EXTRA_EVENT_TYPE_LABELS) {
+      const backendEventType = form.typeSelect as BackendCalendarEventType
+      return {
+        type: toFrontendEventType(backendEventType),
+        backendEventType,
+      }
     }
-    setModalOpen(false)
+    const type = form.typeSelect as CalendarEventType
+    return {
+      type,
+      backendEventType: toBackendEventType(type),
+    }
+  }
+
+  const submitForm = async () => {
+    if (!form.title.trim() || !form.date || isSubmitting) return
+    setIsSubmitting(true)
+    setModalError('')
+    try {
+      const { type, backendEventType } = resolveFormType()
+      if (editing) {
+        await onUpdateEvent(editing.id, {
+          title: form.title,
+          service: form.service,
+          date: form.date,
+          time: form.time,
+          type,
+          backendEventType,
+          notes: form.notes,
+        })
+      } else {
+        await onCreateEvent({
+          title: form.title,
+          service: form.service,
+          date: form.date,
+          time: form.time || undefined,
+          type,
+          backendEventType,
+          notes: form.notes || undefined,
+        })
+      }
+      setModalOpen(false)
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const runModalAction = async (action: () => void | Promise<void>) => {
+    if (isSubmitting) return
+    setIsSubmitting(true)
+    setModalError('')
+    try {
+      await action()
+      setModalOpen(false)
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   const shiftAnchor = (direction: -1 | 1) => {
@@ -201,20 +295,52 @@ export function CalendarPage({
 
   const periodLabel = useMemo(() => {
     if (view === 'week') {
-      const cells = buildWeekCells(anchor)
-      return `${cells[0].iso} – ${cells[6].iso}`
+      return `${weekCells[0].iso} – ${weekCells[6].iso}`
     }
     return anchor.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
-  }, [anchor, view])
+  }, [anchor, view, weekCells])
 
-  const monthCells = useMemo(() => buildMonthCells(anchor), [anchor])
-  const weekCells = useMemo(() => buildWeekCells(anchor), [anchor])
+  const serviceOptions = useMemo(() => {
+    const base = [
+      { value: 'gamecut', label: 'GameCut' },
+      { value: 'codeacademy', label: 'CodeAcademy' },
+    ]
+    if (editing?.service === 'developerhub' || form.service === 'developerhub') {
+      return [...base, { value: 'developerhub', label: 'DeveloperHub' }]
+    }
+    return base
+  }, [editing, form.service])
+
+  const typeOptions = useMemo(() => {
+    const base = [
+      { value: 'reminder', label: 'Reminder' },
+      { value: 'deadline', label: 'Deadline' },
+      { value: 'target', label: 'Target' },
+    ]
+    const extraKey =
+      editing?.backendEventType && editing.backendEventType in EXTRA_EVENT_TYPE_LABELS
+        ? editing.backendEventType
+        : form.typeSelect in EXTRA_EVENT_TYPE_LABELS
+          ? form.typeSelect
+          : null
+    if (extraKey) {
+      return [...base, { value: extraKey, label: EXTRA_EVENT_TYPE_LABELS[extraKey] }]
+    }
+    return base
+  }, [editing, form.typeSelect])
+
+  const isEditingCancelled = editing?.status === 'cancelled'
+  const statusClass = (ev: CalendarEvent) => {
+    if (ev.status === 'cancelled') return ' cancelled'
+    if (ev.completed) return ' done'
+    return ''
+  }
 
   return (
     <div className="page-stack">
       <PageHeader
         title="Calendar"
-        meta={`${activeServiceLabel} · ${filteredEvents.length} ${filteredEvents.length === 1 ? 'event' : 'events'}${isMockMode ? ' · Mock mode' : ''}`}
+        meta={`${activeServiceLabel} · ${filteredEvents.length} ${filteredEvents.length === 1 ? 'event' : 'events'}${isLoading ? ' · Loading…' : ''}${isMockMode ? ' · Mock mode' : ''}`}
         actions={
           <button type="button" className="btn btn-primary" onClick={() => openCreate()}>
             <Plus size={14} /> New event
@@ -222,7 +348,7 @@ export function CalendarPage({
         }
       />
 
-      {!isMockMode && filteredEvents.length === 0 && view !== 'agenda' ? (
+      {!isMockMode && !isLoading && filteredEvents.length === 0 && view !== 'agenda' ? (
         <div className="inline-notice" role="status">
           <span>
             No {activeServiceLabel} calendar events found. Click <strong>+ New event</strong> or any
@@ -313,7 +439,7 @@ export function CalendarPage({
                       <button
                         key={ev.id}
                         type="button"
-                        className={`cal-event-item svc-${ev.service}${ev.completed ? ' done' : ''}`}
+                        className={`cal-event-item svc-${ev.service}${statusClass(ev)}`}
                         onClick={() => openEdit(ev)}
                       >
                         <span className="cal-event-title">{ev.title}</span>
@@ -359,13 +485,14 @@ export function CalendarPage({
                         <button
                           key={ev.id}
                           type="button"
-                          className={`cal-week-event svc-${ev.service}${ev.completed ? ' done' : ''}`}
+                          className={`cal-week-event svc-${ev.service}${statusClass(ev)}`}
                           onClick={() => openEdit(ev)}
                         >
                           <span className="cal-event-title">{ev.title}</span>
                           <span className="cal-event-meta tabular">
                             {ev.time ? `${ev.time} · ` : ''}
-                            {ev.type}
+                            {getEventTypeLabel(ev)}
+                            {ev.status === 'cancelled' ? ' · cancelled' : ''}
                           </span>
                         </button>
                       ))
@@ -385,12 +512,20 @@ export function CalendarPage({
           {filteredEvents.length ? (
             <div className="list-table">
               {filteredEvents.map((ev) => (
-                <div key={ev.id} className={`list-row${ev.completed ? ' row-completed' : ''}`}>
+                <div
+                  key={ev.id}
+                  className={`list-row${ev.completed || ev.status === 'cancelled' ? ' row-completed' : ''}`}
+                >
                   <button
                     type="button"
                     className={`check-btn${ev.completed ? ' checked' : ''}`}
                     aria-label={ev.completed ? 'Mark incomplete' : 'Mark complete'}
-                    onClick={() => onUpdateEvent(ev.id, { completed: !ev.completed })}
+                    onClick={() =>
+                      void onUpdateEvent(ev.id, {
+                        status: ev.completed ? 'scheduled' : 'completed',
+                        completed: !ev.completed,
+                      })
+                    }
                   >
                     {ev.completed ? <Check size={12} /> : null}
                   </button>
@@ -400,10 +535,11 @@ export function CalendarPage({
                       {ev.date}
                       {ev.time ? ` · ${ev.time}` : ''}
                       {' · '}
-                      {ev.type}
+                      {getEventTypeLabel(ev)}
+                      {ev.status === 'cancelled' ? ' · cancelled' : ''}
                       {' · '}
                       <span className={`tone-text-${ev.service}`}>
-                        {ev.service === 'gamecut' ? 'GameCut' : 'CodeAcademy'}
+                        {formatServiceLabel(ev.service)}
                       </span>
                       {ev.notes ? ` · ${ev.notes}` : ''}
                     </span>
@@ -421,7 +557,7 @@ export function CalendarPage({
                       type="button"
                       className="icon-btn danger"
                       aria-label={`Delete ${ev.title}`}
-                      onClick={() => onDeleteEvent(ev.id)}
+                      onClick={() => void onDeleteEvent(ev.id)}
                     >
                       <Trash2 size={13} />
                     </button>
@@ -451,10 +587,17 @@ export function CalendarPage({
               ? `Linked GameCut video · ${editing.meta.publishingStatus || 'scheduled'}${editing.meta.isMock ? ' · Mock' : ''}`
               : isMockMode
                 ? 'Mock mode event (stored in isolated mock storage).'
-                : `Saved for ${activeServiceLabel} locally until a backend calendar endpoint is connected.`
+                : `Saved to DeveloperHub calendar for ${formatServiceLabel(form.service)}.`
           }
-          onClose={() => setModalOpen(false)}
+          onClose={() => {
+            if (!isSubmitting) setModalOpen(false)
+          }}
         >
+          {modalError ? (
+            <div className="inline-notice notice-error" role="alert">
+              <span>{modalError}</span>
+            </div>
+          ) : null}
           {editing?.meta?.linkedEntityType === 'gamecut_deliverable' ? (
             <div className="gc-cal-linked">
               {editing.meta.thumbnailDataUrl ? (
@@ -513,11 +656,8 @@ export function CalendarPage({
                 id="calendar-service-select"
                 ariaLabel="Select service"
                 value={form.service}
-                onChange={(next) => setForm({ ...form, service: next as ServiceId })}
-                options={[
-                  { value: 'gamecut', label: 'GameCut' },
-                  { value: 'codeacademy', label: 'CodeAcademy' },
-                ]}
+                onChange={(next) => setForm({ ...form, service: next as CalendarService })}
+                options={serviceOptions}
               />
             </div>
             <div className="form-field">
@@ -525,13 +665,9 @@ export function CalendarPage({
               <CustomSelect
                 id="calendar-type-select"
                 ariaLabel="Select event type"
-                value={form.type}
-                onChange={(next) => setForm({ ...form, type: next as CalendarEventType })}
-                options={[
-                  { value: 'reminder', label: 'Reminder' },
-                  { value: 'deadline', label: 'Deadline' },
-                  { value: 'target', label: 'Target' },
-                ]}
+                value={form.typeSelect}
+                onChange={(next) => setForm({ ...form, typeSelect: next })}
+                options={typeOptions}
               />
             </div>
             <label className="form-field">
@@ -565,34 +701,57 @@ export function CalendarPage({
                 <button
                   type="button"
                   className="btn btn-danger"
-                  onClick={() => {
-                    onDeleteEvent(editing.id)
-                    setModalOpen(false)
-                  }}
+                  disabled={isSubmitting}
+                  onClick={() => void runModalAction(() => onDeleteEvent(editing.id))}
                 >
                   Delete
                 </button>
                 <button
                   type="button"
                   className="btn btn-secondary"
-                  onClick={() => {
-                    onUpdateEvent(editing.id, { completed: !editing.completed })
-                    setModalOpen(false)
-                  }}
+                  disabled={isSubmitting}
+                  onClick={() =>
+                    void runModalAction(() =>
+                      onUpdateEvent(editing.id, {
+                        status: editing.completed ? 'scheduled' : 'completed',
+                        completed: !editing.completed,
+                      }),
+                    )
+                  }
                 >
                   {editing.completed ? 'Mark open' : 'Mark complete'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={isSubmitting}
+                  onClick={() =>
+                    void runModalAction(() =>
+                      onUpdateEvent(editing.id, {
+                        status: isEditingCancelled ? 'scheduled' : 'cancelled',
+                        completed: false,
+                      }),
+                    )
+                  }
+                >
+                  {isEditingCancelled ? 'Restore event' : 'Cancel event'}
                 </button>
               </>
             ) : null}
             <div className="modal-actions-spacer" />
-            <button type="button" className="btn btn-secondary" onClick={() => setModalOpen(false)}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={isSubmitting}
+              onClick={() => setModalOpen(false)}
+            >
               Cancel
             </button>
             <button
               type="button"
               className="btn btn-primary"
-              disabled={!form.title.trim() || !form.date}
-              onClick={submitForm}
+              disabled={isSubmitting || !form.title.trim() || !form.date}
+              onClick={() => void submitForm()}
             >
               {editing ? 'Save changes' : 'Create event'}
             </button>

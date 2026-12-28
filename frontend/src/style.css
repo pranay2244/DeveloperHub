@@ -731,6 +731,10 @@ code {
   color: var(--codeacademy);
 }
 
+.tone-text-developerhub {
+  color: var(--text-secondary, var(--text));
+}
+
 .muted-icon {
   color: var(--text-muted);
   flex-shrink: 0;
@@ -1306,9 +1310,20 @@ code {
   color: var(--codeacademy);
 }
 
+.cal-event-item.svc-developerhub {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
 .cal-event-item.done,
 .cal-week-event.done {
   opacity: 0.55;
+  text-decoration: line-through;
+}
+
+.cal-event-item.cancelled,
+.cal-week-event.cancelled {
+  opacity: 0.42;
   text-decoration: line-through;
 }
 
@@ -1384,6 +1399,11 @@ code {
 .cal-week-event.svc-codeacademy {
   border-color: var(--codeacademy-border);
   background: var(--codeacademy-bg);
+}
+
+.cal-week-event.svc-developerhub {
+  border-color: var(--border);
+  background: var(--surface-raised);
 }
 
 .cal-event-title {

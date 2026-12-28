@@ -1,5 +1,11 @@
 import seedItems from '../data/calendarSeed.json' with { type: 'json' }
-import type { CalendarEvent, CalendarEventType, ScopeFilter, ServiceId } from '../types/domain'
+import type {
+  CreateCalendarEventInput,
+  UpdateCalendarEventInput,
+} from './calendarAdapter.ts'
+import type { CalendarEvent, ScopeFilter } from '../types/domain'
+
+export type { CreateCalendarEventInput, UpdateCalendarEventInput }
 
 export type CalendarMode = 'mock' | 'real'
 
@@ -10,25 +16,11 @@ export function getCalendarStorageKey(mode: CalendarMode): string {
   return mode === 'mock' ? MOCK_STORAGE_KEY : REAL_STORAGE_KEY
 }
 
-export interface CreateCalendarEventInput {
-  service: ServiceId
-  title: string
-  date: string
-  time?: string
-  type: CalendarEventType
-  notes?: string
-  meta?: CalendarEvent['meta']
-}
-
-export interface UpdateCalendarEventInput extends Partial<CreateCalendarEventInput> {
-  completed?: boolean
-}
-
 export interface CalendarRepository {
   /**
    * Mock mode seeds from calendarSeed.json inside an isolated storage key.
-   * Real mode NEVER loads illustrative seed fixtures and stores only user-created
-   * or backend-confirmed events until a unified backend calendar_events endpoint exists.
+   * Real mode uses the unified /api/calendar/* backend endpoints via calendarApi
+   * and NEVER loads illustrative seed fixtures.
    */
   list(mode?: CalendarMode): CalendarEvent[]
   create(input: CreateCalendarEventInput, mode?: CalendarMode): CalendarEvent
@@ -78,7 +70,9 @@ export function filterEventsByScope(events: CalendarEvent[], scope: ScopeFilter)
 }
 
 export function getUpcomingEvents(events: CalendarEvent[], fromDate: string, limit = 5): CalendarEvent[] {
-  return sortCalendarEvents(events.filter((item) => !item.completed && item.date >= fromDate)).slice(0, limit)
+  return sortCalendarEvents(
+    events.filter((item) => !item.completed && item.status !== 'cancelled' && item.date >= fromDate),
+  ).slice(0, limit)
 }
 
 export function todayIsoDate(): string {
@@ -102,6 +96,7 @@ export const calendarRepository: CalendarRepository = {
   },
   create(input: CreateCalendarEventInput, mode: CalendarMode = 'real'): CalendarEvent {
     const items = readStorage(mode)
+    const status = input.status ?? 'scheduled'
     const created: CalendarEvent = {
       id: generateId(),
       service: input.service,
@@ -109,7 +104,9 @@ export const calendarRepository: CalendarRepository = {
       date: input.date,
       time: input.time?.trim() || undefined,
       type: input.type,
-      completed: false,
+      backendEventType: input.backendEventType,
+      status,
+      completed: status === 'completed',
       notes: input.notes?.trim() || undefined,
       createdAt: new Date().toISOString(),
       meta: input.meta,
@@ -122,12 +119,23 @@ export const calendarRepository: CalendarRepository = {
     const items = readStorage(mode)
     const idx = items.findIndex((item) => item.id === id)
     if (idx === -1) return null
+    const current = items[idx]
+    const nextStatus =
+      patch.status !== undefined
+        ? patch.status
+        : patch.completed !== undefined
+          ? patch.completed
+            ? 'completed'
+            : 'scheduled'
+          : (current.status ?? (current.completed ? 'completed' : 'scheduled'))
     const updated: CalendarEvent = {
-      ...items[idx],
+      ...current,
       ...patch,
-      title: patch.title !== undefined ? patch.title.trim() : items[idx].title,
-      time: patch.time !== undefined ? patch.time.trim() || undefined : items[idx].time,
-      notes: patch.notes !== undefined ? patch.notes.trim() || undefined : items[idx].notes,
+      title: patch.title !== undefined ? patch.title.trim() : current.title,
+      time: patch.time !== undefined ? patch.time.trim() || undefined : current.time,
+      notes: patch.notes !== undefined ? patch.notes.trim() || undefined : current.notes,
+      status: nextStatus,
+      completed: nextStatus === 'completed',
     }
     items[idx] = updated
     writeStorage(sortCalendarEvents(items), mode)

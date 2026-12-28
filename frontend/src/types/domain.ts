@@ -98,7 +98,72 @@ export interface ProductionRun {
   }
 }
 
+export type CalendarService = ServiceId | 'developerhub'
+export type BackendCalendarEventType =
+  | 'deadline'
+  | 'milestone'
+  | 'production'
+  | 'publishing'
+  | 'meeting'
+  | 'reminder'
+  | 'other'
+export type CalendarEventStatus = 'scheduled' | 'completed' | 'cancelled'
+
 export type CalendarEventType = 'reminder' | 'deadline' | 'target'
+
+export interface BackendCalendarEvent {
+  id: number
+  title: string
+  description: string | null
+  service: CalendarService
+  event_type: BackendCalendarEventType
+  status: CalendarEventStatus
+  start_at: string
+  end_at: string | null
+  all_day: boolean
+  timezone: string
+  location: string | null
+  external_url: string | null
+  source_type: string | null
+  source_id: string | null
+  metadata_json: Record<string, unknown> | null
+  created_at: string
+  updated_at: string
+}
+
+export interface BackendCalendarEventCreate {
+  title: string
+  description?: string | null
+  service: CalendarService
+  event_type: BackendCalendarEventType
+  status?: CalendarEventStatus
+  start_at: string
+  end_at?: string | null
+  all_day?: boolean
+  timezone?: string
+  location?: string | null
+  external_url?: string | null
+  source_type?: string | null
+  source_id?: string | null
+  metadata_json?: Record<string, unknown> | null
+}
+
+export interface BackendCalendarEventUpdate {
+  title?: string
+  description?: string | null
+  service?: CalendarService
+  event_type?: BackendCalendarEventType
+  status?: CalendarEventStatus
+  start_at?: string
+  end_at?: string | null
+  all_day?: boolean
+  timezone?: string
+  location?: string | null
+  external_url?: string | null
+  source_type?: string | null
+  source_id?: string | null
+  metadata_json?: Record<string, unknown> | null
+}
 
 export interface CalendarEventMeta {
   linkedEntityType?: 'gamecut_deliverable'
@@ -110,18 +175,29 @@ export interface CalendarEventMeta {
   visibility?: 'public' | 'unlisted' | 'private'
   thumbnailDataUrl?: string | null
   isMock?: boolean
+  [key: string]: unknown
 }
 
 export interface CalendarEvent {
   id: string
-  service: ServiceId
+  service: CalendarService
   title: string
-  date: string // YYYY-MM-DD
-  time?: string // HH:mm optional
+  date: string // YYYY-MM-DD in event's IANA timezone
+  time?: string // HH:mm optional (omitted when all-day)
   type: CalendarEventType
+  backendEventType?: BackendCalendarEventType
+  status?: CalendarEventStatus
   completed: boolean
   notes?: string
   createdAt: string
+  updatedAt?: string
+  timezone?: string
+  allDay?: boolean
+  endAt?: string | null
+  location?: string | null
+  externalUrl?: string | null
+  sourceType?: string | null
+  sourceId?: string | null
   meta?: CalendarEventMeta
 }
 

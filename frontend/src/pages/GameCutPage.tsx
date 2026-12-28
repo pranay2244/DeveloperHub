@@ -56,7 +56,7 @@ export function GameCutPage({
   isMockMode: boolean
   initialNewProjectOpen?: boolean
   onConsumedInitialNewProject?: () => void
-  onCreateCalendarEvent: (input: CreateCalendarEventInput) => string
+  onCreateCalendarEvent: (input: CreateCalendarEventInput) => string | Promise<string>
   onNavigate: (next: RouteState) => void
 }) {
   const [importModalOpen, setImportModalOpen] = useState(false)
