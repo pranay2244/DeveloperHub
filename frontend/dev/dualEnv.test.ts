@@ -2410,12 +2410,12 @@ test('visionReviewAdapter maps candidates, status tones, safe media URLs, timest
   assert.equal(isSafeMediaUrl('/Users/dev/video.mp4'), false)
   assert.equal(isSafeMediaUrl('C:\\videos\\clip.mp4'), false)
 
-  // Status tones & reopen eligibility
-  assert.equal(getReviewStatusTone('pending'), 'pending')
-  assert.equal(getReviewStatusTone('in_review'), 'review')
-  assert.equal(getReviewStatusTone('approved'), 'approved')
-  assert.equal(getReviewStatusTone('rejected'), 'rejected')
-  assert.equal(getReviewStatusTone('needs_revision'), 'revision')
+  // Status tones & reopen eligibility (matching visionReviewAdapter UI tone tokens)
+  assert.equal(getReviewStatusTone('pending'), 'warn')
+  assert.equal(getReviewStatusTone('in_review'), 'info')
+  assert.equal(getReviewStatusTone('approved'), 'ok')
+  assert.equal(getReviewStatusTone('rejected'), 'danger')
+  assert.equal(getReviewStatusTone('needs_revision'), 'accent')
   assert.equal(isReopenableStatus('approved'), true)
   assert.equal(isReopenableStatus('rejected'), true)
   assert.equal(isReopenableStatus('needs_revision'), true)
@@ -2423,10 +2423,10 @@ test('visionReviewAdapter maps candidates, status tones, safe media URLs, timest
   assert.equal(isReopenableStatus('in_review'), false)
 
   // Source <-> Clip timestamp conversion round-trips cleanly
-  assert.equal(convertTimestamp(135, 'source', 'clip', 120), 15)
-  assert.equal(convertTimestamp(15, 'clip', 'source', 120), 135)
-  assert.equal(toDisplayTime(132.5, 'clip', 120), 12.5)
-  assert.equal(fromDisplayTime(12.5, 'clip', 120), 132.5)
+  assert.equal(convertTimestamp(135, 120, 'source', 'clip'), 15)
+  assert.equal(convertTimestamp(15, 120, 'clip', 'source'), 135)
+  assert.equal(toDisplayTime(132.5, 120, 'clip'), '12.5')
+  assert.equal(fromDisplayTime('12.5', 120, 'clip'), 132.5)
 
   // Deserializing clip-mode annotation normalizes internal segments to source seconds
   const stateResp: BackendAnnotationStateResponse = {
@@ -2460,7 +2460,7 @@ test('visionReviewAdapter maps candidates, status tones, safe media URLs, timest
   assert.equal(draft.segments[0].end_seconds, 145)
 
   // Serializing back to clip mode converts segments relative to clip offset and preserves all fields
-  const payload = toBackendAnnotationSavePayload('C001', 'abc123', draft, 120)
+  const payload = toBackendAnnotationSavePayload(adapted, draft, 'abc123', 'clip')
   assert.equal(payload.candidate_key, 'C001')
   assert.equal(payload.expected_sha256, 'abc123')
   assert.equal(payload.timestamp_mode, 'clip')
@@ -2471,14 +2471,21 @@ test('visionReviewAdapter maps candidates, status tones, safe media URLs, timest
   assert.equal(payload.segments[0].end_seconds, 25)
   assert.equal(payload.segments[0].notes, 'Note')
 
-  // Validation catches invalid ranges
-  assert.match(
-    validateAnnotationDraft({
-      ...draft,
-      segments: [{ segment_id: 'bad', action: 'keep', label: 'Bad', start_seconds: 50, end_seconds: 10, notes: null }],
-    }) ?? '',
-    /end time/,
-  )
+  // Validation catches invalid ranges and out-of-window bounds
+  assert.deepEqual(validateAnnotationDraft(adapted, draft), [])
+  const rangeErrors = validateAnnotationDraft(adapted, {
+    ...draft,
+    segments: [{ segment_id: 'bad', action: 'keep', label: 'Bad', start_seconds: 150, end_seconds: 130, notes: null }],
+  })
+  assert.equal(rangeErrors.length, 1)
+  assert.match(rangeErrors[0], /end_seconds must be greater than or equal to start_seconds/)
+  const boundsErrors = validateAnnotationDraft(adapted, {
+    ...draft,
+    segments: [{ segment_id: 'oob', action: 'keep', label: 'OOB', start_seconds: 100, end_seconds: 195, notes: null }],
+  })
+  assert.equal(boundsErrors.length, 2)
+  assert.match(boundsErrors[0], /precedes clip start/)
+  assert.match(boundsErrors[1], /exceeds candidate end/)
 
   // Conflict parser extracts structured RevisionConflictError metadata
   const conflictErr = new ApiError(409, 'Version mismatch', {
@@ -2493,7 +2500,7 @@ test('visionReviewAdapter maps candidates, status tones, safe media URLs, timest
     },
   })
   assert.deepEqual(parseConflictInfo(conflictErr), {
-    detail: 'Version mismatch',
+    message: 'Version mismatch',
     current_sha256: 'server-sha',
     current_revision_number: 4,
     expected_sha256: 'client-sha',
@@ -2622,9 +2629,12 @@ test('visionReviewApi calls unified endpoints, surfaces 409 conflicts, and probe
         },
       })) as typeof fetch
     const okProbe = await visionReviewApi.probeMedia(buildCandidateClipUrl('C001'))
-    assert.equal(okProbe.available, true)
-    assert.equal(okProbe.accepts_ranges, true)
-    assert.equal(okProbe.content_length, 2048)
+    assert.equal(okProbe.ok, true)
+    assert.equal(okProbe.status, 200)
+    assert.equal(okProbe.acceptRanges, 'bytes')
+    assert.equal(okProbe.contentLength, 2048)
+    assert.equal(okProbe.contentType, 'video/mp4')
+    assert.match(okProbe.message, /Range supported/)
 
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ code: 'volume_unavailable', detail: 'Root offline' }), {
@@ -2632,9 +2642,9 @@ test('visionReviewApi calls unified endpoints, surfaces 409 conflicts, and probe
         headers: { 'Content-Type': 'application/json' },
       })) as typeof fetch
     const unavailProbe = await visionReviewApi.probeMedia(buildCandidateClipUrl('C001'))
-    assert.equal(unavailProbe.available, false)
+    assert.equal(unavailProbe.ok, false)
     assert.equal(unavailProbe.status, 503)
-    assert.equal(unavailProbe.error_code, 'volume_unavailable')
+    assert.match(unavailProbe.message, /503/)
   } finally {
     globalThis.fetch = originalFetch
   }
