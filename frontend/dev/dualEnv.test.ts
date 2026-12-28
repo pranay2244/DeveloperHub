@@ -69,6 +69,30 @@ import type {
   WorkflowStage,
 } from '../src/types/domain.ts'
 import {
+  adaptCandidate,
+  annotationFromState,
+  buildCandidateClipUrl,
+  buildCandidateThumbnailUrl,
+  buildRecordingMediaUrl,
+  convertTimestamp,
+  fromDisplayTime,
+  getCandidateClipOffsetSeconds,
+  getReviewStatusTone,
+  isReopenableStatus,
+  isSafeMediaUrl,
+  parseConflictInfo,
+  toBackendAnnotationSavePayload,
+  toDisplayTime,
+  validateAnnotationDraft,
+} from '../src/services/visionReviewAdapter.ts'
+import { visionReviewApi } from '../src/services/visionReviewApi.ts'
+import type {
+  BackendAnnotationStateResponse,
+  BackendVisionReviewCandidate,
+  BackendVisionReviewRevision,
+  BackendVisionReviewStateResponse,
+} from '../src/types/visionReview.ts'
+import {
   calendarRepository,
   filterEventsByScope,
   getCalendarStorageKey,
@@ -80,12 +104,14 @@ function invoke(
   method: string,
   url: string,
   body?: unknown,
+  reqHeaders?: Record<string, string>,
 ): Promise<{ status: number; headers: Record<string, string>; body: unknown; calledNext: boolean }> {
   return new Promise((resolve) => {
     const emitter = new EventEmitter()
     const req: MockRequest = {
       method,
       url,
+      headers: reqHeaders,
       on: (event, listener) => {
         emitter.on(event, listener)
       },
@@ -489,36 +515,158 @@ test('mock API handler supports unified CodeAcademy CRUD, pagination, and workfl
   assert.equal(afterDeleteContent.status, 404)
 })
 
-test('mock API handler enforces Vision Review expected_sha256 concurrency contract under GameCut', async () => {
+test('mock API handler serves unified Vision Review routes with per-candidate concurrency, revisions, reopen, and Range media', async () => {
   const handler = createMockApiHandler()
 
-  const stateRes = await invoke(handler, 'GET', '/api/gamecut/api/vision-review/state')
+  // Legacy double-/api vision-review route is no longer served
+  const legacyState = await invoke(handler, 'GET', '/api/gamecut/api/vision-review/state')
+  assert.equal(legacyState.status, 404)
+
+  const stateRes = await invoke(handler, 'GET', '/api/gamecut/vision-review/state')
   assert.equal(stateRes.status, 200)
   assert.equal(stateRes.headers['x-developerhub-api-mode'], 'mock')
-  const state = stateRes.body as {
-    sha256: string
-    candidates: Array<{ candidate_id: string; annotation: Record<string, unknown> }>
-  }
+  assert.equal(stateRes.headers['cache-control'], 'no-store')
+  const state = stateRes.body as BackendVisionReviewStateResponse
   assert.equal(state.candidates.length, 3)
+  assert.equal(state.total_candidates, 3)
+  assert.equal(state.media_roots_configured, 1)
+  assert.equal(state.candidates[0].candidate_key, 'MOCK-C001')
 
-  const conflictRes = await invoke(handler, 'PUT', '/api/gamecut/api/vision-review/annotations', {
+  const candKey = state.candidates[0].candidate_key
+  const initialAnnRes = await invoke(handler, 'GET', `/api/gamecut/vision-review/candidates/${candKey}/annotations`)
+  assert.equal(initialAnnRes.status, 200)
+  assert.equal(initialAnnRes.headers['cache-control'], 'no-store')
+  const initialAnn = initialAnnRes.body as BackendAnnotationStateResponse
+  assert.equal(initialAnn.persisted, true)
+  assert.ok(initialAnn.sha256)
+
+  // Stale expected_sha256 triggers structured 409 RevisionConflictError payload
+  const conflictRes = await invoke(handler, 'PUT', '/api/gamecut/vision-review/annotations', {
+    candidate_key: candKey,
     expected_sha256: 'stale-sha',
-    candidate_id: state.candidates[0].candidate_id,
-    candidate: state.candidates[0].annotation,
+    review_status: 'in_review',
+    decision: 'keep',
+    timestamp_mode: 'source',
+    notes: 'Should fail conflict check',
+    labels: ['combat'],
+    segments: [],
   })
   assert.equal(conflictRes.status, 409)
+  const conflictBody = conflictRes.body as {
+    code: string
+    current_sha256: string
+    current_revision_number: number
+    expected_sha256: string
+  }
+  assert.equal(conflictBody.code, 'conflict')
+  assert.equal(conflictBody.current_sha256, initialAnn.sha256)
+  assert.equal(conflictBody.current_revision_number, initialAnn.revision_number)
+  assert.equal(conflictBody.expected_sha256, 'stale-sha')
 
-  const updatedAnnotation = { ...state.candidates[0].annotation, reviewer_notes: 'Updated in mock test' }
-  const saveRes = await invoke(handler, 'PUT', '/api/gamecut/api/vision-review/annotations', {
-    expected_sha256: state.sha256,
-    candidate_id: state.candidates[0].candidate_id,
-    candidate: updatedAnnotation,
+  // Validation rejects end_seconds < start_seconds
+  const invalidSegRes = await invoke(handler, 'PUT', '/api/gamecut/vision-review/annotations', {
+    candidate_key: candKey,
+    expected_sha256: initialAnn.sha256,
+    review_status: 'in_review',
+    decision: 'keep',
+    timestamp_mode: 'source',
+    segments: [{ segment_id: 's1', action: 'keep', label: 'bad', start_seconds: 20, end_seconds: 10 }],
+  })
+  assert.equal(invalidSegRes.status, 422)
+
+  // Successful save increments revision and returns new SHA-256
+  const saveRes = await invoke(handler, 'PUT', '/api/gamecut/vision-review/annotations', {
+    candidate_key: candKey,
+    expected_sha256: initialAnn.sha256,
+    review_status: 'approved',
+    decision: 'keep',
+    timestamp_mode: 'source',
+    summary_note: 'Approved in mock test',
+    notes: 'Updated in mock test',
+    labels: ['combat', 'approved'],
+    segments: [{ segment_id: 's1', action: 'keep', label: 'Intro', start_seconds: 12, end_seconds: 28, notes: 'Clean' }],
   })
   assert.equal(saveRes.status, 200)
-  const saved = saveRes.body as { sha256: string; backup_path: string; candidate: { reviewer_notes: string } }
-  assert.notEqual(saved.sha256, state.sha256)
-  assert.equal(saved.candidate.reviewer_notes, 'Updated in mock test')
-  assert.equal(typeof saved.backup_path, 'string')
+  const saved = saveRes.body as {
+    sha256: string
+    parent_sha256: string | null
+    revision_number: number
+    review_status: string
+    annotation: { notes: string | null }
+  }
+  assert.notEqual(saved.sha256, initialAnn.sha256)
+  assert.equal(saved.parent_sha256, initialAnn.sha256)
+  assert.equal(saved.revision_number, initialAnn.revision_number + 1)
+  assert.equal(saved.review_status, 'approved')
+  assert.equal(saved.annotation.notes, 'Updated in mock test')
+
+  // Reopen creates a new immutable revision while preserving existing notes/segments
+  const reopenRes = await invoke(handler, 'POST', `/api/gamecut/vision-review/candidates/${candKey}/reopen`, {
+    expected_sha256: saved.sha256,
+    summary_note: 'Reopened for trim pass',
+  })
+  assert.equal(reopenRes.status, 200)
+  const reopened = reopenRes.body as {
+    revision_number: number
+    review_status: string
+    sha256: string
+    annotation: { notes: string | null; segments: unknown[] }
+  }
+  assert.equal(reopened.review_status, 'in_review')
+  assert.equal(reopened.revision_number, saved.revision_number + 1)
+  assert.equal(reopened.annotation.notes, 'Updated in mock test')
+  assert.equal(reopened.annotation.segments.length, 1)
+
+  // Immutable revisions list (newest-first) and detail lookup
+  const revsRes = await invoke(handler, 'GET', `/api/gamecut/vision-review/candidates/${candKey}/revisions`)
+  assert.equal(revsRes.status, 200)
+  const revs = revsRes.body as BackendVisionReviewRevision[]
+  assert.equal(revs.length, 3)
+  assert.deepEqual(revs.map((r) => r.revision_number), [3, 2, 1])
+
+  const rev2Res = await invoke(handler, 'GET', `/api/gamecut/vision-review/candidates/${candKey}/revisions/2`)
+  assert.equal(rev2Res.status, 200)
+  assert.equal((rev2Res.body as BackendVisionReviewRevision).review_status, 'approved')
+
+  // Media HEAD / GET / Range 206 / Range 416 / Missing thumbnail 404 / Fallback clip 200
+  const headClip = await invoke(handler, 'HEAD', `/api/gamecut/vision-review/media/candidates/${candKey}/clip`)
+  assert.equal(headClip.status, 200)
+  assert.equal(headClip.headers['accept-ranges'], 'bytes')
+  assert.equal(headClip.headers['content-type'], 'video/mp4')
+  assert.equal(headClip.body, null)
+
+  const partialClip = await invoke(
+    handler,
+    'GET',
+    `/api/gamecut/vision-review/media/candidates/${candKey}/clip`,
+    undefined,
+    { Range: 'bytes=0-15' },
+  )
+  assert.equal(partialClip.status, 206)
+  assert.equal(partialClip.headers['content-range'], 'bytes 0-15/1024')
+  assert.equal(partialClip.headers['content-length'], '16')
+
+  const badRange = await invoke(
+    handler,
+    'GET',
+    `/api/gamecut/vision-review/media/candidates/${candKey}/clip`,
+    undefined,
+    { Range: 'bytes=99999-' },
+  )
+  assert.equal(badRange.status, 416)
+  assert.equal(badRange.headers['content-range'], 'bytes */1024')
+
+  // MOCK-C002 has no thumbnail_rel_path (404) and no review_clip_rel_path (falls back to recording -> 200)
+  const missingThumb = await invoke(handler, 'GET', '/api/gamecut/vision-review/media/candidates/MOCK-C002/thumbnail')
+  assert.equal(missingThumb.status, 404)
+  const fallbackClip = await invoke(handler, 'HEAD', '/api/gamecut/vision-review/media/candidates/MOCK-C002/clip')
+  assert.equal(fallbackClip.status, 200)
+
+  // Unconfigured media roots returns 503 volume_unavailable
+  const noMediaHandler = createMockApiHandler({ mediaRootsConfigured: 0 })
+  const unavailable = await invoke(noMediaHandler, 'HEAD', `/api/gamecut/vision-review/media/candidates/${candKey}/clip`)
+  assert.equal(unavailable.status, 503)
+  assert.equal((unavailable.body as { code: string }).code, 'volume_unavailable')
 })
 
 test('mock API handler runs full GameCut production, revision history, render retry, and publish workflow', async () => {
@@ -740,6 +888,289 @@ test('apiRequest deduplicates concurrent in-flight GET calls while allowing subs
     const r3 = await apiRequest<{ items: Array<{ id: number }> }>('/api/gamecut/api/recordings?limit=100')
     assert.equal(fetchCount, 2)
     assert.deepEqual(r3, { items: [{ id: 2 }] })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('visionReviewAdapter maps candidates, status tones, safe media URLs, timestamps, and annotation payloads losslessly', () => {
+  const backendWithClip: BackendVisionReviewCandidate = {
+    id: 1,
+    candidate_key: 'C001',
+    recording_id: 10,
+    project_id: 2,
+    deliverable_id: 5,
+    gameplay_event_id: null,
+    title: 'Boss opener',
+    summary: 'Sharp combat sequence',
+    review_status: 'needs_revision',
+    decision: 'trim',
+    source_start_seconds: 120,
+    source_end_seconds: 180,
+    review_clip_rel_path: 'clips/c001.mp4',
+    thumbnail_rel_path: 'thumbs/c001.jpg',
+    current_revision_number: 2,
+    current_sha256: 'abc123',
+    annotation_rel_path: 'annotations/C001.json',
+    recording: null,
+    project: { id: 2, name: 'Boss Pack', status: 'active' },
+    deliverable: { id: 5, project_id: 2, title: 'Full Cut', deliverable_type: 'full_video', lifecycle: 'in_review' },
+    created_at: '2026-12-27T00:00:00Z',
+    updated_at: '2026-12-27T00:00:00Z',
+  }
+
+  const adapted = adaptCandidate(backendWithClip)
+  assert.equal(adapted.candidate_key, 'C001')
+  assert.equal(adapted.clip_offset_seconds, 120)
+  assert.equal(adapted.clip_url, buildCandidateClipUrl('C001'))
+  assert.equal(adapted.thumbnail_url, buildCandidateThumbnailUrl('C001'))
+  assert.equal(adapted.recording_media_url, buildRecordingMediaUrl(10))
+  assert.equal(adapted.window_duration_seconds, 60)
+  assert.equal('recording_number' in adapted, false)
+  assert.equal('provisional_category' in adapted, false)
+
+  // Missing clip falls back to recording stream (offset = 0); missing thumbnail stays null
+  const withoutAssets: BackendVisionReviewCandidate = {
+    ...backendWithClip,
+    review_clip_rel_path: null,
+    thumbnail_rel_path: null,
+  }
+  const adaptedNoAssets = adaptCandidate(withoutAssets)
+  assert.equal(getCandidateClipOffsetSeconds(withoutAssets), 0)
+  assert.equal(adaptedNoAssets.clip_offset_seconds, 0)
+  assert.equal(adaptedNoAssets.thumbnail_url, null)
+
+  // Safe media URL guard rejects local filesystem paths and non-API schemes
+  assert.equal(isSafeMediaUrl('/api/gamecut/vision-review/media/candidates/C001/clip'), true)
+  assert.equal(isSafeMediaUrl('file:///Users/dev/video.mp4'), false)
+  assert.equal(isSafeMediaUrl('/Users/dev/video.mp4'), false)
+  assert.equal(isSafeMediaUrl('C:\\videos\\clip.mp4'), false)
+
+  // Status tones & reopen eligibility
+  assert.equal(getReviewStatusTone('pending'), 'pending')
+  assert.equal(getReviewStatusTone('in_review'), 'review')
+  assert.equal(getReviewStatusTone('approved'), 'approved')
+  assert.equal(getReviewStatusTone('rejected'), 'rejected')
+  assert.equal(getReviewStatusTone('needs_revision'), 'revision')
+  assert.equal(isReopenableStatus('approved'), true)
+  assert.equal(isReopenableStatus('rejected'), true)
+  assert.equal(isReopenableStatus('needs_revision'), true)
+  assert.equal(isReopenableStatus('pending'), false)
+  assert.equal(isReopenableStatus('in_review'), false)
+
+  // Source <-> Clip timestamp conversion round-trips cleanly
+  assert.equal(convertTimestamp(135, 'source', 'clip', 120), 15)
+  assert.equal(convertTimestamp(15, 'clip', 'source', 120), 135)
+  assert.equal(toDisplayTime(132.5, 'clip', 120), 12.5)
+  assert.equal(fromDisplayTime(12.5, 'clip', 120), 132.5)
+
+  // Deserializing clip-mode annotation normalizes internal segments to source seconds
+  const stateResp: BackendAnnotationStateResponse = {
+    candidate_key: 'C001',
+    recording_id: 10,
+    revision_number: 2,
+    sha256: 'abc123',
+    review_status: 'in_review',
+    decision: 'keep',
+    annotation_rel_path: 'annotations/C001.json',
+    persisted: true,
+    annotation: {
+      schema_version: '1.0',
+      candidate_key: 'C001',
+      recording_id: 10,
+      revision_number: 2,
+      parent_sha256: 'prev',
+      review_status: 'in_review',
+      decision: 'keep',
+      timestamp_mode: 'clip',
+      summary_note: 'Clip mode check',
+      notes: 'Preserve me',
+      labels: ['combat', 'boss'],
+      segments: [{ segment_id: 's1', action: 'keep', label: 'Intro', start_seconds: 5, end_seconds: 25, notes: 'Note' }],
+      saved_at: '2026-12-27T00:00:00Z',
+    },
+  }
+  const draft = annotationFromState(adapted, stateResp)
+  assert.equal(draft.timestamp_mode, 'clip')
+  assert.equal(draft.segments[0].start_seconds, 125)
+  assert.equal(draft.segments[0].end_seconds, 145)
+
+  // Serializing back to clip mode converts segments relative to clip offset and preserves all fields
+  const payload = toBackendAnnotationSavePayload('C001', 'abc123', draft, 120)
+  assert.equal(payload.candidate_key, 'C001')
+  assert.equal(payload.expected_sha256, 'abc123')
+  assert.equal(payload.timestamp_mode, 'clip')
+  assert.equal(payload.summary_note, 'Clip mode check')
+  assert.equal(payload.notes, 'Preserve me')
+  assert.deepEqual(payload.labels, ['combat', 'boss'])
+  assert.equal(payload.segments[0].start_seconds, 5)
+  assert.equal(payload.segments[0].end_seconds, 25)
+  assert.equal(payload.segments[0].notes, 'Note')
+
+  // Validation catches invalid ranges
+  assert.match(
+    validateAnnotationDraft({
+      ...draft,
+      segments: [{ segment_id: 'bad', action: 'keep', label: 'Bad', start_seconds: 50, end_seconds: 10, notes: null }],
+    }) ?? '',
+    /end time/,
+  )
+
+  // Conflict parser extracts structured RevisionConflictError metadata
+  const conflictErr = new ApiError(409, 'Version mismatch', {
+    code: 'conflict',
+    detail: 'Version mismatch',
+    data: {
+      code: 'conflict',
+      detail: 'Version mismatch',
+      current_sha256: 'server-sha',
+      current_revision_number: 4,
+      expected_sha256: 'client-sha',
+    },
+  })
+  assert.deepEqual(parseConflictInfo(conflictErr), {
+    detail: 'Version mismatch',
+    current_sha256: 'server-sha',
+    current_revision_number: 4,
+    expected_sha256: 'client-sha',
+  })
+  assert.equal(parseConflictInfo(new ApiError(500, 'Boom')), null)
+})
+
+test('visionReviewApi calls unified endpoints, surfaces 409 conflicts, and probes media headers', async () => {
+  const originalFetch = globalThis.fetch
+  const calls: Array<{ url: string; method: string; body?: unknown }> = []
+
+  const sampleCand: BackendVisionReviewCandidate = {
+    id: 1,
+    candidate_key: 'C001',
+    recording_id: 10,
+    project_id: null,
+    deliverable_id: null,
+    gameplay_event_id: null,
+    title: 'Sample',
+    summary: null,
+    review_status: 'in_review',
+    decision: 'keep',
+    source_start_seconds: 0,
+    source_end_seconds: 30,
+    review_clip_rel_path: 'clips/c001.mp4',
+    thumbnail_rel_path: null,
+    current_revision_number: 1,
+    current_sha256: 'sha-1',
+    annotation_rel_path: 'annotations/C001.json',
+    recording: null,
+    project: null,
+    deliverable: null,
+    created_at: '2026-12-27T00:00:00Z',
+    updated_at: '2026-12-27T00:00:00Z',
+  }
+
+  try {
+    // getState hits /api/gamecut/vision-review/state
+    globalThis.fetch = (async (input, init) => {
+      calls.push({ url: String(input), method: init?.method ?? 'GET' })
+      return new Response(
+        JSON.stringify({
+          candidates: [sampleCand],
+          recordings: [],
+          status_counts: { in_review: 1 },
+          total_candidates: 1,
+          media_roots_configured: 1,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as typeof fetch
+
+    const state = await visionReviewApi.getState({ projectId: 2 })
+    assert.equal(calls[0].url, '/api/gamecut/vision-review/state?project_id=2')
+    assert.equal(state.candidates[0].thumbnail_url, null)
+
+    // saveAnnotation PUTs to /api/gamecut/vision-review/annotations and preserves 409 conflict metadata
+    globalThis.fetch = (async (input, init) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? 'GET',
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      })
+      return new Response(
+        JSON.stringify({
+          code: 'conflict',
+          detail: 'Annotation version mismatch.',
+          current_sha256: 'sha-server-2',
+          current_revision_number: 2,
+          expected_sha256: 'sha-1',
+        }),
+        { status: 409, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as typeof fetch
+
+    await assert.rejects(
+      () =>
+        visionReviewApi.saveAnnotation({
+          candidate_key: 'C001',
+          expected_sha256: 'sha-1',
+          review_status: 'approved',
+          decision: 'keep',
+          timestamp_mode: 'source',
+          notes: 'Unsaved local draft',
+          labels: [],
+          segments: [],
+        }),
+      (err: unknown) => {
+        const info = parseConflictInfo(err)
+        assert.ok(info)
+        assert.equal(info.current_sha256, 'sha-server-2')
+        assert.equal(info.current_revision_number, 2)
+        assert.equal(info.expected_sha256, 'sha-1')
+        return true
+      },
+    )
+    assert.equal(calls[1].method, 'PUT')
+    assert.equal(calls[1].url, '/api/gamecut/vision-review/annotations')
+
+    // listRevisions, getRevision, reopenCandidate
+    globalThis.fetch = (async (input, init) => {
+      calls.push({ url: String(input), method: init?.method ?? 'GET' })
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+    await visionReviewApi.listRevisions('C001')
+    assert.equal(calls[2].url, '/api/gamecut/vision-review/candidates/C001/revisions')
+
+    await visionReviewApi.getRevision('C001', 2)
+    assert.equal(calls[3].url, '/api/gamecut/vision-review/candidates/C001/revisions/2')
+
+    await visionReviewApi.reopenCandidate('C001', { expected_sha256: 'sha-1', summary_note: 'Reopen' })
+    assert.equal(calls[4].method, 'POST')
+    assert.equal(calls[4].url, '/api/gamecut/vision-review/candidates/C001/reopen')
+
+    // probeMedia interprets Accept-Ranges and 503 unavailability
+    globalThis.fetch = (async () =>
+      new Response(null, {
+        status: 200,
+        headers: {
+          'Accept-Ranges': 'bytes',
+          'Content-Length': '2048',
+          'Content-Type': 'video/mp4',
+        },
+      })) as typeof fetch
+    const okProbe = await visionReviewApi.probeMedia(buildCandidateClipUrl('C001'))
+    assert.equal(okProbe.available, true)
+    assert.equal(okProbe.accepts_ranges, true)
+    assert.equal(okProbe.content_length, 2048)
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'volume_unavailable', detail: 'Root offline' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+    const unavailProbe = await visionReviewApi.probeMedia(buildCandidateClipUrl('C001'))
+    assert.equal(unavailProbe.available, false)
+    assert.equal(unavailProbe.status, 503)
+    assert.equal(unavailProbe.error_code, 'volume_unavailable')
   } finally {
     globalThis.fetch = originalFetch
   }
@@ -1784,8 +2215,8 @@ test('mock API handler supports unified GameCut Core routes, constraints, and is
   assert.equal((await invoke(handler, 'GET', `/api/gamecut/deliverables/${delBody.id}`)).status, 404)
   assert.equal((await invoke(handler, 'GET', `/api/gamecut/productions/${prod1.id}`)).status, 404)
 
-  // Legacy mock Vision Review routes remain intact for mock mode
-  assert.equal((await invoke(handler, 'GET', '/api/gamecut/api/vision-review/state')).status, 200)
+  // Unified Vision Review route and legacy mock review-projects/renders routes remain available in mock mode
+  assert.equal((await invoke(handler, 'GET', '/api/gamecut/vision-review/state')).status, 200)
   assert.equal((await invoke(handler, 'GET', '/api/gamecut/api/review-projects')).status, 200)
   assert.equal((await invoke(handler, 'GET', '/api/gamecut/api/renders')).status, 200)
 })

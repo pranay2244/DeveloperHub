@@ -82,60 +82,71 @@ type ProductionRun = {
   created_at: string
 }
 
-type EvidenceDimension = {
-  status: string
-  supports_label: boolean | null
-  observations: string[]
-  evidence_refs: string[]
-  context_needed: boolean
+type MockVisionReviewStatus = 'pending' | 'in_review' | 'approved' | 'rejected' | 'needs_revision'
+type MockVisionReviewDecision = 'candidate' | 'keep' | 'trim' | 'remove'
+type MockTimestampMode = 'source' | 'clip'
+
+type MockAnnotationSegment = {
+  segment_id: string
+  action: 'keep' | 'trim' | 'remove'
+  label: string
+  start_seconds: number
+  end_seconds: number
+  notes: string | null
 }
 
-type VisionEvent = {
-  event_id: string
-  source_label: string
-  event_label: string | null
-  alternative_labels: string[]
-  subcategory: string | null
-  hypothesis_only: boolean
-  annotation_status: string
-  source_relative_start_seconds: number | null
-  source_relative_end_seconds: number | null
-  boundaries_status: string
-  confidence: number | null
-  visual_evidence: EvidenceDimension
-  audio_dialogue_evidence: EvidenceDimension
-  uncertainty_notes: string[]
-  reviewer_notes: string
-}
-
-type VisionReviewHistoryItem = {
-  reviewer_id: string
-  reviewed_at: string
-  status: string
-  change_summary: string
-}
-
-type VisionCandidate = {
-  candidate_id: string
+type MockAnnotationDocument = {
+  schema_version: string
+  candidate_key: string
   recording_id: number
-  recording_number: number | null
-  recording_filename: string
-  position: number
-  previous_candidate_id: string | null
-  next_candidate_id: string | null
-  review_clip_offset_seconds: number
-  review_clip_url: string
-  source_interval: { start_seconds: number; end_seconds_exclusive: number }
-  provisional_category: string
-  annotation: {
-    annotation_status: string
-    provisional_source_label: string
-    confidence: number | null
-    uncertainty_notes: string[]
-    reviewer_notes: string
-    events: VisionEvent[]
-    review_history: VisionReviewHistoryItem[]
-  }
+  revision_number: number
+  parent_sha256: string | null
+  review_status: MockVisionReviewStatus
+  decision: MockVisionReviewDecision
+  timestamp_mode: MockTimestampMode
+  summary_note: string | null
+  notes: string | null
+  labels: string[]
+  segments: MockAnnotationSegment[]
+  saved_at: string
+}
+
+type MockVisionReviewCandidate = {
+  id: number
+  candidate_key: string
+  recording_id: number
+  project_id: number | null
+  deliverable_id: number | null
+  gameplay_event_id: number | null
+  title: string
+  summary: string | null
+  review_status: MockVisionReviewStatus
+  decision: MockVisionReviewDecision
+  source_start_seconds: number | null
+  source_end_seconds: number | null
+  review_clip_rel_path: string | null
+  thumbnail_rel_path: string | null
+  current_revision_number: number
+  current_sha256: string | null
+  annotation_rel_path: string | null
+  created_at: string
+  updated_at: string
+}
+
+type MockVisionReviewRevision = {
+  id: number
+  candidate_id: number
+  revision_number: number
+  sha256: string
+  parent_sha256: string | null
+  review_status: MockVisionReviewStatus
+  decision: MockVisionReviewDecision
+  timestamp_mode: MockTimestampMode
+  annotation_json: MockAnnotationDocument
+  snapshot_rel_path: string | null
+  backup_rel_path: string | null
+  summary_note: string | null
+  created_at: string
 }
 
 type MockDeliverableType = 'full_video' | 'short'
@@ -424,6 +435,7 @@ type MockCoreProduction = {
 export type MockRequest = {
   method?: string
   url?: string
+  headers?: Record<string, string | string[] | undefined>
   on: (event: string, listener: (chunk?: unknown) => void) => void
 }
 
@@ -431,6 +443,10 @@ export type MockResponse = {
   statusCode: number
   setHeader: (name: string, value: string) => void
   end: (body?: string) => void
+}
+
+export type MockHandlerOptions = {
+  mediaRootsConfigured?: number
 }
 
 export type MockMiddleware = (req: MockRequest, res: MockResponse, next: () => void) => Promise<void>
@@ -478,15 +494,80 @@ function getQueryParam(queryString: string, key: string): string | null {
   return null
 }
 
-function blankEvidence(): EvidenceDimension {
-  return {
-    status: 'not_assessed',
-    supports_label: null,
-    observations: [],
-    evidence_refs: [],
-    context_needed: false,
-  }
+function computeMockSha256(payload: unknown): string {
+  // Deterministic 64-hex digest for in-memory mock concurrency (no node:crypto dependency).
+  const text = JSON.stringify(payload)
+  const seeds = [0x811c9dc5, 0x01000193, 0x9e3779b1, 0x85ebca77, 0xc2b2ae3d, 0x27d4eb2f, 0x165667b1, 0x7f4a7c15]
+  return seeds
+    .map((seed, idx) => {
+      let h = seed >>> 0
+      for (let i = 0; i < text.length; i++) {
+        h ^= (text.charCodeAt(i) + idx * 31) & 0xff
+        h = Math.imul(h, 0x01000193) >>> 0
+      }
+      return h.toString(16).padStart(8, '0')
+    })
+    .join('')
 }
+
+function getHeaderValue(req: MockRequest, name: string): string | null {
+  if (!req.headers) return null
+  const lower = name.toLowerCase()
+  for (const [k, v] of Object.entries(req.headers)) {
+    if (k.toLowerCase() === lower) {
+      if (Array.isArray(v)) return v[0] ?? null
+      return v ?? null
+    }
+  }
+  return null
+}
+
+function parseMockByteRange(
+  rangeHeader: string | null,
+  fileSize: number,
+): { start: number; end: number; contentLength: number; isPartial: boolean } | { error: string } {
+  if (!rangeHeader || !rangeHeader.trim()) {
+    return { start: 0, end: Math.max(0, fileSize - 1), contentLength: fileSize, isPartial: false }
+  }
+  const trimmed = rangeHeader.trim()
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(trimmed)
+  if (!match || (!match[1] && !match[2])) {
+    return { error: `Invalid Range header: ${trimmed}` }
+  }
+  if (fileSize <= 0) {
+    return { error: 'Requested range not satisfiable for empty media file.' }
+  }
+  const [, startRaw, endRaw] = match
+  if (!startRaw && endRaw) {
+    const suffix = Number(endRaw)
+    if (!Number.isFinite(suffix) || suffix <= 0) {
+      return { error: 'Invalid suffix byte range.' }
+    }
+    const len = Math.min(suffix, fileSize)
+    const start = fileSize - len
+    return { start, end: fileSize - 1, contentLength: len, isPartial: true }
+  }
+  const start = Number(startRaw)
+  if (!Number.isFinite(start) || start >= fileSize) {
+    return { error: 'Requested range start exceeds file size.' }
+  }
+  const end = endRaw ? Math.min(Number(endRaw), fileSize - 1) : fileSize - 1
+  if (!Number.isFinite(end) || end < start) {
+    return { error: 'Requested range end is before range start.' }
+  }
+  return { start, end, contentLength: end - start + 1, isPartial: true }
+}
+
+const VALID_VR_STATUSES = new Set<MockVisionReviewStatus>([
+  'pending',
+  'in_review',
+  'approved',
+  'rejected',
+  'needs_revision',
+])
+const VALID_VR_DECISIONS = new Set<MockVisionReviewDecision>(['candidate', 'keep', 'trim', 'remove'])
+const VALID_SEGMENT_ACTIONS = new Set<'keep' | 'trim' | 'remove'>(['keep', 'trim', 'remove'])
+const SAFE_CANDIDATE_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/
 
 function createInitialMockStore() {
   const seedTimestamp = '2026-12-26T09:00:00Z'
@@ -970,186 +1051,143 @@ function createInitialMockStore() {
     },
   ]
 
-  const visionState: {
-    sha256: string
-    event_labels: string[]
-    candidates: VisionCandidate[]
-  } = {
-    sha256: 'mock-rev-1',
-    event_labels: ['combat', 'boss_fight', 'exploration', 'dialogue', 'menu', 'downtime'],
-    candidates: [
-      {
-        candidate_id: 'MOCK-C001',
-        recording_id: 1,
-        recording_number: 1,
-        recording_filename: 'mock-session-01.mp4',
-        position: 1,
-        previous_candidate_id: null,
-        next_candidate_id: 'MOCK-C002',
-        review_clip_offset_seconds: 10,
-        review_clip_url: '/media/mock-session-01.mp4',
-        source_interval: { start_seconds: 12, end_seconds_exclusive: 56 },
-        provisional_category: 'combat',
-        annotation: {
-          annotation_status: 'provisional',
-          provisional_source_label: 'mock opening encounter',
-          confidence: 0.65,
-          uncertainty_notes: ['Mock candidate for UI preview only; no local video attached.'],
-          reviewer_notes: 'Trim idle inventory check in the middle segment.',
-          events: [
-            {
-              event_id: 'MOCK-C001-E01',
-              source_label: 'opening-action',
-              event_label: 'combat',
-              alternative_labels: ['exploration'],
-              subcategory: null,
-              hypothesis_only: false,
-              annotation_status: 'provisional',
-              source_relative_start_seconds: 12,
-              source_relative_end_seconds: 28,
-              boundaries_status: 'provisional',
-              confidence: 0.72,
-              visual_evidence: blankEvidence(),
-              audio_dialogue_evidence: blankEvidence(),
-              uncertainty_notes: [],
-              reviewer_notes: 'Clean opening sequence.',
-            },
-            {
-              event_id: 'MOCK-C001-E02',
-              source_label: 'inventory-pause',
-              event_label: 'menu',
-              alternative_labels: ['downtime'],
-              subcategory: null,
-              hypothesis_only: true,
-              annotation_status: 'provisional',
-              source_relative_start_seconds: 28,
-              source_relative_end_seconds: 39,
-              boundaries_status: 'provisional',
-              confidence: 0.5,
-              visual_evidence: blankEvidence(),
-              audio_dialogue_evidence: blankEvidence(),
-              uncertainty_notes: [],
-              reviewer_notes: 'Candidate to remove in final cut.',
-            },
-            {
-              event_id: 'MOCK-C001-E03',
-              source_label: 'final-push',
-              event_label: 'boss_fight',
-              alternative_labels: ['combat'],
-              subcategory: null,
-              hypothesis_only: false,
-              annotation_status: 'provisional',
-              source_relative_start_seconds: 39,
-              source_relative_end_seconds: 56,
-              boundaries_status: 'provisional',
-              confidence: 0.85,
-              visual_evidence: blankEvidence(),
-              audio_dialogue_evidence: blankEvidence(),
-              uncertainty_notes: [],
-              reviewer_notes: 'Strong climax segment.',
-            },
-          ],
-          review_history: [],
-        },
-      },
-      {
-        candidate_id: 'MOCK-C002',
-        recording_id: 2,
-        recording_number: 2,
-        recording_filename: 'mock-session-02.mp4',
-        position: 2,
-        previous_candidate_id: 'MOCK-C001',
-        next_candidate_id: 'MOCK-C003',
-        review_clip_offset_seconds: 0,
-        review_clip_url: '/media/mock-session-02.mp4',
-        source_interval: { start_seconds: 40, end_seconds_exclusive: 82 },
-        provisional_category: 'dialogue',
-        annotation: {
-          annotation_status: 'reviewed',
-          provisional_source_label: 'mock story cutscene',
-          confidence: 0.8,
-          uncertainty_notes: [],
-          reviewer_notes: 'Verified dialogue cue transitions.',
-          events: [
-            {
-              event_id: 'MOCK-C002-E01',
-              source_label: 'npc-briefing',
-              event_label: 'dialogue',
-              alternative_labels: [],
-              subcategory: null,
-              hypothesis_only: false,
-              annotation_status: 'reviewed',
-              source_relative_start_seconds: 40,
-              source_relative_end_seconds: 64,
-              boundaries_status: 'reviewed',
-              confidence: 0.82,
-              visual_evidence: blankEvidence(),
-              audio_dialogue_evidence: blankEvidence(),
-              uncertainty_notes: [],
-              reviewer_notes: '',
-            },
-            {
-              event_id: 'MOCK-C002-E02',
-              source_label: 'corridor-walk',
-              event_label: 'exploration',
-              alternative_labels: ['downtime'],
-              subcategory: null,
-              hypothesis_only: false,
-              annotation_status: 'reviewed',
-              source_relative_start_seconds: 64,
-              source_relative_end_seconds: 82,
-              boundaries_status: 'reviewed',
-              confidence: 0.74,
-              visual_evidence: blankEvidence(),
-              audio_dialogue_evidence: blankEvidence(),
-              uncertainty_notes: [],
-              reviewer_notes: '',
-            },
-          ],
-          review_history: [],
-        },
-      },
-      {
-        candidate_id: 'MOCK-C003',
-        recording_id: 3,
-        recording_number: 3,
-        recording_filename: 'mock-boss-run-03.mp4',
-        position: 3,
-        previous_candidate_id: 'MOCK-C002',
-        next_candidate_id: null,
-        review_clip_offset_seconds: 5,
-        review_clip_url: '/media/mock-boss-run-03.mp4',
-        source_interval: { start_seconds: 120, end_seconds_exclusive: 168 },
-        provisional_category: 'boss_fight',
-        annotation: {
-          annotation_status: 'verified',
-          provisional_source_label: 'mock boss victory',
-          confidence: 0.96,
-          uncertainty_notes: [],
-          reviewer_notes: 'Approved for highlight reel.',
-          events: [
-            {
-              event_id: 'MOCK-C003-E01',
-              source_label: 'phase-two-finish',
-              event_label: 'boss_fight',
-              alternative_labels: [],
-              subcategory: null,
-              hypothesis_only: false,
-              annotation_status: 'verified',
-              source_relative_start_seconds: 120,
-              source_relative_end_seconds: 168,
-              boundaries_status: 'verified',
-              confidence: 0.96,
-              visual_evidence: blankEvidence(),
-              audio_dialogue_evidence: blankEvidence(),
-              uncertainty_notes: [],
-              reviewer_notes: 'Clean victory finish.',
-            },
-          ],
-          review_history: [],
-        },
-      },
-    ],
+  const visionCandidates: MockVisionReviewCandidate[] = [
+    {
+      id: 1,
+      candidate_key: 'MOCK-C001',
+      recording_id: 1,
+      project_id: 1,
+      deliverable_id: 1,
+      gameplay_event_id: null,
+      title: 'Opening encounter highlight',
+      summary: 'High-tempo opening combat sequence from Session 01.',
+      review_status: 'pending',
+      decision: 'candidate',
+      source_start_seconds: 12,
+      source_end_seconds: 56,
+      review_clip_rel_path: 'clips/mock-c001.mp4',
+      thumbnail_rel_path: 'thumbs/mock-c001.jpg',
+      current_revision_number: 1,
+      current_sha256: null,
+      annotation_rel_path: 'annotations/MOCK-C001.json',
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
+    },
+    {
+      id: 2,
+      candidate_key: 'MOCK-C002',
+      recording_id: 2,
+      project_id: 1,
+      deliverable_id: 1,
+      gameplay_event_id: null,
+      title: 'NPC briefing cutscene',
+      summary: 'Story dialogue transition with clean audio cues.',
+      review_status: 'in_review',
+      decision: 'keep',
+      source_start_seconds: 40,
+      source_end_seconds: 82,
+      review_clip_rel_path: null,
+      thumbnail_rel_path: null,
+      current_revision_number: 1,
+      current_sha256: null,
+      annotation_rel_path: 'annotations/MOCK-C002.json',
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
+    },
+    {
+      id: 3,
+      candidate_key: 'MOCK-C003',
+      recording_id: 3,
+      project_id: 1,
+      deliverable_id: 2,
+      gameplay_event_id: null,
+      title: 'Boss phase-two finisher',
+      summary: 'Clean victory finish ready for vertical highlight cut.',
+      review_status: 'approved',
+      decision: 'keep',
+      source_start_seconds: 120,
+      source_end_seconds: 168,
+      review_clip_rel_path: 'clips/mock-c003.mp4',
+      thumbnail_rel_path: 'thumbs/mock-c003.jpg',
+      current_revision_number: 1,
+      current_sha256: null,
+      annotation_rel_path: 'annotations/MOCK-C003.json',
+      created_at: seedTimestamp,
+      updated_at: seedTimestamp,
+    },
+  ]
+
+  const seedDocs: Record<string, { labels: string[]; notes: string; summary_note: string; segments: MockAnnotationSegment[]; timestamp_mode: MockTimestampMode }> = {
+    'MOCK-C001': {
+      labels: ['combat', 'opening'],
+      notes: 'Trim idle inventory check in the middle segment.',
+      summary_note: 'Initial mock candidate seed.',
+      timestamp_mode: 'source',
+      segments: [
+        { segment_id: 'seg-1', action: 'keep', label: 'Opening action', start_seconds: 12, end_seconds: 28, notes: 'Clean opening sequence.' },
+        { segment_id: 'seg-2', action: 'remove', label: 'Inventory pause', start_seconds: 28, end_seconds: 39, notes: 'Candidate to remove in final cut.' },
+        { segment_id: 'seg-3', action: 'keep', label: 'Final push', start_seconds: 39, end_seconds: 56, notes: 'Strong climax segment.' },
+      ],
+    },
+    'MOCK-C002': {
+      labels: ['dialogue'],
+      notes: 'Verified dialogue cue transitions.',
+      summary_note: 'Started dialogue pass.',
+      timestamp_mode: 'source',
+      segments: [
+        { segment_id: 'seg-1', action: 'keep', label: 'NPC briefing', start_seconds: 40, end_seconds: 64, notes: null },
+        { segment_id: 'seg-2', action: 'trim', label: 'Corridor walk', start_seconds: 64, end_seconds: 82, notes: 'Trim dead space before door.' },
+      ],
+    },
+    'MOCK-C003': {
+      labels: ['boss_fight', 'highlight'],
+      notes: 'Approved for highlight reel.',
+      summary_note: 'Approved initial boss finisher.',
+      timestamp_mode: 'clip',
+      segments: [
+        { segment_id: 'seg-1', action: 'keep', label: 'Phase two finish', start_seconds: 0, end_seconds: 48, notes: 'Clean victory finish.' },
+      ],
+    },
+  }
+
+  const visionAnnotations = new Map<string, MockAnnotationDocument>()
+  const visionRevisions: MockVisionReviewRevision[] = []
+  let seedRevId = 1
+  for (const cand of visionCandidates) {
+    const seed = seedDocs[cand.candidate_key]
+    const doc: MockAnnotationDocument = {
+      schema_version: '1.0',
+      candidate_key: cand.candidate_key,
+      recording_id: cand.recording_id,
+      revision_number: 1,
+      parent_sha256: null,
+      review_status: cand.review_status,
+      decision: cand.decision,
+      timestamp_mode: seed.timestamp_mode,
+      summary_note: seed.summary_note,
+      notes: seed.notes,
+      labels: seed.labels,
+      segments: seed.segments,
+      saved_at: seedTimestamp,
+    }
+    const sha = computeMockSha256(doc)
+    cand.current_sha256 = sha
+    visionAnnotations.set(cand.candidate_key, doc)
+    visionRevisions.push({
+      id: seedRevId++,
+      candidate_id: cand.id,
+      revision_number: 1,
+      sha256: sha,
+      parent_sha256: null,
+      review_status: cand.review_status,
+      decision: cand.decision,
+      timestamp_mode: seed.timestamp_mode,
+      annotation_json: doc,
+      snapshot_rel_path: `snapshots/${cand.candidate_key}-r1-${sha.slice(0, 8)}.json`,
+      backup_rel_path: null,
+      summary_note: seed.summary_note,
+      created_at: seedTimestamp,
+    })
   }
 
   const nowIso = new Date().toISOString()
@@ -1394,7 +1432,9 @@ function createInitialMockStore() {
     coreDeliverables,
     coreProductions,
     coreProductionJobs,
-    visionState,
+    visionCandidates,
+    visionAnnotations,
+    visionRevisions,
     reviewProjects,
     renderJobs,
   }
@@ -1404,7 +1444,8 @@ function createInitialMockStore() {
  * Isolated in-memory mock handler for Google AI Studio preview mode (API_MODE=mock).
  * Mirrors the unified DeveloperHub FastAPI contracts. Never imported by src/ or mounted in real mode.
  */
-export function createMockApiHandler(): MockMiddleware {
+export function createMockApiHandler(options: MockHandlerOptions = {}): MockMiddleware {
+  const mediaRootsConfigured = options.mediaRootsConfigured ?? 1
   const store = createInitialMockStore()
   let nextTopicId = store.topics.length + 1
   let nextContentId = store.content.length + 1
@@ -1418,10 +1459,214 @@ export function createMockApiHandler(): MockMiddleware {
   let nextCoreProductionId = store.coreProductions.length + 1
   let nextCoreJobId = store.coreProductionJobs.length + 1
   let nextCoreAttemptId = 1
-  let visionRevision = 1
+  let nextVisionCandidateId = store.visionCandidates.length + 1
+  let nextVisionRevisionId = store.visionRevisions.length + 1
   let nextReviewProjectNum = 102
   let nextDeliverableNum = 104
   let nextRenderNum = 1003
+
+  const buildVisionCandidateResponse = (cand: MockVisionReviewCandidate) => {
+    const rec = store.coreRecordings.find((r) => r.id === cand.recording_id && !r.is_deleted)
+    const proj = cand.project_id ? store.coreProjects.find((p) => p.id === cand.project_id) : undefined
+    const del = cand.deliverable_id ? store.coreDeliverables.find((d) => d.id === cand.deliverable_id) : undefined
+    return {
+      ...cand,
+      recording: rec ? buildCoreRecordingSummary(rec) : null,
+      project: proj ? { id: proj.id, name: proj.name, status: proj.status } : null,
+      deliverable: del
+        ? {
+            id: del.id,
+            project_id: del.project_id,
+            title: del.title,
+            deliverable_type: del.deliverable_type,
+            lifecycle: del.lifecycle,
+          }
+        : null,
+    }
+  }
+
+  const executeMockAnnotationSave = (
+    cand: MockVisionReviewCandidate,
+    body: Record<string, unknown>,
+    res: MockResponse,
+  ) => {
+    const expectedSha =
+      body.expected_sha256 === null || body.expected_sha256 === undefined
+        ? null
+        : typeof body.expected_sha256 === 'string'
+          ? body.expected_sha256
+          : ''
+    if (expectedSha !== cand.current_sha256) {
+      return sendJson(res, 409, {
+        code: 'conflict',
+        detail: 'Annotation version mismatch. Reload latest state before saving.',
+        current_sha256: cand.current_sha256,
+        current_revision_number: cand.current_revision_number,
+        expected_sha256: expectedSha,
+      })
+    }
+
+    const reviewStatus = (typeof body.review_status === 'string' ? body.review_status : 'in_review') as MockVisionReviewStatus
+    if (!VALID_VR_STATUSES.has(reviewStatus)) {
+      return sendJson(res, 422, { code: 'validation_error', detail: `Invalid review_status: ${reviewStatus}` })
+    }
+    const decision = (typeof body.decision === 'string' ? body.decision : 'candidate') as MockVisionReviewDecision
+    if (!VALID_VR_DECISIONS.has(decision)) {
+      return sendJson(res, 422, { code: 'validation_error', detail: `Invalid decision: ${decision}` })
+    }
+    const timestampMode: MockTimestampMode = body.timestamp_mode === 'clip' ? 'clip' : 'source'
+    if (body.timestamp_mode !== undefined && body.timestamp_mode !== 'source' && body.timestamp_mode !== 'clip') {
+      return sendJson(res, 422, { code: 'validation_error', detail: 'timestamp_mode must be source or clip.' })
+    }
+
+    const rawSegments = Array.isArray(body.segments) ? body.segments : []
+    const segments: MockAnnotationSegment[] = []
+    for (const item of rawSegments) {
+      if (!item || typeof item !== 'object') {
+        return sendJson(res, 422, { code: 'validation_error', detail: 'Each segment must be an object.' })
+      }
+      const s = item as Record<string, unknown>
+      const segId = typeof s.segment_id === 'string' ? s.segment_id.trim() : ''
+      if (!segId) {
+        return sendJson(res, 422, { code: 'validation_error', detail: 'segment_id is required.' })
+      }
+      const action = (typeof s.action === 'string' ? s.action : 'keep') as 'keep' | 'trim' | 'remove'
+      if (!VALID_SEGMENT_ACTIONS.has(action)) {
+        return sendJson(res, 422, { code: 'validation_error', detail: `Invalid segment action: ${action}` })
+      }
+      const startSeconds = Number(s.start_seconds)
+      const endSeconds = Number(s.end_seconds)
+      if (!Number.isFinite(startSeconds) || startSeconds < 0 || !Number.isFinite(endSeconds) || endSeconds < 0) {
+        return sendJson(res, 422, { code: 'validation_error', detail: 'Segment timestamps must be >= 0.' })
+      }
+      if (endSeconds < startSeconds) {
+        return sendJson(res, 422, {
+          code: 'validation_error',
+          detail: 'end_seconds must be greater than or equal to start_seconds.',
+        })
+      }
+      segments.push({
+        segment_id: segId,
+        action,
+        label: typeof s.label === 'string' ? s.label : '',
+        start_seconds: startSeconds,
+        end_seconds: endSeconds,
+        notes: typeof s.notes === 'string' ? s.notes : null,
+      })
+    }
+
+    const parentSha = cand.current_sha256
+    const nextRevision = cand.current_revision_number + 1
+    const savedAt = new Date().toISOString()
+    const summaryNote = typeof body.summary_note === 'string' ? body.summary_note.trim() || null : null
+    const notes = typeof body.notes === 'string' ? body.notes : null
+    const labels = Array.isArray(body.labels)
+      ? body.labels.filter((l): l is string => typeof l === 'string')
+      : []
+
+    const document: MockAnnotationDocument = {
+      schema_version: '1.0',
+      candidate_key: cand.candidate_key,
+      recording_id: cand.recording_id,
+      revision_number: nextRevision,
+      parent_sha256: parentSha,
+      review_status: reviewStatus,
+      decision,
+      timestamp_mode: timestampMode,
+      summary_note: summaryNote,
+      notes,
+      labels,
+      segments,
+      saved_at: savedAt,
+    }
+    const newSha = computeMockSha256(document)
+    const backupRel = parentSha ? `backups/${cand.candidate_key}-${parentSha.slice(0, 8)}.json` : null
+    const snapshotRel = `snapshots/${cand.candidate_key}-r${nextRevision}-${newSha.slice(0, 8)}.json`
+
+    store.visionAnnotations.set(cand.candidate_key, document)
+    store.visionRevisions.push({
+      id: nextVisionRevisionId++,
+      candidate_id: cand.id,
+      revision_number: nextRevision,
+      sha256: newSha,
+      parent_sha256: parentSha,
+      review_status: reviewStatus,
+      decision,
+      timestamp_mode: timestampMode,
+      annotation_json: document,
+      snapshot_rel_path: snapshotRel,
+      backup_rel_path: backupRel,
+      summary_note: summaryNote,
+      created_at: savedAt,
+    })
+
+    cand.review_status = reviewStatus
+    cand.decision = decision
+    cand.current_revision_number = nextRevision
+    cand.current_sha256 = newSha
+    cand.annotation_rel_path = `annotations/${cand.candidate_key}.json`
+    cand.updated_at = savedAt
+
+    const rec = store.coreRecordings.find((r) => r.id === cand.recording_id)
+    if (rec) {
+      if (reviewStatus === 'approved') rec.review_status = 'reviewed'
+      else if (reviewStatus === 'in_review') rec.review_status = 'in_review'
+      else if (reviewStatus === 'needs_revision') rec.review_status = 'flagged'
+    }
+
+    return sendJson(res, 200, {
+      candidate_key: cand.candidate_key,
+      recording_id: cand.recording_id,
+      revision_number: nextRevision,
+      sha256: newSha,
+      parent_sha256: parentSha,
+      review_status: reviewStatus,
+      decision,
+      backup_rel_path: backupRel,
+      snapshot_rel_path: snapshotRel,
+      annotation: document,
+      saved_at: savedAt,
+    })
+  }
+
+  const sendMockMediaResponse = (
+    req: MockRequest,
+    res: MockResponse,
+    method: string,
+    filename: string,
+    mediaType: string,
+    syntheticSize: number,
+  ) => {
+    res.setHeader('X-DeveloperHub-Api-Mode', 'mock')
+    if (mediaRootsConfigured <= 0) {
+      return sendJson(res, 503, {
+        code: 'volume_unavailable',
+        detail: 'No Vision Review media roots are configured.',
+      })
+    }
+    const rangeHeader = getHeaderValue(req, 'range')
+    const parsed = parseMockByteRange(rangeHeader, syntheticSize)
+    if ('error' in parsed) {
+      res.setHeader('Content-Range', `bytes */${syntheticSize}`)
+      return sendJson(res, 416, {
+        code: 'range_not_satisfiable',
+        detail: parsed.error,
+      })
+    }
+    res.statusCode = parsed.isPartial ? 206 : 200
+    res.setHeader('Accept-Ranges', 'bytes')
+    res.setHeader('Content-Type', mediaType)
+    res.setHeader('Content-Length', String(parsed.contentLength))
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`)
+    if (parsed.isPartial) {
+      res.setHeader('Content-Range', `bytes ${parsed.start}-${parsed.end}/${syntheticSize}`)
+    }
+    if (method === 'HEAD' || parsed.contentLength === 0) {
+      res.end()
+      return
+    }
+    res.end('M'.repeat(Math.min(parsed.contentLength, 64)))
+  }
 
   const buildCoreRecordingSummary = (rec: MockCoreRecording) => ({
     id: rec.id,
@@ -1475,7 +1720,7 @@ export function createMockApiHandler(): MockMiddleware {
     const recIds = Array.isArray(body.source_recording_ids)
       ? body.source_recording_ids.map((v) => Number(v)).filter((n) => Number.isFinite(n))
       : fallbackRecordingIds
-    const matchingCandidate = store.visionState.candidates.find((c) => recIds.includes(c.recording_id))
+    const matchingCandidate = store.visionCandidates.find((c) => recIds.includes(c.recording_id))
     return {
       id: `DEL-${nextDeliverableNum++}`,
       project_id: projectId,
@@ -1486,7 +1731,7 @@ export function createMockApiHandler(): MockMiddleware {
       primary_candidate_id:
         typeof body.primary_candidate_id === 'string' && body.primary_candidate_id
           ? body.primary_candidate_id
-          : matchingCandidate?.candidate_id ?? store.visionState.candidates[0]?.candidate_id ?? null,
+          : matchingCandidate?.candidate_key ?? store.visionCandidates[0]?.candidate_key ?? null,
       editing_instructions:
         typeof body.editing_instructions === 'string' ? body.editing_instructions.trim() : '',
       highlight_moment: typeof body.highlight_moment === 'string' ? body.highlight_moment.trim() : '',
@@ -2190,41 +2435,279 @@ export function createMockApiHandler(): MockMiddleware {
         return sendJson(res, 201, attempt)
       }
 
-      // Vision Review routes hosted under the single GameCut backend prefix
-      if (sub.startsWith('/api/vision-review/')) {
-        const vrSub = sub.slice('/api/vision-review'.length)
+      // Unified Vision Review routes: /api/gamecut/vision-review/*
+      if (sub.startsWith('/vision-review/')) {
+        const vrSub = sub.slice('/vision-review'.length)
+
         if (method === 'GET' && vrSub === '/state') {
-          return sendJson(res, 200, store.visionState)
+          res.setHeader('Cache-Control', 'no-store')
+          const projectIdParam = getQueryParam(queryString, 'project_id')
+          const recordingIdParam = getQueryParam(queryString, 'recording_id')
+          const projectId = projectIdParam ? Number(projectIdParam) : null
+          const recordingId = recordingIdParam ? Number(recordingIdParam) : null
+
+          const filtered = store.visionCandidates.filter((c) => {
+            if (projectId !== null && c.project_id !== projectId) return false
+            if (recordingId !== null && c.recording_id !== recordingId) return false
+            return true
+          })
+          const statusCounts: Record<string, number> = {}
+          for (const c of filtered) {
+            statusCounts[c.review_status] = (statusCounts[c.review_status] ?? 0) + 1
+          }
+          const recordings = store.coreRecordings
+            .filter((r) => !r.is_deleted && (recordingId === null || r.id === recordingId))
+            .map((r) => buildCoreRecordingSummary(r))
+
+          return sendJson(res, 200, {
+            candidates: filtered.map((c) => buildVisionCandidateResponse(c)),
+            recordings,
+            status_counts: statusCounts,
+            total_candidates: filtered.length,
+            media_roots_configured: mediaRootsConfigured,
+          })
         }
-        if (method === 'PUT' && vrSub === '/annotations') {
-          const body = await readJson(req)
-          if (body.expected_sha256 !== store.visionState.sha256) {
-            return sendJson(res, 409, {
-              error: 'Annotation file changed outside this session (mock conflict).',
+
+        if (vrSub === '/candidates') {
+          if (method === 'GET') {
+            const recordingIdParam = getQueryParam(queryString, 'recording_id')
+            const projectIdParam = getQueryParam(queryString, 'project_id')
+            const deliverableIdParam = getQueryParam(queryString, 'deliverable_id')
+            const reviewStatusParam = getQueryParam(queryString, 'review_status')
+            const decisionParam = getQueryParam(queryString, 'decision')
+            const searchParam = getQueryParam(queryString, 'search')?.trim().toLowerCase() ?? ''
+            const limit = Math.min(Math.max(Number(getQueryParam(queryString, 'limit') ?? 50) || 50, 1), 200)
+            const offset = Math.max(Number(getQueryParam(queryString, 'offset') ?? 0) || 0, 0)
+
+            const filtered = store.visionCandidates.filter((c) => {
+              if (recordingIdParam && c.recording_id !== Number(recordingIdParam)) return false
+              if (projectIdParam && c.project_id !== Number(projectIdParam)) return false
+              if (deliverableIdParam && c.deliverable_id !== Number(deliverableIdParam)) return false
+              if (reviewStatusParam && c.review_status !== reviewStatusParam) return false
+              if (decisionParam && c.decision !== decisionParam) return false
+              if (
+                searchParam &&
+                !c.candidate_key.toLowerCase().includes(searchParam) &&
+                !c.title.toLowerCase().includes(searchParam)
+              ) {
+                return false
+              }
+              return true
+            })
+            return sendJson(res, 200, {
+              items: filtered.slice(offset, offset + limit).map((c) => buildVisionCandidateResponse(c)),
+              total: filtered.length,
+              limit,
+              offset,
             })
           }
-          const candidateId = typeof body.candidate_id === 'string' ? body.candidate_id : ''
-          const candidate = store.visionState.candidates.find((c) => c.candidate_id === candidateId)
-          if (!candidate) {
-            return sendJson(res, 404, { error: `Candidate not found: ${candidateId}` })
+
+          if (method === 'POST') {
+            const body = await readJson(req)
+            const key = typeof body.candidate_key === 'string' ? body.candidate_key.trim() : ''
+            if (!SAFE_CANDIDATE_KEY_RE.test(key)) {
+              return sendJson(res, 422, { code: 'validation_error', detail: 'Invalid candidate_key.' })
+            }
+            if (store.visionCandidates.some((c) => c.candidate_key === key)) {
+              return sendJson(res, 409, {
+                code: 'conflict',
+                detail: `Vision Review candidate '${key}' already exists.`,
+              })
+            }
+            const recordingId = Number(body.recording_id)
+            if (!store.coreRecordings.some((r) => r.id === recordingId && !r.is_deleted)) {
+              return sendJson(res, 404, { code: 'not_found', detail: `Recording ${recordingId} not found.` })
+            }
+            const start = body.source_start_seconds !== null && body.source_start_seconds !== undefined ? Number(body.source_start_seconds) : null
+            const end = body.source_end_seconds !== null && body.source_end_seconds !== undefined ? Number(body.source_end_seconds) : null
+            if (start !== null && end !== null && end < start) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: 'source_end_seconds must be greater than or equal to source_start_seconds.',
+              })
+            }
+            const now = new Date().toISOString()
+            const created: MockVisionReviewCandidate = {
+              id: nextVisionCandidateId++,
+              candidate_key: key,
+              recording_id: recordingId,
+              project_id: typeof body.project_id === 'number' ? body.project_id : null,
+              deliverable_id: typeof body.deliverable_id === 'number' ? body.deliverable_id : null,
+              gameplay_event_id: typeof body.gameplay_event_id === 'number' ? body.gameplay_event_id : null,
+              title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : key,
+              summary: typeof body.summary === 'string' ? body.summary : null,
+              review_status:
+                typeof body.review_status === 'string' && VALID_VR_STATUSES.has(body.review_status as MockVisionReviewStatus)
+                  ? (body.review_status as MockVisionReviewStatus)
+                  : 'pending',
+              decision:
+                typeof body.decision === 'string' && VALID_VR_DECISIONS.has(body.decision as MockVisionReviewDecision)
+                  ? (body.decision as MockVisionReviewDecision)
+                  : 'candidate',
+              source_start_seconds: start,
+              source_end_seconds: end,
+              review_clip_rel_path: typeof body.review_clip_rel_path === 'string' ? body.review_clip_rel_path : null,
+              thumbnail_rel_path: typeof body.thumbnail_rel_path === 'string' ? body.thumbnail_rel_path : null,
+              current_revision_number: 0,
+              current_sha256: null,
+              annotation_rel_path: null,
+              created_at: now,
+              updated_at: now,
+            }
+            store.visionCandidates.push(created)
+            return sendJson(res, 201, buildVisionCandidateResponse(created))
           }
-          if (body.candidate && typeof body.candidate === 'object') {
-            candidate.annotation = body.candidate as VisionCandidate['annotation']
+        }
+
+        if (method === 'PUT' && vrSub === '/annotations') {
+          const body = await readJson(req)
+          const key = typeof body.candidate_key === 'string' ? body.candidate_key.trim() : ''
+          const cand = store.visionCandidates.find((c) => c.candidate_key === key)
+          if (!cand) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Vision Review candidate '${key}' not found.` })
           }
-          visionRevision += 1
-          store.visionState.sha256 = `mock-rev-${visionRevision}`
-          return sendJson(res, 200, {
-            candidate: candidate.annotation,
-            sha256: store.visionState.sha256,
-            backup_path: `in-memory://mock-backup-${visionRevision}.json`,
-          })
+          return executeMockAnnotationSave(cand, body, res)
         }
-        if (method === 'GET' && vrSub.startsWith('/media/')) {
-          return sendJson(res, 404, {
-            error: 'Mock video media is not available in AI Studio preview mode.',
-          })
+
+        const candAnnotationsMatch = vrSub.match(/^\/candidates\/([^/]+)\/annotations$/)
+        if (candAnnotationsMatch) {
+          const key = decodeURIComponent(candAnnotationsMatch[1])
+          const cand = store.visionCandidates.find((c) => c.candidate_key === key)
+          if (!cand) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Vision Review candidate '${key}' not found.` })
+          }
+          if (method === 'GET') {
+            res.setHeader('Cache-Control', 'no-store')
+            const doc = store.visionAnnotations.get(key) ?? null
+            return sendJson(res, 200, {
+              candidate_key: cand.candidate_key,
+              recording_id: cand.recording_id,
+              revision_number: cand.current_revision_number,
+              sha256: cand.current_sha256,
+              review_status: cand.review_status,
+              decision: cand.decision,
+              annotation: doc,
+              annotation_rel_path: doc ? cand.annotation_rel_path : null,
+              persisted: doc !== null,
+            })
+          }
+          if (method === 'PUT') {
+            const body = await readJson(req)
+            return executeMockAnnotationSave(cand, body, res)
+          }
         }
-        return sendJson(res, 404, { error: `Mock Vision Review route not found: ${method} ${vrSub}` })
+
+        const candReopenMatch = vrSub.match(/^\/candidates\/([^/]+)\/reopen$/)
+        if (candReopenMatch && method === 'POST') {
+          const key = decodeURIComponent(candReopenMatch[1])
+          const cand = store.visionCandidates.find((c) => c.candidate_key === key)
+          if (!cand) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Vision Review candidate '${key}' not found.` })
+          }
+          const body = await readJson(req)
+          const existing = store.visionAnnotations.get(key)
+          return executeMockAnnotationSave(
+            cand,
+            {
+              expected_sha256: body.expected_sha256 ?? null,
+              review_status: 'in_review',
+              decision: existing?.decision ?? cand.decision,
+              timestamp_mode: existing?.timestamp_mode ?? 'source',
+              summary_note:
+                typeof body.summary_note === 'string' && body.summary_note.trim()
+                  ? body.summary_note.trim()
+                  : 'Reopened for review.',
+              notes: existing?.notes ?? null,
+              labels: existing?.labels ?? [],
+              segments: existing?.segments ?? [],
+            },
+            res,
+          )
+        }
+
+        const candRevDetailMatch = vrSub.match(/^\/candidates\/([^/]+)\/revisions\/(\d+)$/)
+        if (candRevDetailMatch && method === 'GET') {
+          const key = decodeURIComponent(candRevDetailMatch[1])
+          const revNum = Number(candRevDetailMatch[2])
+          const cand = store.visionCandidates.find((c) => c.candidate_key === key)
+          if (!cand) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Vision Review candidate '${key}' not found.` })
+          }
+          const rev = store.visionRevisions.find(
+            (r) => r.candidate_id === cand.id && r.revision_number === revNum,
+          )
+          if (!rev) {
+            return sendJson(res, 404, {
+              code: 'not_found',
+              detail: `Revision ${revNum} not found for candidate '${key}'.`,
+            })
+          }
+          return sendJson(res, 200, rev)
+        }
+
+        const candRevsMatch = vrSub.match(/^\/candidates\/([^/]+)\/revisions$/)
+        if (candRevsMatch && method === 'GET') {
+          const key = decodeURIComponent(candRevsMatch[1])
+          const cand = store.visionCandidates.find((c) => c.candidate_key === key)
+          if (!cand) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Vision Review candidate '${key}' not found.` })
+          }
+          const revs = store.visionRevisions
+            .filter((r) => r.candidate_id === cand.id)
+            .sort((a, b) => b.revision_number - a.revision_number)
+          return sendJson(res, 200, revs)
+        }
+
+        const candDetailMatch = vrSub.match(/^\/candidates\/([^/]+)$/)
+        if (candDetailMatch && method === 'GET') {
+          const key = decodeURIComponent(candDetailMatch[1])
+          const cand = store.visionCandidates.find((c) => c.candidate_key === key)
+          if (!cand) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Vision Review candidate '${key}' not found.` })
+          }
+          return sendJson(res, 200, buildVisionCandidateResponse(cand))
+        }
+
+        const recMediaMatch = vrSub.match(/^\/media\/recordings\/(\d+)$/)
+        if (recMediaMatch && (method === 'GET' || method === 'HEAD')) {
+          const recId = Number(recMediaMatch[1])
+          const rec = store.coreRecordings.find((r) => r.id === recId && !r.is_deleted)
+          if (!rec) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Recording ${recId} not found.` })
+          }
+          return sendMockMediaResponse(req, res, method, rec.filename, 'video/mp4', 1024)
+        }
+
+        const candMediaMatch = vrSub.match(/^\/media\/candidates\/([^/]+)\/(clip|thumbnail)$/)
+        if (candMediaMatch && (method === 'GET' || method === 'HEAD')) {
+          const key = decodeURIComponent(candMediaMatch[1])
+          const assetKind = candMediaMatch[2]
+          const cand = store.visionCandidates.find((c) => c.candidate_key === key)
+          if (!cand) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Vision Review candidate '${key}' not found.` })
+          }
+          if (assetKind === 'thumbnail') {
+            if (!cand.thumbnail_rel_path) {
+              return sendJson(res, 404, {
+                code: 'not_found',
+                detail: `Candidate '${key}' has no thumbnail configured.`,
+              })
+            }
+            return sendMockMediaResponse(req, res, method, `${key}.jpg`, 'image/jpeg', 256)
+          }
+          // Clip falls back to linked recording when review_clip_rel_path is null.
+          const rec = store.coreRecordings.find((r) => r.id === cand.recording_id && !r.is_deleted)
+          if (!cand.review_clip_rel_path && !rec) {
+            return sendJson(res, 404, { code: 'not_found', detail: `No media available for candidate '${key}'.` })
+          }
+          const filename = cand.review_clip_rel_path ? `${key}.mp4` : rec!.filename
+          return sendMockMediaResponse(req, res, method, filename, 'video/mp4', 1024)
+        }
+
+        return sendJson(res, 404, {
+          code: 'not_found',
+          detail: `Mock Vision Review route not found: ${method} ${vrSub}`,
+        })
       }
 
       // Mock Review Projects, Deliverables, Revisions & Re-review
@@ -2355,7 +2838,7 @@ export function createMockApiHandler(): MockMiddleware {
           source_annotation_sha256:
             typeof body.source_annotation_sha256 === 'string'
               ? body.source_annotation_sha256
-              : store.visionState.sha256,
+              : 'mock-legacy-sha',
           summary_note:
             typeof body.summary_note === 'string' && body.summary_note.trim()
               ? body.summary_note.trim()

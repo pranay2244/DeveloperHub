@@ -1,31 +1,34 @@
 import { useEffect, useRef, useState } from 'react'
 import { Pause, Play, Scissors } from 'lucide-react'
 import { SegmentedControl } from '../../components/ui/UiPrimitives'
-import { formatSeconds, resolveVisionMediaUrl } from '../../services/visionReviewApi'
+import { isSafeMediaUrl } from '../../services/visionReviewAdapter'
+import { formatSeconds, visionReviewApi } from '../../services/visionReviewApi'
 import type {
-  SegmentDecision,
+  BackendAnnotationSegment,
+  CandidateView,
+  MediaProbeResult,
   TimestampMode,
-  VisionCandidate,
-  VisionEvent,
 } from '../../types/visionReview'
+
+type MediaSourceMode = 'clip' | 'recording'
 
 export function ClipTimeline({
   candidate,
-  events,
-  decisions,
-  selectedEventId,
+  segments,
+  selectedSegmentId,
   timestampMode,
+  mediaRootsConfigured,
   onTimestampModeChange,
-  onSelectEvent,
+  onSelectSegment,
   onSplitAtTime,
 }: {
-  candidate: VisionCandidate
-  events: VisionEvent[]
-  decisions: Record<string, SegmentDecision>
-  selectedEventId: string | null
+  candidate: CandidateView
+  segments: BackendAnnotationSegment[]
+  selectedSegmentId: string | null
   timestampMode: TimestampMode
+  mediaRootsConfigured: number
   onTimestampModeChange: (next: TimestampMode) => void
-  onSelectEvent: (eventId: string) => void
+  onSelectSegment: (segmentId: string) => void
   onSplitAtTime: (sourceSeconds: number) => void
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
@@ -33,38 +36,71 @@ export function ClipTimeline({
   const isDraggingRef = useRef(false)
   const pendingSeekRef = useRef<number | null>(null)
 
+  const [sourceMode, setSourceMode] = useState<MediaSourceMode>(
+    candidate.has_dedicated_clip ? 'clip' : 'recording',
+  )
   const [isPlaying, setIsPlaying] = useState(false)
   const [isDragging, setIsDragging] = useState(false)
   const [mediaError, setMediaError] = useState(false)
-  const [playheadSource, setPlayheadSource] = useState(candidate.source_interval.start_seconds)
+  const [probe, setProbe] = useState<MediaProbeResult | null>(null)
+  const [playheadSource, setPlayheadSource] = useState(candidate.window_start_seconds)
 
-  const windowStart = candidate.source_interval.start_seconds
-  const windowEnd = candidate.source_interval.end_seconds_exclusive
+  const windowStart = candidate.window_start_seconds
+  const maxSegmentEnd = segments.reduce((max, seg) => Math.max(max, seg.end_seconds), windowStart)
+  const windowEnd =
+    candidate.window_end_seconds !== null && candidate.window_end_seconds > windowStart
+      ? Math.max(candidate.window_end_seconds, maxSegmentEnd)
+      : Math.max(windowStart + 60, maxSegmentEnd)
   const windowDuration = Math.max(0.1, windowEnd - windowStart)
-  const offset = candidate.review_clip_offset_seconds
-  const mediaUrl = resolveVisionMediaUrl(candidate.review_clip_url)
+
+  const usingDedicatedClip = sourceMode === 'clip' && candidate.has_dedicated_clip
+  const offset = usingDedicatedClip ? candidate.clip_offset_seconds : 0
+  const rawMediaUrl =
+    sourceMode === 'recording' ? candidate.recording_media_url : candidate.clip_url
+  const mediaUrl = isSafeMediaUrl(rawMediaUrl) ? rawMediaUrl : ''
+  const mediaRootsMissing = mediaRootsConfigured <= 0
+
+  useEffect(() => {
+    setSourceMode(candidate.has_dedicated_clip ? 'clip' : 'recording')
+  }, [candidate.candidate_key, candidate.has_dedicated_clip])
 
   useEffect(() => {
     isDraggingRef.current = false
     setIsDragging(false)
     setIsPlaying(false)
     setMediaError(false)
+    setProbe(null)
     pendingSeekRef.current = null
-    setPlayheadSource(candidate.source_interval.start_seconds)
-  }, [candidate.candidate_id, candidate.source_interval.start_seconds])
+    setPlayheadSource(candidate.window_start_seconds)
+  }, [candidate.candidate_key, candidate.window_start_seconds, mediaUrl])
+
+  useEffect(() => {
+    if (!mediaUrl || mediaRootsMissing) return
+    let cancelled = false
+    void visionReviewApi.probeMedia(mediaUrl).then((result) => {
+      if (cancelled) return
+      setProbe(result)
+      if (!result.ok) {
+        setMediaError(true)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [mediaUrl, mediaRootsMissing])
 
   const clampSource = (sourceSeconds: number) =>
     Math.max(windowStart, Math.min(windowEnd, sourceSeconds))
 
   const applyVideoTime = (sourceSeconds: number) => {
     const video = videoRef.current
-    if (!video || mediaError) return
-    const clipTime = Math.max(0, sourceSeconds - offset)
+    if (!video || mediaError || mediaRootsMissing) return
+    const playerTime = Math.max(0, sourceSeconds - offset)
     if (video.readyState >= 1) {
-      video.currentTime = clipTime
+      video.currentTime = playerTime
       pendingSeekRef.current = null
     } else {
-      pendingSeekRef.current = clipTime
+      pendingSeekRef.current = playerTime
     }
   }
 
@@ -120,7 +156,7 @@ export function ClipTimeline({
 
   const handleTogglePlay = () => {
     const video = videoRef.current
-    if (!video || mediaError) return
+    if (!video || mediaError || mediaRootsMissing) return
     if (video.paused) {
       void video.play().catch(() => setIsPlaying(false))
     } else {
@@ -134,16 +170,40 @@ export function ClipTimeline({
   )
 
   const displayStart =
-    timestampMode === 'clip_local' ? Math.max(0, windowStart - offset) : windowStart
+    timestampMode === 'clip' ? Math.max(0, windowStart - candidate.clip_offset_seconds) : windowStart
   const displayEnd =
-    timestampMode === 'clip_local' ? Math.max(0, windowEnd - offset) : windowEnd
+    timestampMode === 'clip' ? Math.max(0, windowEnd - candidate.clip_offset_seconds) : windowEnd
   const displayPlayhead =
-    timestampMode === 'clip_local' ? Math.max(0, playheadSource - offset) : playheadSource
+    timestampMode === 'clip' ? Math.max(0, playheadSource - candidate.clip_offset_seconds) : playheadSource
+
+  const playerDisabled = mediaRootsMissing || mediaError || !mediaUrl
 
   return (
     <div className="vr-media-col">
+      <div className="vr-media-switch">
+        <SegmentedControl<MediaSourceMode>
+          ariaLabel="Media stream source"
+          compact
+          value={sourceMode}
+          onChange={setSourceMode}
+          options={[
+            { value: 'clip', label: candidate.has_dedicated_clip ? 'Candidate clip' : 'Clip (recording)' },
+            { value: 'recording', label: 'Source recording' },
+          ]}
+        />
+        <span className="vr-media-status">
+          {mediaRootsMissing
+            ? 'Media roots not configured on backend'
+            : probe
+              ? probe.message
+              : mediaUrl
+                ? 'Checking stream availability...'
+                : 'No safe media endpoint available'}
+        </span>
+      </div>
+
       <div className="vr-player-frame">
-        {!mediaError && mediaUrl ? (
+        {!playerDisabled ? (
           <video
             ref={videoRef}
             key={mediaUrl}
@@ -156,16 +216,21 @@ export function ClipTimeline({
                 event.currentTarget.currentTime = pendingSeekRef.current
                 pendingSeekRef.current = null
               } else {
-                const startClip = Math.max(0, windowStart - offset)
-                if (Math.abs(event.currentTarget.currentTime - startClip) > 0.1) {
-                  event.currentTarget.currentTime = startClip
+                const initialTime = Math.max(0, windowStart - offset)
+                if (Math.abs(event.currentTarget.currentTime - initialTime) > 0.1) {
+                  event.currentTarget.currentTime = initialTime
                 }
               }
             }}
             onPlay={() => setIsPlaying(true)}
             onPause={() => setIsPlaying(false)}
             onEnded={() => setIsPlaying(false)}
-            onError={() => setMediaError(true)}
+            onError={() => {
+              setMediaError(true)
+              if (!probe && mediaUrl) {
+                void visionReviewApi.probeMedia(mediaUrl).then(setProbe)
+              }
+            }}
             onTimeUpdate={(event) => {
               if (isDraggingRef.current) return
               setPlayheadSource(clampSource(event.currentTarget.currentTime + offset))
@@ -177,12 +242,18 @@ export function ClipTimeline({
           />
         ) : (
           <div className="vr-player-fallback">
-            <strong>Video stream unavailable in this environment</strong>
+            <strong>
+              {mediaRootsMissing
+                ? 'Media roots are not configured'
+                : 'Video stream unavailable'}
+            </strong>
             <span>
-              In local mode, GameCut serves the clip from{' '}
-              <code>{mediaUrl || 'media endpoint'}</code>. Drag or scroll the timeline below to
-              scrub and edit segments.
+              {mediaRootsMissing
+                ? 'Configure approved media roots on the DeveloperHub backend to stream clips and enable Range seeking. Segment editing and saving remain active below.'
+                : probe?.message ||
+                  'The backend media endpoint could not stream this asset. Segment editing and saving remain active below.'}
             </span>
+            {mediaUrl ? <code>{mediaUrl}</code> : null}
           </div>
         )}
       </div>
@@ -193,7 +264,7 @@ export function ClipTimeline({
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              disabled={mediaError || !mediaUrl}
+              disabled={playerDisabled}
               onClick={handleTogglePlay}
             >
               {isPlaying ? <Pause size={13} /> : <Play size={13} />}
@@ -220,7 +291,7 @@ export function ClipTimeline({
               onChange={onTimestampModeChange}
               options={[
                 { value: 'source', label: 'Source' },
-                { value: 'clip_local', label: 'Clip-local' },
+                { value: 'clip', label: 'Clip' },
               ]}
             />
           </div>
@@ -256,29 +327,29 @@ export function ClipTimeline({
             }
           }}
         >
-          {events.map((ev) => {
-            const s = ev.source_relative_start_seconds
-            const e = ev.source_relative_end_seconds
-            if (s === null || e === null || e <= s) return null
-            const leftPct = Math.max(0, ((s - windowStart) / windowDuration) * 100)
-            const widthPct = Math.max(1.5, Math.min(100 - leftPct, ((e - s) / windowDuration) * 100))
-            const decision = decisions[ev.event_id] ?? 'keep'
-            const isSelected = ev.event_id === selectedEventId
+          {segments.map((seg) => {
+            if (seg.end_seconds <= seg.start_seconds) return null
+            const leftPct = Math.max(0, ((seg.start_seconds - windowStart) / windowDuration) * 100)
+            const widthPct = Math.max(
+              1.5,
+              Math.min(100 - leftPct, ((seg.end_seconds - seg.start_seconds) / windowDuration) * 100),
+            )
+            const isSelected = seg.segment_id === selectedSegmentId
 
             return (
               <button
-                key={ev.event_id}
+                key={seg.segment_id}
                 type="button"
-                className={`vr-timeline-seg seg-${decision}${isSelected ? ' selected' : ''}`}
+                className={`vr-timeline-seg seg-${seg.action}${isSelected ? ' selected' : ''}`}
                 style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                title={`${ev.event_label || ev.event_id} (${decision})`}
+                title={`${seg.label || seg.segment_id} (${seg.action})`}
                 onClick={(event) => {
                   event.stopPropagation()
-                  onSelectEvent(ev.event_id)
-                  seekSourceSeconds(s)
+                  onSelectSegment(seg.segment_id)
+                  seekSourceSeconds(seg.start_seconds)
                 }}
               >
-                <span>{ev.event_label || ev.event_id}</span>
+                <span>{seg.label || seg.segment_id}</span>
               </button>
             )
           })}
@@ -288,8 +359,8 @@ export function ClipTimeline({
         <div className="vr-timeline-axis tabular">
           <span>{formatSeconds(displayStart)}</span>
           <span className="vr-axis-hint">
-            {timestampMode === 'clip_local'
-              ? `Clip-local (offset ${formatSeconds(offset)})`
+            {timestampMode === 'clip'
+              ? `Clip clock (offset ${formatSeconds(candidate.clip_offset_seconds)})`
               : 'Source clock'}{' '}
             · Drag or scroll to scrub
           </span>

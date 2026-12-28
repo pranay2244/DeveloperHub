@@ -20,6 +20,7 @@ export interface ApiErrorOptions {
   code?: string
   detail?: ApiErrorDetail
   errors?: string[]
+  data?: Record<string, unknown>
 }
 
 export class ApiError extends Error {
@@ -27,6 +28,7 @@ export class ApiError extends Error {
   code?: string
   detail?: ApiErrorDetail
   errors?: string[]
+  data?: Record<string, unknown>
 
   constructor(status: number, message: string, options?: ApiErrorOptions) {
     super(message)
@@ -35,6 +37,7 @@ export class ApiError extends Error {
     this.code = options?.code
     this.detail = options?.detail
     this.errors = options?.errors
+    this.data = options?.data
   }
 }
 
@@ -83,6 +86,7 @@ async function buildApiError(response: Response): Promise<ApiError> {
   let code: string | undefined
   let detail: ApiErrorDetail | undefined
   let errors: string[] | undefined
+  let data: Record<string, unknown> | undefined
 
   try {
     const payload = (await response.json()) as {
@@ -90,6 +94,9 @@ async function buildApiError(response: Response): Promise<ApiError> {
       detail?: unknown
       error?: unknown
       errors?: unknown
+    }
+    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      data = payload as Record<string, unknown>
     }
     if (typeof payload.code === 'string' && payload.code.trim()) {
       code = payload.code.trim()
@@ -118,7 +125,7 @@ async function buildApiError(response: Response): Promise<ApiError> {
     // Keep status fallback message
   }
 
-  return new ApiError(response.status, message, { code, detail, errors })
+  return new ApiError(response.status, message, { code, detail, errors, data })
 }
 
 const inFlightGetRequests = new Map<string, Promise<unknown>>()

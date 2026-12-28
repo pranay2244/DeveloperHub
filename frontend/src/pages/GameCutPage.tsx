@@ -24,7 +24,6 @@ import type {
   ReviewProject,
   YouTubeVisibility,
 } from '../types/production'
-import type { EditPlanJson } from '../types/visionReview'
 import {
   ProductionsCoreView,
   ProjectDetailModal,
@@ -221,32 +220,6 @@ export function GameCutPage({
     await loadProductionData()
   }
 
-  const handleSaveRevision = async (
-    projectId: string,
-    deliverableId: string,
-    input: {
-      plan: EditPlanJson
-      source_annotation_sha256: string
-      summary_note?: string
-      approve: boolean
-    },
-  ) => {
-    await productionApi.saveRevision(projectId, deliverableId, input)
-    await loadProductionData()
-  }
-
-  const handleReopenDeliverable = async (projectId: string, deliverableId: string) => {
-    const reopened = await productionApi.reopenForReview(projectId, deliverableId)
-    await loadProductionData()
-    onNavigate({
-      section: 'service',
-      service: 'gamecut',
-      view: 'vision-review',
-      candidateId: reopened.primary_candidate_id ?? undefined,
-      projectId,
-      deliverableId,
-    })
-  }
 
   const handleTriggerRender = async (input: {
     project_id: string
@@ -325,16 +298,6 @@ export function GameCutPage({
     await loadProductionData()
   }
 
-  const openDeliverableInStudio = (project: ReviewProject, deliverable: ReviewDeliverable) => {
-    onNavigate({
-      section: 'service',
-      service: 'gamecut',
-      view: 'vision-review',
-      candidateId: deliverable.primary_candidate_id ?? undefined,
-      projectId: project.id,
-      deliverableId: deliverable.id,
-    })
-  }
 
   const renderPublishingModal = publishingTarget ? (
     <PublishingWizardModal
@@ -671,7 +634,6 @@ export function GameCutPage({
           onCreateProject={handleCreateProject}
           onAddDeliverable={handleAddDeliverable}
           onToggleDeliverableDone={handleToggleDeliverableDone}
-          onSaveRevision={handleSaveRevision}
           onPrepareUpload={(project, deliverable) => setPublishingTarget({ project, deliverable })}
           onSelectTarget={(target) =>
             onNavigate({
@@ -692,13 +654,15 @@ export function GameCutPage({
   if (view === 'review-history') {
     return (
       <ReviewHistoryView
-        projects={reviewProjects}
-        recordings={recordings}
-        renders={renders}
         isMockMode={isMockMode}
-        pendingBackend={projectsPending}
-        onReopenDeliverable={handleReopenDeliverable}
-        onOpenDeliverable={openDeliverableInStudio}
+        onOpenCandidate={(candidateKey) =>
+          onNavigate({
+            section: 'service',
+            service: 'gamecut',
+            view: 'vision-review',
+            candidateId: candidateKey,
+          })
+        }
       />
     )
   }

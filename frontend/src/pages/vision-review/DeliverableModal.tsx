@@ -7,7 +7,7 @@ import type {
   DeliverableType,
   ReviewProject,
 } from '../../types/production'
-import type { VisionCandidate } from '../../types/visionReview'
+import type { CandidateView } from '../../types/visionReview'
 
 export function DeliverableModal({
   project,
@@ -19,7 +19,7 @@ export function DeliverableModal({
 }: {
   project: ReviewProject
   recordings: Recording[]
-  candidates: VisionCandidate[]
+  candidates: CandidateView[]
   initialType?: DeliverableType
   onClose: () => void
   onSave: (input: CreateDeliverableInput) => Promise<void>
@@ -65,7 +65,7 @@ export function DeliverableModal({
         title: title.trim(),
         description: description.trim(),
         source_recording_ids: selectedRecIds,
-        primary_candidate_id: matchedCandidate?.candidate_id ?? null,
+        primary_candidate_id: matchedCandidate?.candidate_key ?? null,
         editing_instructions: editingInstructions.trim(),
         highlight_moment: type === 'short' ? highlightMoment.trim() : '',
         target_duration_seconds: targetDuration ? Number(targetDuration) : null,

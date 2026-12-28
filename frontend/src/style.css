@@ -1844,22 +1844,138 @@ code {
   color: var(--text-secondary);
 }
 
-.vr-status-provisional {
+.vr-status-provisional,
+.vr-status-pending {
   color: var(--warn);
 }
 
-.vr-status-reviewed {
+.vr-status-reviewed,
+.vr-status-in_review {
   color: var(--codeacademy);
 }
 
-.vr-status-verified {
+.vr-status-verified,
+.vr-status-approved {
   color: var(--ok);
+}
+
+.vr-status-rejected {
+  color: var(--danger);
+}
+
+.vr-status-needs_revision {
+  color: var(--gamecut);
 }
 
 .vr-draft-flag {
   font-size: 10px;
   font-weight: 500;
   color: var(--gamecut);
+}
+
+.vr-labels-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.vr-label-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.vr-label-chip-remove {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 0;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.vr-label-chip-remove:hover {
+  color: var(--danger);
+}
+
+.vr-label-input-row {
+  display: flex;
+  gap: 6px;
+}
+
+.vr-label-input-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.vr-rev-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vr-rev-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  text-align: left;
+  cursor: pointer;
+}
+
+.vr-rev-row:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-raised);
+}
+
+.vr-rev-row.selected {
+  border-color: var(--gamecut-border);
+  background: var(--surface-raised);
+}
+
+.vr-rev-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.vr-rev-meta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.vr-media-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vr-media-status {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.vr-conflict-meta {
+  display: block;
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-secondary);
 }
 
 /* Vision Review Studio */

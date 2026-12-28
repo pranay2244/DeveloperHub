@@ -1,87 +1,162 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, RotateCcw, Search } from 'lucide-react'
 import { PageHeader } from '../../components/layout/PageHeader'
 import { CustomSelect } from '../../components/ui/SelectControls'
 import { EmptyState, Panel } from '../../components/ui/UiPrimitives'
-import { LIFECYCLE_LABELS, getLifecycleTone, formatBytes } from '../../services/productionApi'
-import type { Recording } from '../../types/domain'
-import type { RenderJob, ReviewDeliverable, ReviewProject } from '../../types/production'
+import {
+  DECISION_LABELS,
+  REVIEW_STATUS_LABELS,
+  REVIEW_STATUS_OPTIONS,
+  isReopenableStatus,
+} from '../../services/visionReviewAdapter'
+import { visionReviewApi } from '../../services/visionReviewApi'
+import type {
+  BackendVisionReviewRevision,
+  CandidateView,
+} from '../../types/visionReview'
 
 export function ReviewHistoryView({
-  projects,
-  recordings,
-  renders,
   isMockMode,
-  pendingBackend,
-  onReopenDeliverable,
-  onOpenDeliverable,
+  onOpenCandidate,
 }: {
-  projects: ReviewProject[]
-  recordings: Recording[]
-  renders: RenderJob[]
   isMockMode: boolean
-  pendingBackend: boolean
-  onReopenDeliverable: (projectId: string, deliverableId: string) => Promise<void>
-  onOpenDeliverable: (project: ReviewProject, deliverable: ReviewDeliverable) => void
+  onOpenCandidate: (candidateKey: string) => void
 }) {
+  const [candidates, setCandidates] = useState<CandidateView[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const [search, setSearch] = useState('')
-  const [lifecycleFilter, setLifecycleFilter] = useState('all')
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
-  const [reopeningId, setReopeningId] = useState<string | null>(null)
+  const [statusFilter, setStatusFilter] = useState('all')
+  const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({})
+  const [revisionsByKey, setRevisionsByKey] = useState<Record<string, BackendVisionReviewRevision[]>>(
+    {},
+  )
+  const [loadingRevKey, setLoadingRevKey] = useState<string | null>(null)
+  const [selectedDetail, setSelectedDetail] = useState<Record<string, BackendVisionReviewRevision>>(
+    {},
+  )
+  const [reopeningKey, setReopeningKey] = useState<string | null>(null)
+  const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
 
-  const recordingMap = useMemo(() => {
-    const map = new Map<number, Recording>()
-    for (const r of recordings) map.set(r.id, r)
-    return map
-  }, [recordings])
-
-  const renderById = useMemo(() => {
-    const map = new Map<string, RenderJob>()
-    for (const job of renders) map.set(job.id, job)
-    return map
-  }, [renders])
-
-  const entries = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    const rows: Array<{ project: ReviewProject; deliverable: ReviewDeliverable }> = []
-    for (const project of projects) {
-      for (const deliverable of project.deliverables) {
-        if (lifecycleFilter !== 'all' && deliverable.lifecycle !== lifecycleFilter) continue
-        if (q) {
-          const recNames = deliverable.source_recording_ids
-            .map((id) => recordingMap.get(id)?.filename ?? '')
-            .join(' ')
-          const haystack = `${project.title} ${deliverable.title} ${deliverable.type} ${recNames}`.toLowerCase()
-          if (!haystack.includes(q)) continue
-        }
-        rows.push({ project, deliverable })
-      }
+  const loadCandidates = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const state = await visionReviewApi.getState()
+      setCandidates(state.candidates)
+    } catch (err) {
+      setCandidates([])
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
     }
-    return rows
-  }, [projects, lifecycleFilter, search, recordingMap])
+  }, [])
 
-  const toggleExpand = (id: string) => {
-    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))
+  useEffect(() => {
+    void loadCandidates()
+  }, [loadCandidates])
+
+  const loadRevisions = async (candidateKey: string) => {
+    setLoadingRevKey(candidateKey)
+    try {
+      const list = await visionReviewApi.listRevisions(candidateKey)
+      setRevisionsByKey((prev) => ({ ...prev, [candidateKey]: list }))
+    } catch (err) {
+      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setLoadingRevKey(null)
+    }
   }
+
+  const toggleExpand = async (candidateKey: string) => {
+    const nextOpen = !expandedKeys[candidateKey]
+    setExpandedKeys((prev) => ({ ...prev, [candidateKey]: nextOpen }))
+    if (nextOpen && !revisionsByKey[candidateKey]) {
+      await loadRevisions(candidateKey)
+    }
+  }
+
+  const handleInspectRevision = async (candidateKey: string, revisionNumber: number) => {
+    try {
+      const detail = await visionReviewApi.getRevision(candidateKey, revisionNumber)
+      setSelectedDetail((prev) => ({ ...prev, [`${candidateKey}:${revisionNumber}`]: detail }))
+    } catch (err) {
+      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
+    }
+  }
+
+  const handleReopen = async (candidate: CandidateView) => {
+    setReopeningKey(candidate.candidate_key)
+    setFeedback(null)
+    try {
+      const result = await visionReviewApi.reopenCandidate(candidate.candidate_key, {
+        expected_sha256: candidate.current_sha256,
+        summary_note: 'Reopened from Review History',
+      })
+      setFeedback({
+        kind: 'success',
+        text: `Reopened ${candidate.candidate_key} as revision ${result.revision_number}.`,
+      })
+      await loadCandidates()
+      await loadRevisions(candidate.candidate_key)
+      setExpandedKeys((prev) => ({ ...prev, [candidate.candidate_key]: true }))
+    } catch (err) {
+      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setReopeningKey(null)
+    }
+  }
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return candidates.filter((cand) => {
+      if (statusFilter !== 'all' && cand.review_status !== statusFilter) return false
+      if (!q) return true
+      const haystack = [
+        cand.candidate_key,
+        cand.title,
+        cand.recording_filename,
+        cand.project?.name ?? '',
+        cand.deliverable?.title ?? '',
+      ]
+        .join(' ')
+        .toLowerCase()
+      return haystack.includes(q)
+    })
+  }, [candidates, search, statusFilter])
 
   return (
     <div className="page-stack">
       <PageHeader
         title="Review History"
-        meta={
-          pendingBackend
-            ? 'Pending GameCut backend endpoints for review history and revisions'
-            : `${entries.length} deliverable records${isMockMode ? ' · Mock mode' : ''} · Historical approved plans are preserved on re-review`
+        meta={`${filtered.length} candidate ${filtered.length === 1 ? 'record' : 'records'}${isMockMode ? ' · Mock mode' : ''} · Immutable candidate-scoped annotation revisions`}
+        actions={
+          <button type="button" className="btn btn-secondary" onClick={() => void loadCandidates()}>
+            Refresh
+          </button>
         }
       />
 
-      {pendingBackend ? (
-        <div className="inline-notice" role="status">
-          <span>
-            Review Projects and history endpoints (<code>/api/review-projects</code>) are not yet
-            implemented on the connected GameCut backend. No mock data is substituted in real mode.
-            See <code>docs/gamecut-production-workflow.md</code>.
-          </span>
+      <div className="inline-notice" role="status">
+        <span>
+          Showing candidate-scoped revisions from{' '}
+          <code>/api/gamecut/vision-review/candidates/{'{candidate_key}'}/revisions</code>.
+          Deliverable-level revision history is not supported by the unified backend.
+        </span>
+      </div>
+
+      {error ? (
+        <div className="inline-notice notice-error" role="alert">
+          <span>{error}</span>
+        </div>
+      ) : null}
+
+      {feedback ? (
+        <div
+          className={`inline-notice${feedback.kind === 'error' ? ' notice-error' : ''}`}
+          role={feedback.kind === 'success' ? 'status' : 'alert'}
+        >
+          <span>{feedback.text}</span>
         </div>
       ) : null}
 
@@ -90,7 +165,7 @@ export function ReviewHistoryView({
           <label className="search-input">
             <Search size={14} />
             <input
-              placeholder="Search projects, deliverables, or recordings"
+              placeholder="Search candidate keys, titles, recordings, or projects"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />
@@ -98,147 +173,122 @@ export function ReviewHistoryView({
         </div>
         <div className="filter-control">
           <CustomSelect
-            id="history-lifecycle-filter"
-            ariaLabel="Filter history by lifecycle status"
+            id="history-status-filter"
+            ariaLabel="Filter history by review status"
             compact
             prefixLabel="Status:"
-            value={lifecycleFilter}
-            onChange={setLifecycleFilter}
-            options={[
-              { value: 'all', label: 'All statuses' },
-              { value: 'planned', label: 'Planned' },
-              { value: 'in_review', label: 'In Review' },
-              { value: 'done', label: 'Done' },
-              { value: 'rendering', label: 'Rendering' },
-              { value: 'ready_to_upload', label: 'Ready to Upload' },
-              { value: 'scheduled', label: 'Scheduled' },
-              { value: 'published', label: 'Published' },
-            ]}
+            value={statusFilter}
+            onChange={setStatusFilter}
+            options={[{ value: 'all', label: 'All statuses' }, ...REVIEW_STATUS_OPTIONS]}
           />
         </div>
       </div>
 
-      {entries.length ? (
+      {loading ? (
+        <Panel>
+          <p className="vr-note">Loading candidate review history...</p>
+        </Panel>
+      ) : filtered.length ? (
         <div className="gc-history-list">
-          {entries.map(({ project, deliverable }) => {
-            const expanded = Boolean(expandedIds[deliverable.id])
-            const latestRender = deliverable.latest_render_id
-              ? renderById.get(deliverable.latest_render_id)
-              : undefined
-            const sourceNames = deliverable.source_recording_ids
-              .map((id) => recordingMap.get(id)?.filename ?? `Recording #${id}`)
-              .join(', ')
-            const tone = getLifecycleTone(deliverable.lifecycle)
+          {filtered.map((candidate) => {
+            const expanded = Boolean(expandedKeys[candidate.candidate_key])
+            const revisions = revisionsByKey[candidate.candidate_key] ?? []
 
             return (
-              <Panel key={deliverable.id} flush>
+              <Panel key={candidate.candidate_key} flush>
                 <div className="gc-history-head">
                   <button
                     type="button"
                     className="gc-history-toggle"
-                    onClick={() => toggleExpand(deliverable.id)}
+                    onClick={() => void toggleExpand(candidate.candidate_key)}
                   >
                     {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                     <div className="gc-history-title-wrap">
                       <div className="gc-history-title-row">
-                        <span
-                          className={`gc-format-tag${deliverable.type === 'short' ? ' is-short' : ''}`}
-                        >
-                          {deliverable.type === 'short' ? '9:16 Short' : '16:9 Full'}
-                        </span>
-                        <strong>{deliverable.title}</strong>
+                        <span className="gc-format-tag">{candidate.candidate_key}</span>
+                        <strong>{candidate.title}</strong>
                       </div>
                       <span className="list-row-meta tabular">
-                        {project.title} · {sourceNames || 'No recordings'} · Rev{' '}
-                        {deliverable.active_revision_number} · {deliverable.revisions.length} saved{' '}
-                        {deliverable.revisions.length === 1 ? 'plan' : 'plans'}
+                        {candidate.recording_filename}
+                        {candidate.project ? ` · ${candidate.project.name}` : ''}
+                        {' · '}Rev {candidate.current_revision_number}
+                        {candidate.current_sha256
+                          ? ` · SHA ${candidate.current_sha256.slice(0, 10)}`
+                          : ''}
                       </span>
                     </div>
                   </button>
 
                   <div className="gc-history-meta-right">
-                    <span className={`gc-lifecycle gc-lc-${tone}`}>
-                      {LIFECYCLE_LABELS[deliverable.lifecycle]}
+                    <span className={`vr-status-text vr-status-${candidate.review_status}`}>
+                      {REVIEW_STATUS_LABELS[candidate.review_status]} ·{' '}
+                      {DECISION_LABELS[candidate.decision]}
                     </span>
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
-                      onClick={() => onOpenDeliverable(project, deliverable)}
+                      onClick={() => onOpenCandidate(candidate.candidate_key)}
                     >
                       Open
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      disabled={reopeningId === deliverable.id}
-                      onClick={async () => {
-                        setReopeningId(deliverable.id)
-                        try {
-                          await onReopenDeliverable(project.id, deliverable.id)
-                        } finally {
-                          setReopeningId(null)
-                        }
-                      }}
-                    >
-                      <RotateCcw size={12} /> Re-review
-                    </button>
+                    {isReopenableStatus(candidate.review_status) ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={reopeningKey === candidate.candidate_key}
+                        onClick={() => void handleReopen(candidate)}
+                      >
+                        <RotateCcw size={12} />{' '}
+                        {reopeningKey === candidate.candidate_key ? 'Reopening...' : 'Reopen'}
+                      </button>
+                    ) : null}
                   </div>
                 </div>
 
                 {expanded ? (
                   <div className="gc-history-body">
-                    <div className="gc-history-facts">
-                      <div>
-                        <span className="vr-subtle-label">Last reviewed</span>
-                        <p className="tabular">
-                          {deliverable.last_reviewed_at
-                            ? new Date(deliverable.last_reviewed_at).toLocaleString()
-                            : 'Not reviewed yet'}
-                        </p>
-                      </div>
-                      <div>
-                        <span className="vr-subtle-label">Render output</span>
-                        <p className="tabular">
-                          {latestRender
-                            ? latestRender.status === 'completed'
-                              ? `${latestRender.output_filename} (${latestRender.output_resolution || '—'}, ${formatBytes(latestRender.output_size_bytes)})`
-                              : `${latestRender.status}: ${latestRender.error_message || 'In progress'}`
-                            : 'No render job yet'}
-                        </p>
-                      </div>
-                      <div>
-                        <span className="vr-subtle-label">Publishing</span>
-                        <p className="tabular">
-                          {deliverable.publishing
-                            ? `${deliverable.lifecycle === 'published' ? 'Published' : 'Scheduled'} (${deliverable.publishing.visibility})${deliverable.publishing.scheduled_date ? ` · ${deliverable.publishing.scheduled_date}${deliverable.publishing.scheduled_time ? ` ${deliverable.publishing.scheduled_time}` : ''}` : ''}`
-                            : 'Not scheduled'}
-                        </p>
-                      </div>
-                    </div>
-
                     <div className="gc-revisions-wrap">
-                      <span className="vr-subtle-label">Edit-plan revision history</span>
-                      {deliverable.revisions.length ? (
-                        deliverable.revisions
-                          .slice()
-                          .reverse()
-                          .map((rev) => (
-                            <details key={rev.revision_id} className="vr-meta-disclosure">
+                      <span className="vr-subtle-label">Candidate annotation revisions</span>
+                      {loadingRevKey === candidate.candidate_key ? (
+                        <p className="vr-note">Loading revisions...</p>
+                      ) : revisions.length ? (
+                        revisions.map((rev) => {
+                          const detailKey = `${candidate.candidate_key}:${rev.revision_number}`
+                          const detail = selectedDetail[detailKey]
+                          return (
+                            <details
+                              key={rev.id}
+                              className="vr-meta-disclosure"
+                              onToggle={(event) => {
+                                if (event.currentTarget.open && !detail) {
+                                  void handleInspectRevision(
+                                    candidate.candidate_key,
+                                    rev.revision_number,
+                                  )
+                                }
+                              }}
+                            >
                               <summary className="tabular">
-                                Rev {rev.revision_number} · {rev.status} ·{' '}
-                                {new Date(rev.created_at).toLocaleString()} · {rev.summary_note}
+                                Rev {rev.revision_number} · {REVIEW_STATUS_LABELS[rev.review_status]} ·{' '}
+                                {DECISION_LABELS[rev.decision]} ·{' '}
+                                {new Date(rev.created_at).toLocaleString()}
+                                {rev.summary_note ? ` · ${rev.summary_note}` : ''}
                               </summary>
                               <div className="vr-disclosure-body">
                                 <pre className="vr-json-preview">
-                                  {JSON.stringify(rev.plan, null, 2)}
+                                  {JSON.stringify(
+                                    (detail ?? rev).annotation_json,
+                                    null,
+                                    2,
+                                  )}
                                 </pre>
                               </div>
                             </details>
-                          ))
+                          )
+                        })
                       ) : (
                         <p className="vr-note">
-                          No saved edit-plan revisions yet. Approve a plan inside Vision Review to
-                          record Revision {deliverable.active_revision_number}.
+                          No immutable annotation revisions saved for this candidate yet.
                         </p>
                       )}
                     </div>
@@ -251,8 +301,8 @@ export function ReviewHistoryView({
       ) : (
         <Panel>
           <EmptyState
-            title="No review history records"
-            description="Completed reviews, saved edit-plan revisions, renders, and scheduled deliverables remain accessible here."
+            title="No candidate history records"
+            description="Saved Vision Review candidate revisions will appear here."
           />
         </Panel>
       )}
