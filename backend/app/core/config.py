@@ -37,6 +37,15 @@ class Settings(BaseSettings):
     # Accepts comma-separated string or JSON array string (e.g. '["http://localhost:5173"]').
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
 
+    # Vision Review file storage (annotations, immutable revision snapshots, and backups).
+    # Leave blank to default dynamically to backend/data/vision_review.
+    vision_review_data_dir: str = ""
+    # Comma-separated or JSON array of approved media root directories for safe streaming.
+    # Leave blank to default dynamically to backend/data/media.
+    vision_review_media_roots: str = ""
+    # Bounded streaming chunk size (bytes) so large media files are never loaded into memory.
+    media_stream_chunk_size: int = Field(default=1024 * 1024, ge=65536, le=8 * 1024 * 1024)
+
     @property
     def effective_database_url(self) -> str:
         raw = self.database_url.strip()
@@ -46,17 +55,43 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        raw = self.cors_origins.strip()
-        if not raw:
-            return []
-        if raw.startswith("["):
-            try:
-                parsed = json.loads(raw)
-                if isinstance(parsed, list):
-                    return [str(item).strip() for item in parsed if str(item).strip()]
-            except json.JSONDecodeError:
-                pass
-        return [origin.strip() for origin in raw.split(",") if origin.strip()]
+        return _parse_list_setting(self.cors_origins)
+
+    @property
+    def effective_vision_review_data_dir(self) -> Path:
+        raw = self.vision_review_data_dir.strip()
+        path = Path(raw) if raw else BACKEND_DIR / "data" / "vision_review"
+        if not path.is_absolute():
+            path = BACKEND_DIR / path
+        return path.resolve()
+
+    @property
+    def effective_vision_review_media_roots(self) -> list[Path]:
+        entries = _parse_list_setting(self.vision_review_media_roots)
+        if not entries:
+            return [(BACKEND_DIR / "data" / "media").resolve()]
+        roots: list[Path] = []
+        for entry in entries:
+            path = Path(entry)
+            if not path.is_absolute():
+                path = BACKEND_DIR / path
+            roots.append(path.resolve())
+        return roots
+
+
+def _parse_list_setting(raw_value: str) -> list[str]:
+    """Parse either a comma-separated string or a JSON array string."""
+    raw = raw_value.strip()
+    if not raw:
+        return []
+    if raw.startswith("["):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return [str(item).strip() for item in parsed if str(item).strip()]
+        except json.JSONDecodeError:
+            pass
+    return [item.strip() for item in raw.split(",") if item.strip()]
 
 
 @lru_cache

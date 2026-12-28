@@ -50,6 +50,8 @@ EXPECTED_GAMECUT_TABLES: set[str] = {
     "gamecut_evidence",
     "gamecut_gameplay_events",
     "gamecut_visual_samplings",
+    "gamecut_vision_review_candidates",
+    "gamecut_vision_review_revisions",
 }
 
 
@@ -68,7 +70,7 @@ def test_alembic_upgrades_fresh_db_with_only_gamecut_tables(
 
     with migrated_engine.connect() as conn:
         revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-    assert revision == "0002_gamecut_models"
+    assert revision == "0003_vision_review_models"
 
 
 def test_alembic_downgrade_to_phase1_and_reupgrade(

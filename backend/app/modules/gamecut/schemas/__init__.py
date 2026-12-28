@@ -39,6 +39,18 @@ from app.modules.gamecut.schemas.projects import (
     ProjectResponse,
     ProjectUpdate,
 )
+from app.modules.gamecut.schemas.vision_review import (
+    AnnotationContractSaveRequest,
+    AnnotationSaveRequest,
+    AnnotationSaveResponse,
+    AnnotationSegment,
+    AnnotationStateResponse,
+    CandidateReopenRequest,
+    VisionReviewCandidateCreate,
+    VisionReviewCandidateResponse,
+    VisionReviewRevisionResponse,
+    VisionReviewStateResponse,
+)
 
 __all__ = [
     "PaginatedResponse",
@@ -74,4 +86,14 @@ __all__ = [
     "ProductionCreate",
     "ProductionUpdate",
     "ProductionResponse",
+    "AnnotationSegment",
+    "AnnotationSaveRequest",
+    "AnnotationContractSaveRequest",
+    "CandidateReopenRequest",
+    "AnnotationStateResponse",
+    "AnnotationSaveResponse",
+    "VisionReviewCandidateCreate",
+    "VisionReviewCandidateResponse",
+    "VisionReviewRevisionResponse",
+    "VisionReviewStateResponse",
 ]

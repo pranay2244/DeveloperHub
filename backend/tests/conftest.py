@@ -29,13 +29,34 @@ def test_db_path(tmp_path: Path) -> Path:
 
 
 @pytest.fixture()
-def test_settings(test_db_path: Path) -> Settings:
+def test_media_root(tmp_path: Path) -> Path:
+    root = tmp_path / "media"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+@pytest.fixture()
+def test_vision_review_dir(tmp_path: Path) -> Path:
+    vr_dir = tmp_path / "vision_review"
+    vr_dir.mkdir(parents=True, exist_ok=True)
+    return vr_dir
+
+
+@pytest.fixture()
+def test_settings(
+    test_db_path: Path,
+    test_media_root: Path,
+    test_vision_review_dir: Path,
+) -> Settings:
     return Settings(
         app_env="test",
         database_url=f"sqlite:///{test_db_path.as_posix()}",
         sqlite_busy_timeout_ms=5000,
         sqlite_wal_enabled=True,
         cors_origins="http://localhost:5173,http://localhost:3000",
+        vision_review_data_dir=test_vision_review_dir.as_posix(),
+        vision_review_media_roots=test_media_root.as_posix(),
+        media_stream_chunk_size=65536,
     )
 
 

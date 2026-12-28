@@ -23,6 +23,8 @@ from app.modules.gamecut.models import (
     RecordingFileVersion,
     StorageVolume,
     Transcription,
+    VisionReviewCandidate,
+    VisionReviewRevision,
     VisualSampling,
 )
 
@@ -45,4 +47,6 @@ __all__ = [
     "Evidence",
     "GameplayEvent",
     "VisualSampling",
+    "VisionReviewCandidate",
+    "VisionReviewRevision",
 ]

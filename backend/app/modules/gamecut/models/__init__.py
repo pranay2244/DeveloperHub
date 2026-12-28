@@ -28,6 +28,10 @@ from app.modules.gamecut.models.projects import (
     Project,
     ProjectRecording,
 )
+from app.modules.gamecut.models.vision_review import (
+    VisionReviewCandidate,
+    VisionReviewRevision,
+)
 
 __all__ = [
     "Game",
@@ -47,4 +51,6 @@ __all__ = [
     "Evidence",
     "GameplayEvent",
     "VisualSampling",
+    "VisionReviewCandidate",
+    "VisionReviewRevision",
 ]

@@ -5,9 +5,13 @@ from fastapi.responses import JSONResponse
 
 from app.modules.gamecut.services.exceptions import (
     ConflictError,
+    CorruptedAnnotationError,
     GameCutServiceError,
     NotFoundError,
+    RangeNotSatisfiableError,
+    RevisionConflictError,
     ValidationError,
+    VolumeUnavailableError,
 )
 
 
@@ -17,6 +21,29 @@ def _error_payload(code: str, message: str) -> dict[str, str]:
 
 def register_gamecut_exception_handlers(app: FastAPI) -> None:
     """Register consistent HTTP status mappings for GameCut domain exceptions."""
+
+    @app.exception_handler(RevisionConflictError)
+    async def _handle_revision_conflict(_request: Request, exc: RevisionConflictError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "code": "conflict",
+                "detail": exc.message,
+                "current_sha256": exc.current_sha256,
+                "current_revision_number": exc.current_revision_number,
+                "expected_sha256": exc.expected_sha256,
+            },
+        )
+
+    @app.exception_handler(CorruptedAnnotationError)
+    async def _handle_corrupted_annotation(
+        _request: Request,
+        exc: CorruptedAnnotationError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content=_error_payload("corrupted_annotation", exc.message),
+        )
 
     @app.exception_handler(NotFoundError)
     async def _handle_not_found(_request: Request, exc: NotFoundError) -> JSONResponse:
@@ -37,6 +64,21 @@ def register_gamecut_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=422,
             content=_error_payload("validation_error", exc.message),
+        )
+
+    @app.exception_handler(RangeNotSatisfiableError)
+    async def _handle_range_error(_request: Request, exc: RangeNotSatisfiableError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+            content=_error_payload("range_not_satisfiable", exc.message),
+            headers={"Content-Range": f"bytes */{exc.file_size}"},
+        )
+
+    @app.exception_handler(VolumeUnavailableError)
+    async def _handle_volume_unavailable(_request: Request, exc: VolumeUnavailableError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=_error_payload("volume_unavailable", exc.message),
         )
 
     @app.exception_handler(GameCutServiceError)

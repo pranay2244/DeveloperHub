@@ -32,6 +32,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description="Unified backend for GameCut, CodeAcademy, and shared DeveloperHub features.",
         lifespan=_lifespan,
     )
+    application.state.settings = cfg
 
     if cfg.cors_origin_list:
         application.add_middleware(
