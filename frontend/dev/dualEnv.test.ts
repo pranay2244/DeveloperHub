@@ -17,7 +17,10 @@ import {
   type PaginatedResponse,
 } from '../src/services/apiClient.ts'
 import {
+  assertValidEventWindow,
   buildUtcDateRange,
+  expandEventDates,
+  formatEventEndParts,
   formatServiceLabel,
   getEventTypeLabel,
   isStatusOnlyUpdate,
@@ -4644,6 +4647,243 @@ test('analyticsApi targets unified YouTube endpoints and preserves stale-cache m
     )
   } finally {
     globalThis.fetch = originalFetch
+  }
+})
+
+test('calendarAdapter handles all-day dates without shift, multi-day expansion, and strict range/timezone validation', () => {
+  // All-day event stored in UTC stays on exact calendar day regardless of local browser timezone
+  const utcAllDay = toFrontendCalendarEvent({
+    id: 101,
+    title: 'Launch day',
+    description: null,
+    service: 'gamecut',
+    event_type: 'milestone',
+    status: 'scheduled',
+    start_at: '2026-12-28T00:00:00Z',
+    end_at: '2026-12-30T23:59:59Z',
+    all_day: true,
+    timezone: 'UTC',
+    location: null,
+    external_url: null,
+    source_type: null,
+    source_id: null,
+    metadata_json: null,
+    created_at: '2026-12-20T00:00:00Z',
+    updated_at: '2026-12-20T00:00:00Z',
+  })
+  assert.equal(utcAllDay.date, '2026-12-28')
+  assert.equal(utcAllDay.time, undefined)
+  assert.equal(utcAllDay.allDay, true)
+  assert.deepEqual(formatEventEndParts(utcAllDay), { date: '2026-12-30', time: '' })
+  assert.deepEqual(expandEventDates(utcAllDay), ['2026-12-28', '2026-12-29', '2026-12-30'])
+
+  // All-day event stored in America/New_York stays on Dec 28 even though UTC is 05:00Z
+  const nyAllDay = toBackendCreatePayload({
+    service: 'codeacademy',
+    title: 'NY Release',
+    date: '2026-12-28',
+    time: '14:30', // Ignored when allDay is explicitly true
+    allDay: true,
+    timezone: 'America/New_York',
+    type: 'deadline',
+  })
+  assert.equal(nyAllDay.all_day, true)
+  assert.equal(nyAllDay.start_at, '2026-12-28T05:00:00Z')
+  assert.equal(nyAllDay.timezone, 'America/New_York')
+
+  // Explicit timed event without time is rejected
+  assert.throws(
+    () =>
+      toBackendCreatePayload({
+        service: 'gamecut',
+        title: 'Missing time',
+        date: '2026-12-28',
+        allDay: false,
+        timezone: 'UTC',
+        type: 'reminder',
+      }),
+    /Start time is required/,
+  )
+
+  // Invalid IANA timezone is rejected instead of silently falling back
+  assert.throws(
+    () =>
+      toBackendCreatePayload({
+        service: 'gamecut',
+        title: 'Bad TZ',
+        date: '2026-12-28',
+        allDay: true,
+        timezone: 'Mars/Olympus_Mons',
+        type: 'reminder',
+      }),
+    /Invalid IANA timezone identifier/,
+  )
+
+  // Invalid date range (end_at < start_at) rejected on create, update, and helper
+  assert.throws(
+    () => assertValidEventWindow('2026-12-28T12:00:00Z', '2026-12-28T11:59:59Z'),
+    /end_at cannot be earlier than start_at/,
+  )
+  assert.throws(
+    () =>
+      toBackendCreatePayload({
+        service: 'gamecut',
+        title: 'Reversed range',
+        date: '2026-12-28',
+        time: '12:00',
+        allDay: false,
+        timezone: 'UTC',
+        endAt: '2026-12-28T10:00:00Z',
+        type: 'reminder',
+      }),
+    /end_at cannot be earlier than start_at/,
+  )
+  assert.throws(
+    () => toBackendUpdatePayload({ endAt: '2026-12-27T00:00:00Z' }, utcAllDay, 'UTC'),
+    /end_at cannot be earlier than start_at/,
+  )
+})
+
+test('calendarApi retrieves individual events via getEvent and surfaces 404/422 without mock fallback', async () => {
+  const originalFetch = globalThis.fetch
+  const calls: Array<{ url: string; method: string }> = []
+  let status = 200
+  let payload: unknown = {
+    id: 55,
+    title: 'Single retrieved event',
+    description: 'Fresh from backend',
+    service: 'gamecut',
+    event_type: 'deadline',
+    status: 'scheduled',
+    start_at: '2026-12-29T18:00:00Z',
+    end_at: '2026-12-29T20:00:00Z',
+    all_day: false,
+    timezone: 'America/Los_Angeles',
+    location: null,
+    external_url: null,
+    source_type: null,
+    source_id: null,
+    metadata_json: null,
+    created_at: '2026-12-28T00:00:00Z',
+    updated_at: '2026-12-28T01:00:00Z',
+  }
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: String(input), method: init?.method ?? 'GET' })
+    return new Response(JSON.stringify(payload), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    const retrieved = await calendarApi.getEvent('55')
+    assert.equal(calls[0].method, 'GET')
+    assert.equal(calls[0].url, '/api/calendar/events/55')
+    assert.equal(retrieved.id, '55')
+    assert.equal(retrieved.date, '2026-12-29')
+    assert.equal(retrieved.time, '10:00')
+    assert.equal(retrieved.endAt, '2026-12-29T20:00:00Z')
+
+    status = 404
+    payload = { code: 'not_found', detail: 'Calendar event 55 was not found.' }
+    await assert.rejects(
+      () => calendarApi.getEvent('55'),
+      (err: unknown) => err instanceof ApiError && err.status === 404,
+    )
+
+    status = 422
+    payload = { code: 'validation_error', detail: 'end_at cannot be earlier than start_at.' }
+    await assert.rejects(
+      () =>
+        calendarApi.createEvent({
+          service: 'gamecut',
+          title: 'Server rejected',
+          date: '2026-12-29',
+          allDay: true,
+          timezone: 'UTC',
+          type: 'reminder',
+        }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 422 &&
+        err.message.includes('end_at cannot be earlier than start_at'),
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('calendarRepository mock mode supports get(), persistence across reload, and matches validation rules', () => {
+  const originalWindow = (globalThis as { window?: unknown }).window
+  const store = new Map<string, string>()
+  ;(globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value)
+      },
+      removeItem: (key: string) => {
+        store.delete(key)
+      },
+    },
+  }
+
+  try {
+    const created = calendarRepository.create(
+      {
+        service: 'gamecut',
+        title: 'Mock multi-day event',
+        date: '2026-12-28',
+        allDay: true,
+        timezone: 'UTC',
+        endAt: '2026-12-30T23:59:59Z',
+        type: 'target',
+        backendEventType: 'milestone',
+      },
+      'mock',
+    )
+    assert.equal(calendarRepository.get(created.id, 'mock')?.title, 'Mock multi-day event')
+    assert.equal(calendarRepository.get(created.id, 'real'), null)
+
+    // Mock rejects empty title, invalid timezone, missing time when timed, and reversed range
+    assert.throws(
+      () =>
+        calendarRepository.create(
+          {
+            service: 'gamecut',
+            title: '   ',
+            date: '2026-12-28',
+            allDay: true,
+            type: 'reminder',
+          },
+          'mock',
+        ),
+      /cannot be empty/,
+    )
+    assert.throws(
+      () =>
+        calendarRepository.create(
+          {
+            service: 'gamecut',
+            title: 'Bad range',
+            date: '2026-12-28',
+            time: '15:00',
+            allDay: false,
+            timezone: 'UTC',
+            endAt: '2026-12-28T10:00:00Z',
+            type: 'reminder',
+          },
+          'mock',
+        ),
+      /end_at cannot be earlier than start_at/,
+    )
+    assert.throws(
+      () => calendarRepository.update(created.id, { endAt: '2026-12-27T00:00:00Z' }, 'mock'),
+      /end_at cannot be earlier than start_at/,
+    )
+  } finally {
+    ;(globalThis as { window?: unknown }).window = originalWindow
   }
 })
 

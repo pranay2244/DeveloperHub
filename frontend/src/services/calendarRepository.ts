@@ -1,7 +1,11 @@
 import seedItems from '../data/calendarSeed.json' with { type: 'json' }
-import type {
-  CreateCalendarEventInput,
-  UpdateCalendarEventInput,
+import {
+  assertValidEventWindow,
+  isValidIanaTimeZone,
+  localDateTimeToUtcIso,
+  resolveBrowserTimeZone,
+  type CreateCalendarEventInput,
+  type UpdateCalendarEventInput,
 } from './calendarAdapter.ts'
 import type { CalendarEvent, ScopeFilter } from '../types/domain'
 
@@ -23,6 +27,7 @@ export interface CalendarRepository {
    * and NEVER loads illustrative seed fixtures.
    */
   list(mode?: CalendarMode): CalendarEvent[]
+  get(id: string, mode?: CalendarMode): CalendarEvent | null
   create(input: CreateCalendarEventInput, mode?: CalendarMode): CalendarEvent
   update(id: string, patch: UpdateCalendarEventInput, mode?: CalendarMode): CalendarEvent | null
   remove(id: string, mode?: CalendarMode): void
@@ -94,15 +99,48 @@ export const calendarRepository: CalendarRepository = {
   list(mode: CalendarMode = 'real'): CalendarEvent[] {
     return sortCalendarEvents(readStorage(mode))
   },
+  get(id: string, mode: CalendarMode = 'real'): CalendarEvent | null {
+    return readStorage(mode).find((item) => item.id === id) ?? null
+  },
   create(input: CreateCalendarEventInput, mode: CalendarMode = 'real'): CalendarEvent {
+    const cleanTitle = input.title.trim()
+    if (!cleanTitle) {
+      throw new Error("Field 'title' cannot be empty.")
+    }
+    if (input.timezone !== undefined && !isValidIanaTimeZone(input.timezone)) {
+      throw new Error(`Invalid IANA timezone identifier: '${input.timezone}'.`)
+    }
+    const timezone = input.timezone ?? resolveBrowserTimeZone()
+    const rawTime = input.time?.trim() || undefined
+    let allDay: boolean
+    let effectiveTime: string | undefined
+    if (input.allDay === true) {
+      allDay = true
+      effectiveTime = undefined
+    } else if (input.allDay === false) {
+      if (!rawTime) {
+        throw new Error('Start time is required for timed events.')
+      }
+      allDay = false
+      effectiveTime = rawTime
+    } else {
+      allDay = !rawTime
+      effectiveTime = rawTime
+    }
+    const startAt = localDateTimeToUtcIso(input.date, effectiveTime, timezone)
+    assertValidEventWindow(startAt, input.endAt)
+
     const items = readStorage(mode)
     const status = input.status ?? 'scheduled'
     const created: CalendarEvent = {
       id: generateId(),
       service: input.service,
-      title: input.title.trim(),
+      title: cleanTitle,
       date: input.date,
-      time: input.time?.trim() || undefined,
+      time: effectiveTime,
+      allDay,
+      timezone,
+      endAt: input.endAt ?? null,
       type: input.type,
       backendEventType: input.backendEventType,
       status,
@@ -120,6 +158,57 @@ export const calendarRepository: CalendarRepository = {
     const idx = items.findIndex((item) => item.id === id)
     if (idx === -1) return null
     const current = items[idx]
+    if (patch.title !== undefined && !patch.title.trim()) {
+      throw new Error("Field 'title' cannot be empty.")
+    }
+    if (patch.timezone !== undefined && !isValidIanaTimeZone(patch.timezone)) {
+      throw new Error(`Invalid IANA timezone identifier: '${patch.timezone}'.`)
+    }
+    const nextTz =
+      patch.timezone ??
+      (current.timezone && isValidIanaTimeZone(current.timezone)
+        ? current.timezone
+        : resolveBrowserTimeZone())
+    const nextDate = patch.date ?? current.date
+    const rawNextTime =
+      patch.time !== undefined ? patch.time.trim() || undefined : current.time?.trim() || undefined
+    let nextAllDay: boolean
+    let nextTime: string | undefined
+    if (patch.allDay === true) {
+      nextAllDay = true
+      nextTime = undefined
+    } else if (patch.allDay === false) {
+      if (!rawNextTime) {
+        throw new Error('Start time is required for timed events.')
+      }
+      nextAllDay = false
+      nextTime = rawNextTime
+    } else if (patch.time !== undefined) {
+      nextAllDay = !rawNextTime
+      nextTime = rawNextTime
+    } else {
+      nextAllDay = current.allDay ?? !rawNextTime
+      nextTime = nextAllDay ? undefined : rawNextTime
+    }
+
+    const scheduleOrEndChanged =
+      patch.date !== undefined ||
+      patch.time !== undefined ||
+      patch.allDay !== undefined ||
+      patch.timezone !== undefined ||
+      patch.endAt !== undefined
+    let nextEndAt = patch.endAt !== undefined ? patch.endAt : current.endAt
+    if (scheduleOrEndChanged) {
+      const nextStartAt = localDateTimeToUtcIso(nextDate, nextTime, nextTz)
+      if (patch.endAt !== undefined && patch.endAt !== null) {
+        assertValidEventWindow(nextStartAt, patch.endAt)
+      } else if (patch.endAt === undefined && current.endAt) {
+        if (new Date(current.endAt).getTime() < new Date(nextStartAt).getTime()) {
+          nextEndAt = null
+        }
+      }
+    }
+
     const nextStatus =
       patch.status !== undefined
         ? patch.status
@@ -132,10 +221,15 @@ export const calendarRepository: CalendarRepository = {
       ...current,
       ...patch,
       title: patch.title !== undefined ? patch.title.trim() : current.title,
-      time: patch.time !== undefined ? patch.time.trim() || undefined : current.time,
+      date: nextDate,
+      time: nextTime,
+      allDay: nextAllDay,
+      timezone: nextTz,
+      endAt: nextEndAt,
       notes: patch.notes !== undefined ? patch.notes.trim() || undefined : current.notes,
       status: nextStatus,
       completed: nextStatus === 'completed',
+      updatedAt: new Date().toISOString(),
     }
     items[idx] = updated
     writeStorage(sortCalendarEvents(items), mode)

@@ -15,6 +15,7 @@ export interface CreateCalendarEventInput {
   title: string
   date: string
   time?: string
+  allDay?: boolean
   type: CalendarEventType
   backendEventType?: BackendCalendarEventType
   status?: CalendarEventStatus
@@ -298,15 +299,101 @@ export function toFrontendCalendarEvent(backend: BackendCalendarEvent): Calendar
   }
 }
 
+export function assertValidEventWindow(
+  startAtIso: string,
+  endAtIso: string | null | undefined,
+): void {
+  if (endAtIso === null || endAtIso === undefined) return
+  const startMs = new Date(startAtIso).getTime()
+  const endMs = new Date(endAtIso).getTime()
+  if (Number.isNaN(startMs)) {
+    throw new Error(`Invalid start timestamp "${startAtIso}".`)
+  }
+  if (Number.isNaN(endMs)) {
+    throw new Error(`Invalid end timestamp "${endAtIso}".`)
+  }
+  if (endMs < startMs) {
+    throw new Error('end_at cannot be earlier than start_at.')
+  }
+}
+
+export function formatEventEndParts(
+  event: Pick<CalendarEvent, 'endAt' | 'timezone' | 'allDay'>,
+): { date: string; time: string } | null {
+  if (!event.endAt) return null
+  try {
+    const parts = utcIsoToLocalParts(event.endAt, event.timezone)
+    return {
+      date: parts.date,
+      time: event.allDay ? '' : parts.time,
+    }
+  } catch {
+    return null
+  }
+}
+
+function addDaysToIsoDate(dateStr: string, days: number): string {
+  const { year, month, day } = parseLocalDate(dateStr)
+  const dt = new Date(Date.UTC(year, month - 1, day + days))
+  const y = dt.getUTCFullYear()
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0')
+  const d = String(dt.getUTCDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+/**
+ * Returns every local calendar date (`YYYY-MM-DD`) spanned by an event inside its
+ * own IANA timezone so Month/Week grids mirror backend interval-overlap queries
+ * without UTC date shifts.
+ */
+export function expandEventDates(
+  event: Pick<CalendarEvent, 'date' | 'endAt' | 'timezone' | 'allDay'>,
+  maxDays = 62,
+): string[] {
+  const startDate = event.date
+  const endParts = formatEventEndParts(event)
+  if (!endParts || endParts.date <= startDate) return [startDate]
+
+  const dates: string[] = [startDate]
+  let current = startDate
+  for (let i = 1; i < maxDays; i += 1) {
+    current = addDaysToIsoDate(startDate, i)
+    if (current > endParts.date) break
+    dates.push(current)
+  }
+  return dates
+}
+
 export function toBackendCreatePayload(
   input: CreateCalendarEventInput,
   defaultTimeZone: string = resolveBrowserTimeZone(),
 ): BackendCalendarEventCreate {
-  const timezone =
-    input.timezone && isValidIanaTimeZone(input.timezone) ? input.timezone : defaultTimeZone
-  const cleanTime = input.time?.trim() || undefined
-  const allDay = !cleanTime
-  const startAt = localDateTimeToUtcIso(input.date, cleanTime, timezone)
+  const cleanTitle = input.title.trim()
+  if (!cleanTitle) {
+    throw new Error("Field 'title' cannot be empty.")
+  }
+  if (input.timezone !== undefined && !isValidIanaTimeZone(input.timezone)) {
+    throw new Error(`Invalid IANA timezone identifier: '${input.timezone}'.`)
+  }
+  const timezone = input.timezone ?? defaultTimeZone
+  const rawTime = input.time?.trim() || undefined
+  let allDay: boolean
+  let effectiveTime: string | undefined
+  if (input.allDay === true) {
+    allDay = true
+    effectiveTime = undefined
+  } else if (input.allDay === false) {
+    if (!rawTime) {
+      throw new Error('Start time is required for timed events.')
+    }
+    allDay = false
+    effectiveTime = rawTime
+  } else {
+    allDay = !rawTime
+    effectiveTime = rawTime
+  }
+  const startAt = localDateTimeToUtcIso(input.date, effectiveTime, timezone)
+  assertValidEventWindow(startAt, input.endAt)
   const description = input.notes !== undefined ? input.notes.trim() || null : null
 
   const linkedType =
@@ -320,7 +407,7 @@ export function toBackendCreatePayload(
   const hasSourcePair = Boolean(linkedType && linkedId)
 
   const payload: BackendCalendarEventCreate = {
-    title: input.title.trim(),
+    title: cleanTitle,
     description,
     service: input.service,
     event_type: toBackendEventType(input.type, input.backendEventType),
@@ -350,14 +437,22 @@ export function toBackendUpdatePayload(
   defaultTimeZone: string = resolveBrowserTimeZone(),
 ): BackendCalendarEventUpdate {
   const payload: BackendCalendarEventUpdate = {}
+  if (patch.timezone !== undefined && !isValidIanaTimeZone(patch.timezone)) {
+    throw new Error(`Invalid IANA timezone identifier: '${patch.timezone}'.`)
+  }
   const effectiveTz =
-    patch.timezone && isValidIanaTimeZone(patch.timezone)
-      ? patch.timezone
-      : existing?.timezone && isValidIanaTimeZone(existing.timezone)
-        ? existing.timezone
-        : defaultTimeZone
+    patch.timezone ??
+    (existing?.timezone && isValidIanaTimeZone(existing.timezone)
+      ? existing.timezone
+      : defaultTimeZone)
 
-  if (patch.title !== undefined) payload.title = patch.title.trim()
+  if (patch.title !== undefined) {
+    const cleanTitle = patch.title.trim()
+    if (!cleanTitle) {
+      throw new Error("Field 'title' cannot be empty.")
+    }
+    payload.title = cleanTitle
+  }
   if (patch.service !== undefined) payload.service = patch.service
 
   if (patch.backendEventType !== undefined) {
@@ -380,19 +475,47 @@ export function toBackendUpdatePayload(
   }
 
   const scheduleChanged =
-    patch.date !== undefined || patch.time !== undefined || patch.timezone !== undefined
+    patch.date !== undefined ||
+    patch.time !== undefined ||
+    patch.allDay !== undefined ||
+    patch.timezone !== undefined
+  let effectiveStartAt: string | undefined = existing?.date
+    ? localDateTimeToUtcIso(
+        existing.date,
+        existing.allDay ? undefined : existing.time,
+        existing.timezone && isValidIanaTimeZone(existing.timezone)
+          ? existing.timezone
+          : defaultTimeZone,
+      )
+    : undefined
+
   if (scheduleChanged) {
     const nextDate = patch.date ?? existing?.date
     if (!nextDate) {
       throw new Error('Cannot update event time without a valid date.')
     }
-    const nextTime =
+    const rawNextTime =
       patch.time !== undefined ? patch.time.trim() || undefined : existing?.time?.trim() || undefined
-    const nextAllDay = !nextTime
-    const nextStartAt = localDateTimeToUtcIso(nextDate, nextTime, effectiveTz)
+    let nextAllDay: boolean
+    let nextEffectiveTime: string | undefined
+    if (patch.allDay === true) {
+      nextAllDay = true
+      nextEffectiveTime = undefined
+    } else if (patch.allDay === false) {
+      if (!rawNextTime) {
+        throw new Error('Start time is required for timed events.')
+      }
+      nextAllDay = false
+      nextEffectiveTime = rawNextTime
+    } else {
+      nextAllDay = !rawNextTime
+      nextEffectiveTime = rawNextTime
+    }
+    const nextStartAt = localDateTimeToUtcIso(nextDate, nextEffectiveTime, effectiveTz)
     payload.start_at = nextStartAt
     payload.all_day = nextAllDay
     payload.timezone = effectiveTz
+    effectiveStartAt = nextStartAt
 
     // Prevent stale end_at from preceding the moved start_at
     if (patch.endAt === undefined && existing?.endAt) {
@@ -402,7 +525,12 @@ export function toBackendUpdatePayload(
     }
   }
 
-  if (patch.endAt !== undefined) payload.end_at = patch.endAt
+  if (patch.endAt !== undefined) {
+    if (patch.endAt !== null && effectiveStartAt) {
+      assertValidEventWindow(effectiveStartAt, patch.endAt)
+    }
+    payload.end_at = patch.endAt
+  }
   if (patch.location !== undefined) payload.location = patch.location
   if (patch.externalUrl !== undefined) payload.external_url = patch.externalUrl
   if (patch.meta !== undefined) {

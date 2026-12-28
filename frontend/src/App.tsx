@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { AppShell } from './components/layout/AppShell'
 import { Sidebar } from './components/layout/Sidebar'
@@ -78,12 +78,18 @@ export default function App() {
   const [content, setContent] = useState<ContentPiece[]>([])
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([])
   const [calendarLoading, setCalendarLoading] = useState(false)
+  const [calendarError, setCalendarError] = useState('')
   const [calendarRange, setCalendarRange] = useState<{
     fromDate: string | null
     toDate: string | null
   }>(() => computeMonthGridRange(todayIsoDate()))
   const [calendarRefreshKey, setCalendarRefreshKey] = useState(0)
   const calendarFetchSeqRef = useRef(0)
+  const isCalendarPage = route.section === 'global' && route.page === 'calendar'
+  const effectiveCalendarRange = useMemo(
+    () => (isCalendarPage ? calendarRange : { fromDate: null, toDate: null }),
+    [isCalendarPage, calendarRange],
+  )
 
   const backendState: ServiceState = !healthChecked
     ? 'checking'
@@ -251,12 +257,14 @@ export default function App() {
       if (mode === 'mock') {
         calendarFetchSeqRef.current += 1
         setCalendarLoading(false)
+        setCalendarError('')
         setCalendarEvents(calendarRepository.list('mock'))
         return
       }
       const seq = calendarFetchSeqRef.current + 1
       calendarFetchSeqRef.current = seq
       setCalendarLoading(true)
+      setCalendarError('')
       try {
         const items = await calendarApi.listAllEvents({
           fromDate: range.fromDate,
@@ -264,9 +272,10 @@ export default function App() {
         })
         if (seq !== calendarFetchSeqRef.current) return
         setCalendarEvents(items)
+        setCalendarError('')
       } catch (err) {
         if (seq !== calendarFetchSeqRef.current) return
-        setError(err instanceof Error ? err.message : 'Could not load calendar events.')
+        setCalendarError(err instanceof Error ? err.message : 'Could not load calendar events.')
       } finally {
         if (seq === calendarFetchSeqRef.current) {
           setCalendarLoading(false)
@@ -278,8 +287,8 @@ export default function App() {
 
   useEffect(() => {
     if (!healthResolved) return
-    void loadCalendarEvents(calendarMode, calendarRange)
-  }, [healthResolved, calendarMode, calendarRange, calendarRefreshKey, loadCalendarEvents])
+    void loadCalendarEvents(calendarMode, effectiveCalendarRange)
+  }, [healthResolved, calendarMode, effectiveCalendarRange, calendarRefreshKey, loadCalendarEvents])
 
   const openNewTopic = () => {
     setEditingTopic(null)
@@ -473,6 +482,16 @@ export default function App() {
     [],
   )
 
+  const handleGetEvent = useCallback(
+    async (id: string): Promise<CalendarEvent | null> => {
+      if (calendarMode === 'mock') {
+        return calendarRepository.get(id, 'mock')
+      }
+      return calendarApi.getEvent(id)
+    },
+    [calendarMode],
+  )
+
   const handleCreateEvent = useCallback(
     async (input: CreateCalendarEventInput): Promise<string> => {
       if (calendarMode === 'mock') {
@@ -480,40 +499,33 @@ export default function App() {
         setCalendarEvents(calendarRepository.list('mock'))
         return created.id
       }
-      try {
-        const created = await calendarApi.createEvent(input)
-        await loadCalendarEvents('real', calendarRange)
-        return created.id
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
-        throw err
-      }
+      const created = await calendarApi.createEvent(input)
+      await loadCalendarEvents('real', effectiveCalendarRange)
+      return created.id
     },
-    [calendarMode, calendarRange, loadCalendarEvents],
+    [calendarMode, effectiveCalendarRange, loadCalendarEvents],
   )
 
   const handleUpdateEvent = useCallback(
     async (id: string, patch: UpdateCalendarEventInput): Promise<void> => {
       if (calendarMode === 'mock') {
-        calendarRepository.update(id, patch, 'mock')
+        const updated = calendarRepository.update(id, patch, 'mock')
+        if (!updated) {
+          throw new Error(`Calendar event "${id}" was not found.`)
+        }
         setCalendarEvents(calendarRepository.list('mock'))
         return
       }
-      try {
-        const existing = calendarEvents.find((event) => event.id === id)
-        if (isStatusOnlyUpdate(patch)) {
-          const nextStatus = toBackendStatus(patch, existing?.status ?? 'scheduled')
-          await calendarApi.updateEventStatus(id, nextStatus)
-        } else {
-          await calendarApi.updateEvent(id, patch, existing)
-        }
-        await loadCalendarEvents('real', calendarRange)
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
-        throw err
+      const existing = calendarEvents.find((event) => event.id === id)
+      if (isStatusOnlyUpdate(patch)) {
+        const nextStatus = toBackendStatus(patch, existing?.status ?? 'scheduled')
+        await calendarApi.updateEventStatus(id, nextStatus)
+      } else {
+        await calendarApi.updateEvent(id, patch, existing)
       }
+      await loadCalendarEvents('real', effectiveCalendarRange)
     },
-    [calendarMode, calendarEvents, calendarRange, loadCalendarEvents],
+    [calendarMode, calendarEvents, effectiveCalendarRange, loadCalendarEvents],
   )
 
   const handleDeleteEvent = useCallback(
@@ -523,15 +535,10 @@ export default function App() {
         setCalendarEvents(calendarRepository.list('mock'))
         return
       }
-      try {
-        await calendarApi.deleteEvent(id)
-        await loadCalendarEvents('real', calendarRange)
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
-        throw err
-      }
+      await calendarApi.deleteEvent(id)
+      await loadCalendarEvents('real', effectiveCalendarRange)
     },
-    [calendarMode, calendarRange, loadCalendarEvents],
+    [calendarMode, effectiveCalendarRange, loadCalendarEvents],
   )
 
   const handleAnalyticsScopeChange = (next: ScopeFilter) => {
@@ -627,6 +634,10 @@ export default function App() {
           activeService={activeService}
           isMockMode={calendarMode === 'mock'}
           isLoading={calendarLoading}
+          error={calendarError}
+          onRetry={() => void loadCalendarEvents(calendarMode, effectiveCalendarRange)}
+          onRefresh={() => void loadCalendarEvents(calendarMode, effectiveCalendarRange)}
+          onGetEvent={handleGetEvent}
           onCreateEvent={handleCreateEvent}
           onUpdateEvent={handleUpdateEvent}
           onDeleteEvent={handleDeleteEvent}

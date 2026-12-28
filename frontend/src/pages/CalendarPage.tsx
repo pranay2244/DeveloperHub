@@ -1,11 +1,17 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Check, ChevronLeft, ChevronRight, Pencil, Plus, Trash2 } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Check, ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-react'
 import { PageHeader } from '../components/layout/PageHeader'
 import { CustomSelect } from '../components/ui/SelectControls'
 import { EmptyState, Modal, Panel, SegmentedControl } from '../components/ui/UiPrimitives'
 import {
+  assertValidEventWindow,
+  expandEventDates,
+  formatEventEndParts,
   formatServiceLabel,
   getEventTypeLabel,
+  isValidIanaTimeZone,
+  localDateTimeToUtcIso,
+  resolveBrowserTimeZone,
   toBackendEventType,
   toFrontendEventType,
 } from '../services/calendarAdapter.ts'
@@ -26,6 +32,24 @@ import type {
 
 type CalendarView = 'month' | 'week' | 'agenda'
 
+type FeedbackBanner = {
+  kind: 'success' | 'error'
+  message: string
+}
+
+type EventFormState = {
+  title: string
+  service: CalendarService
+  date: string
+  time: string
+  allDay: boolean
+  endDate: string
+  endTime: string
+  timezone: string
+  typeSelect: string
+  notes: string
+}
+
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
 const EXTRA_EVENT_TYPE_LABELS: Record<string, string> = {
@@ -34,6 +58,22 @@ const EXTRA_EVENT_TYPE_LABELS: Record<string, string> = {
   meeting: 'Meeting',
   other: 'Other',
 }
+
+const COMMON_TIMEZONES = [
+  'UTC',
+  'America/Los_Angeles',
+  'America/Denver',
+  'America/Chicago',
+  'America/New_York',
+  'America/Toronto',
+  'Europe/London',
+  'Europe/Paris',
+  'Europe/Berlin',
+  'Asia/Tokyo',
+  'Asia/Seoul',
+  'Asia/Singapore',
+  'Australia/Sydney',
+]
 
 function toIsoDate(date: Date): string {
   const year = date.getFullYear()
@@ -90,11 +130,91 @@ export function computeMonthGridRange(isoDate: string): { fromDate: string; toDa
   }
 }
 
+function buildDefaultForm(service: ServiceId, presetDate: string, browserTz: string): EventFormState {
+  return {
+    title: '',
+    service,
+    date: presetDate,
+    time: '',
+    allDay: true,
+    endDate: '',
+    endTime: '',
+    timezone: browserTz,
+    typeSelect: 'reminder',
+    notes: '',
+  }
+}
+
+function buildFormFromEvent(event: CalendarEvent, browserTz: string): EventFormState {
+  const typeSelect =
+    event.backendEventType && event.backendEventType in EXTRA_EVENT_TYPE_LABELS
+      ? event.backendEventType
+      : event.type
+  const isAllDay = event.allDay ?? !event.time
+  const endParts = formatEventEndParts(event)
+  const timezone =
+    event.timezone && isValidIanaTimeZone(event.timezone) ? event.timezone : browserTz
+  return {
+    title: event.title,
+    service: event.service,
+    date: event.date,
+    time: isAllDay ? '' : (event.time ?? ''),
+    allDay: isAllDay,
+    endDate: endParts?.date ?? '',
+    endTime: isAllDay ? '' : (endParts?.time ?? ''),
+    timezone,
+    typeSelect,
+    notes: event.notes ?? '',
+  }
+}
+
+function formatEventScheduleMeta(ev: CalendarEvent, browserTz: string): string {
+  const endParts = formatEventEndParts(ev)
+  const isAllDay = ev.allDay ?? !ev.time
+  const parts: string[] = []
+
+  if (endParts && endParts.date > ev.date) {
+    if (isAllDay) {
+      parts.push(`${ev.date} → ${endParts.date} · All day`)
+    } else {
+      const startPart = `${ev.date}${ev.time ? ` ${ev.time}` : ''}`
+      const endPart = `${endParts.date}${endParts.time ? ` ${endParts.time}` : ''}`
+      parts.push(`${startPart} → ${endPart}`)
+    }
+  } else {
+    parts.push(ev.date)
+    if (isAllDay) {
+      parts.push('All day')
+    } else if (ev.time && endParts?.time && endParts.time !== ev.time) {
+      parts.push(`${ev.time}–${endParts.time}`)
+    } else if (ev.time) {
+      parts.push(ev.time)
+    }
+  }
+
+  if (ev.timezone && ev.timezone !== browserTz) {
+    parts.push(ev.timezone)
+  }
+  return parts.join(' · ')
+}
+
+function formatFriendlyError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err)
+  if (message === 'end_at cannot be earlier than start_at.') {
+    return 'End date/time cannot be earlier than start date/time.'
+  }
+  return message
+}
+
 export function CalendarPage({
   events,
   activeService,
   isMockMode = false,
   isLoading = false,
+  error = '',
+  onRetry,
+  onRefresh,
+  onGetEvent,
   onCreateEvent,
   onUpdateEvent,
   onDeleteEvent,
@@ -107,6 +227,10 @@ export function CalendarPage({
   activeService: ServiceId
   isMockMode?: boolean
   isLoading?: boolean
+  error?: string
+  onRetry?: () => void
+  onRefresh?: () => void
+  onGetEvent?: (id: string) => Promise<CalendarEvent | null>
   onCreateEvent: (input: CreateCalendarEventInput) => string | Promise<string>
   onUpdateEvent: (id: string, patch: UpdateCalendarEventInput) => void | Promise<void>
   onDeleteEvent: (id: string) => void | Promise<void>
@@ -115,43 +239,33 @@ export function CalendarPage({
   onConsumedInitialCreate?: () => void
   onNavigate?: (next: RouteState) => void
 }) {
+  const browserTz = useMemo(() => resolveBrowserTimeZone(), [])
   const [view, setView] = useState<CalendarView>('month')
   const [anchor, setAnchor] = useState<Date>(() => parseIsoDate(todayIsoDate()))
   const [modalOpen, setModalOpen] = useState(Boolean(initialCreateOpen))
   const [editing, setEditing] = useState<CalendarEvent | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isLoadingEventDetail, setIsLoadingEventDetail] = useState(false)
   const [modalError, setModalError] = useState('')
-  const [form, setForm] = useState<{
-    title: string
-    service: CalendarService
-    date: string
-    time: string
-    typeSelect: string
-    notes: string
-  }>(() => ({
-    title: '',
-    service: activeService,
-    date: todayIsoDate(),
-    time: '',
-    typeSelect: 'reminder',
-    notes: '',
-  }))
+  const [feedback, setFeedback] = useState<FeedbackBanner | null>(null)
+  const [busyEventIds, setBusyEventIds] = useState<Set<string>>(() => new Set())
+  const [form, setForm] = useState<EventFormState>(() =>
+    buildDefaultForm(activeService, todayIsoDate(), browserTz),
+  )
+  const editFetchSeqRef = useRef(0)
+  const formDirtyRef = useRef(false)
 
   useEffect(() => {
     if (!initialCreateOpen) return
+    editFetchSeqRef.current += 1
+    formDirtyRef.current = false
     setEditing(null)
+    setIsLoadingEventDetail(false)
     setModalError('')
-    setForm({
-      title: '',
-      service: activeService,
-      date: todayIsoDate(),
-      time: '',
-      typeSelect: 'reminder',
-      notes: '',
-    })
+    setForm(buildDefaultForm(activeService, todayIsoDate(), browserTz))
     setModalOpen(true)
     onConsumedInitialCreate?.()
-  }, [initialCreateOpen, activeService, onConsumedInitialCreate])
+  }, [initialCreateOpen, activeService, browserTz, onConsumedInitialCreate])
 
   const today = todayIsoDate()
   const activeServiceLabel = activeService === 'gamecut' ? 'GameCut' : 'CodeAcademy'
@@ -178,43 +292,78 @@ export function CalendarPage({
   const eventsByDate = useMemo(() => {
     const map = new Map<string, CalendarEvent[]>()
     for (const ev of filteredEvents) {
-      const list = map.get(ev.date) ?? []
-      list.push(ev)
-      map.set(ev.date, list)
+      const spannedDates = expandEventDates(ev)
+      for (const isoDate of spannedDates) {
+        const list = map.get(isoDate) ?? []
+        list.push(ev)
+        map.set(isoDate, list)
+      }
     }
     return map
   }, [filteredEvents])
 
+  const updateForm = (patch: Partial<EventFormState>) => {
+    formDirtyRef.current = true
+    setForm((prev) => ({ ...prev, ...patch }))
+  }
+
   const openCreate = (presetDate?: string) => {
+    editFetchSeqRef.current += 1
+    formDirtyRef.current = false
     setEditing(null)
+    setIsLoadingEventDetail(false)
     setModalError('')
-    setForm({
-      title: '',
-      service: activeService,
-      date: presetDate || today,
-      time: '',
-      typeSelect: 'reminder',
-      notes: '',
-    })
+    setForm(buildDefaultForm(activeService, presetDate || today, browserTz))
     setModalOpen(true)
   }
 
   const openEdit = (event: CalendarEvent) => {
+    const seq = editFetchSeqRef.current + 1
+    editFetchSeqRef.current = seq
+    formDirtyRef.current = false
     setEditing(event)
     setModalError('')
-    const typeSelect =
-      event.backendEventType && event.backendEventType in EXTRA_EVENT_TYPE_LABELS
-        ? event.backendEventType
-        : event.type
-    setForm({
-      title: event.title,
-      service: event.service,
-      date: event.date,
-      time: event.time ?? '',
-      typeSelect,
-      notes: event.notes ?? '',
-    })
+    setForm(buildFormFromEvent(event, browserTz))
     setModalOpen(true)
+
+    if (!onGetEvent) {
+      setIsLoadingEventDetail(false)
+      return
+    }
+    setIsLoadingEventDetail(true)
+    void onGetEvent(event.id)
+      .then((fresh) => {
+        if (seq !== editFetchSeqRef.current) return
+        if (!fresh) {
+          setModalError('This event no longer exists. Refreshing calendar data.')
+          onRefresh?.()
+          return
+        }
+        setEditing(fresh)
+        if (!formDirtyRef.current) {
+          setForm(buildFormFromEvent(fresh, browserTz))
+        }
+      })
+      .catch((err) => {
+        if (seq !== editFetchSeqRef.current) return
+        const message = formatFriendlyError(err)
+        setModalError(`Could not refresh latest event details: ${message}`)
+        if (typeof err === 'object' && err !== null && 'status' in err && err.status === 404) {
+          onRefresh?.()
+        }
+      })
+      .finally(() => {
+        if (seq === editFetchSeqRef.current) {
+          setIsLoadingEventDetail(false)
+        }
+      })
+  }
+
+  const closeModal = () => {
+    if (isSubmitting) return
+    editFetchSeqRef.current += 1
+    setIsLoadingEventDetail(false)
+    setModalOpen(false)
   }
 
   const resolveFormType = (): {
@@ -235,52 +384,131 @@ export function CalendarPage({
     }
   }
 
+  const buildValidatedWindow = (): {
+    startTime: string | undefined
+    endAt: string | null
+    timezone: string
+  } => {
+    const cleanTitle = form.title.trim()
+    if (!cleanTitle) {
+      throw new Error('Title is required.')
+    }
+    if (!form.date) {
+      throw new Error('Start date is required.')
+    }
+    const timezone = form.timezone.trim() || browserTz
+    if (!isValidIanaTimeZone(timezone)) {
+      throw new Error(`Invalid IANA timezone identifier: '${timezone}'.`)
+    }
+    const startTime = form.allDay ? undefined : form.time.trim() || undefined
+    if (!form.allDay && !startTime) {
+      throw new Error('Enter a start time or mark the event as all-day.')
+    }
+
+    const startAtIso = localDateTimeToUtcIso(form.date, startTime, timezone)
+    let endAt: string | null = null
+    const rawEndDate = form.endDate.trim()
+    const rawEndTime = form.allDay ? '' : form.endTime.trim()
+    if (rawEndDate || rawEndTime) {
+      const effectiveEndDate = rawEndDate || form.date
+      const effectiveEndTime = form.allDay ? '23:59:59' : rawEndTime || '23:59:59'
+      endAt = localDateTimeToUtcIso(effectiveEndDate, effectiveEndTime, timezone)
+      assertValidEventWindow(startAtIso, endAt)
+    }
+
+    return { startTime, endAt, timezone }
+  }
+
   const submitForm = async () => {
-    if (!form.title.trim() || !form.date || isSubmitting) return
+    if (isSubmitting) return
     setIsSubmitting(true)
     setModalError('')
     try {
+      const { startTime, endAt, timezone } = buildValidatedWindow()
       const { type, backendEventType } = resolveFormType()
+      const cleanTitle = form.title.trim()
       if (editing) {
         await onUpdateEvent(editing.id, {
-          title: form.title,
+          title: cleanTitle,
           service: form.service,
           date: form.date,
-          time: form.time,
+          time: startTime ?? '',
+          allDay: form.allDay,
+          endAt,
+          timezone,
           type,
           backendEventType,
           notes: form.notes,
         })
+        setFeedback({ kind: 'success', message: `Updated "${cleanTitle}".` })
       } else {
         await onCreateEvent({
-          title: form.title,
+          title: cleanTitle,
           service: form.service,
           date: form.date,
-          time: form.time || undefined,
+          time: startTime,
+          allDay: form.allDay,
+          endAt,
+          timezone,
           type,
           backendEventType,
           notes: form.notes || undefined,
         })
+        setFeedback({ kind: 'success', message: `Created "${cleanTitle}".` })
       }
+      editFetchSeqRef.current += 1
+      setIsLoadingEventDetail(false)
       setModalOpen(false)
     } catch (err) {
-      setModalError(err instanceof Error ? err.message : String(err))
+      setModalError(formatFriendlyError(err))
     } finally {
       setIsSubmitting(false)
     }
   }
 
-  const runModalAction = async (action: () => void | Promise<void>) => {
+  const runModalAction = async (
+    action: () => void | Promise<void>,
+    successMessage: string,
+  ) => {
     if (isSubmitting) return
     setIsSubmitting(true)
     setModalError('')
     try {
       await action()
+      setFeedback({ kind: 'success', message: successMessage })
+      editFetchSeqRef.current += 1
+      setIsLoadingEventDetail(false)
       setModalOpen(false)
     } catch (err) {
-      setModalError(err instanceof Error ? err.message : String(err))
+      setModalError(formatFriendlyError(err))
     } finally {
       setIsSubmitting(false)
+    }
+  }
+
+  const runRowAction = async (
+    eventId: string,
+    action: () => void | Promise<void>,
+    successMessage: string,
+  ) => {
+    if (busyEventIds.has(eventId)) return
+    setBusyEventIds((prev) => {
+      const next = new Set(prev)
+      next.add(eventId)
+      return next
+    })
+    setFeedback(null)
+    try {
+      await action()
+      setFeedback({ kind: 'success', message: successMessage })
+    } catch (err) {
+      setFeedback({ kind: 'error', message: formatFriendlyError(err) })
+    } finally {
+      setBusyEventIds((prev) => {
+        const next = new Set(prev)
+        next.delete(eventId)
+        return next
+      })
     }
   }
 
@@ -329,6 +557,20 @@ export function CalendarPage({
     return base
   }, [editing, form.typeSelect])
 
+  const timezoneOptions = useMemo(() => {
+    const unique = new Set<string>([browserTz, ...COMMON_TIMEZONES])
+    if (editing?.timezone && isValidIanaTimeZone(editing.timezone)) {
+      unique.add(editing.timezone)
+    }
+    if (form.timezone && isValidIanaTimeZone(form.timezone)) {
+      unique.add(form.timezone)
+    }
+    return [...unique].map((tz) => ({
+      value: tz,
+      label: tz === browserTz ? `${tz} (local)` : tz,
+    }))
+  }, [browserTz, editing?.timezone, form.timezone])
+
   const isEditingCancelled = editing?.status === 'cancelled'
   const statusClass = (ev: CalendarEvent) => {
     if (ev.status === 'cancelled') return ' cancelled'
@@ -342,13 +584,53 @@ export function CalendarPage({
         title="Calendar"
         meta={`${activeServiceLabel} · ${filteredEvents.length} ${filteredEvents.length === 1 ? 'event' : 'events'}${isLoading ? ' · Loading…' : ''}${isMockMode ? ' · Mock mode' : ''}`}
         actions={
-          <button type="button" className="btn btn-primary" onClick={() => openCreate()}>
-            <Plus size={14} /> New event
-          </button>
+          <div className="row-actions">
+            {onRefresh ? (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={isLoading}
+                onClick={onRefresh}
+              >
+                <RefreshCw size={14} /> Refresh
+              </button>
+            ) : null}
+            <button type="button" className="btn btn-primary" onClick={() => openCreate()}>
+              <Plus size={14} /> New event
+            </button>
+          </div>
         }
       />
 
-      {!isMockMode && !isLoading && filteredEvents.length === 0 && view !== 'agenda' ? (
+      {error ? (
+        <div className="inline-notice notice-error" role="alert">
+          <span>Could not load calendar events: {error}</span>
+          {onRetry ? (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onRetry}>
+              Retry
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {feedback ? (
+        <div
+          className={`inline-notice${feedback.kind === 'error' ? ' notice-error' : ' gc-notice-ok'}`}
+          role={feedback.kind === 'error' ? 'alert' : 'status'}
+        >
+          <span>{feedback.message}</span>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Dismiss notification"
+            onClick={() => setFeedback(null)}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      ) : null}
+
+      {!isMockMode && !isLoading && !error && filteredEvents.length === 0 && view !== 'agenda' ? (
         <div className="inline-notice" role="status">
           <span>
             No {activeServiceLabel} calendar events found. Click <strong>+ New event</strong> or any
@@ -406,7 +688,16 @@ export function CalendarPage({
         </div>
       </div>
 
-      {view === 'month' ? (
+      {isLoading && filteredEvents.length === 0 ? (
+        <Panel flush>
+          <EmptyState
+            title="Loading calendar events…"
+            description={`Fetching ${activeServiceLabel} schedule from DeveloperHub.`}
+          />
+        </Panel>
+      ) : null}
+
+      {!(isLoading && filteredEvents.length === 0) && view === 'month' ? (
         <Panel flush>
           <div className="cal-weekdays">
             {WEEKDAYS.map((day) => (
@@ -437,7 +728,7 @@ export function CalendarPage({
                   <div className="cal-cell-events">
                     {items.slice(0, 3).map((ev) => (
                       <button
-                        key={ev.id}
+                        key={`${ev.id}-${cell.iso}`}
                         type="button"
                         className={`cal-event-item svc-${ev.service}${statusClass(ev)}`}
                         onClick={() => openEdit(ev)}
@@ -456,7 +747,7 @@ export function CalendarPage({
         </Panel>
       ) : null}
 
-      {view === 'week' ? (
+      {!(isLoading && filteredEvents.length === 0) && view === 'week' ? (
         <Panel flush>
           <div className="cal-week-grid">
             {weekCells.map((cell) => {
@@ -481,21 +772,30 @@ export function CalendarPage({
                   </div>
                   <div className="cal-week-list">
                     {items.length ? (
-                      items.map((ev) => (
-                        <button
-                          key={ev.id}
-                          type="button"
-                          className={`cal-week-event svc-${ev.service}${statusClass(ev)}`}
-                          onClick={() => openEdit(ev)}
-                        >
-                          <span className="cal-event-title">{ev.title}</span>
-                          <span className="cal-event-meta tabular">
-                            {ev.time ? `${ev.time} · ` : ''}
-                            {getEventTypeLabel(ev)}
-                            {ev.status === 'cancelled' ? ' · cancelled' : ''}
-                          </span>
-                        </button>
-                      ))
+                      items.map((ev) => {
+                        const isAllDay = ev.allDay ?? !ev.time
+                        const endParts = formatEventEndParts(ev)
+                        return (
+                          <button
+                            key={`${ev.id}-${cell.iso}`}
+                            type="button"
+                            className={`cal-week-event svc-${ev.service}${statusClass(ev)}`}
+                            onClick={() => openEdit(ev)}
+                          >
+                            <span className="cal-event-title">{ev.title}</span>
+                            <span className="cal-event-meta tabular">
+                              {isAllDay
+                                ? 'All day · '
+                                : ev.time
+                                  ? `${ev.time}${endParts?.date === ev.date && endParts?.time && endParts.time !== ev.time ? `–${endParts.time}` : ''} · `
+                                  : ''}
+                              {getEventTypeLabel(ev)}
+                              {ev.timezone && ev.timezone !== browserTz ? ` · ${ev.timezone}` : ''}
+                              {ev.status === 'cancelled' ? ' · cancelled' : ''}
+                            </span>
+                          </button>
+                        )
+                      })
                     ) : (
                       <span className="cal-empty-slot">—</span>
                     )}
@@ -507,64 +807,94 @@ export function CalendarPage({
         </Panel>
       ) : null}
 
-      {view === 'agenda' ? (
+      {!(isLoading && filteredEvents.length === 0) && view === 'agenda' ? (
         <Panel title="Agenda" meta={`${filteredEvents.length} events`} flush>
           {filteredEvents.length ? (
             <div className="list-table">
-              {filteredEvents.map((ev) => (
-                <div
-                  key={ev.id}
-                  className={`list-row${ev.completed || ev.status === 'cancelled' ? ' row-completed' : ''}`}
-                >
-                  <button
-                    type="button"
-                    className={`check-btn${ev.completed ? ' checked' : ''}`}
-                    aria-label={ev.completed ? 'Mark incomplete' : 'Mark complete'}
-                    onClick={() =>
-                      void onUpdateEvent(ev.id, {
-                        status: ev.completed ? 'scheduled' : 'completed',
-                        completed: !ev.completed,
-                      })
-                    }
+              {filteredEvents.map((ev) => {
+                const isRowBusy = busyEventIds.has(ev.id)
+                return (
+                  <div
+                    key={ev.id}
+                    className={`list-row${ev.completed || ev.status === 'cancelled' ? ' row-completed' : ''}`}
                   >
-                    {ev.completed ? <Check size={12} /> : null}
-                  </button>
-                  <div className="list-row-main">
-                    <span className="list-row-title">{ev.title}</span>
-                    <span className="list-row-meta tabular">
-                      {ev.date}
-                      {ev.time ? ` · ${ev.time}` : ''}
-                      {' · '}
-                      {getEventTypeLabel(ev)}
-                      {ev.status === 'cancelled' ? ' · cancelled' : ''}
-                      {' · '}
-                      <span className={`tone-text-${ev.service}`}>
-                        {formatServiceLabel(ev.service)}
+                    <button
+                      type="button"
+                      className={`check-btn${ev.completed ? ' checked' : ''}`}
+                      aria-label={ev.completed ? 'Mark incomplete' : 'Mark complete'}
+                      disabled={isRowBusy}
+                      onClick={() =>
+                        void runRowAction(
+                          ev.id,
+                          () =>
+                            onUpdateEvent(ev.id, {
+                              status: ev.completed ? 'scheduled' : 'completed',
+                              completed: !ev.completed,
+                            }),
+                          ev.completed
+                            ? `Marked "${ev.title}" open.`
+                            : `Marked "${ev.title}" complete.`,
+                        )
+                      }
+                    >
+                      {ev.completed ? <Check size={12} /> : null}
+                    </button>
+                    <div className="list-row-main">
+                      <span className="list-row-title">{ev.title}</span>
+                      <span className="list-row-meta tabular">
+                        {formatEventScheduleMeta(ev, browserTz)}
+                        {' · '}
+                        {getEventTypeLabel(ev)}
+                        {ev.status === 'cancelled' ? ' · cancelled' : ''}
+                        {' · '}
+                        <span className={`tone-text-${ev.service}`}>
+                          {formatServiceLabel(ev.service)}
+                        </span>
+                        {ev.notes ? ` · ${ev.notes}` : ''}
                       </span>
-                      {ev.notes ? ` · ${ev.notes}` : ''}
-                    </span>
+                    </div>
+                    <div className="row-actions">
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={`Edit ${ev.title}`}
+                        disabled={isRowBusy}
+                        onClick={() => openEdit(ev)}
+                      >
+                        <Pencil size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn danger"
+                        aria-label={`Delete ${ev.title}`}
+                        disabled={isRowBusy}
+                        onClick={() =>
+                          void runRowAction(
+                            ev.id,
+                            () => onDeleteEvent(ev.id),
+                            `Deleted "${ev.title}".`,
+                          )
+                        }
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
                   </div>
-                  <div className="row-actions">
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label={`Edit ${ev.title}`}
-                      onClick={() => openEdit(ev)}
-                    >
-                      <Pencil size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn danger"
-                      aria-label={`Delete ${ev.title}`}
-                      onClick={() => void onDeleteEvent(ev.id)}
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
+          ) : error ? (
+            <EmptyState
+              title="Unable to load calendar events"
+              description={error}
+              action={
+                onRetry ? (
+                  <button type="button" className="btn btn-secondary" onClick={onRetry}>
+                    Retry
+                  </button>
+                ) : undefined
+              }
+            />
           ) : (
             <EmptyState
               title={`No ${activeServiceLabel} calendar events`}
@@ -583,15 +913,15 @@ export function CalendarPage({
         <Modal
           title={editing ? 'Edit calendar event' : 'New calendar event'}
           subtitle={
-            editing?.meta?.linkedEntityType === 'gamecut_deliverable'
-              ? `Linked GameCut video · ${editing.meta.publishingStatus || 'scheduled'}${editing.meta.isMock ? ' · Mock' : ''}`
-              : isMockMode
-                ? 'Mock mode event (stored in isolated mock storage).'
-                : `Saved to DeveloperHub calendar for ${formatServiceLabel(form.service)}.`
+            isLoadingEventDetail
+              ? 'Syncing latest event details…'
+              : editing?.meta?.linkedEntityType === 'gamecut_deliverable'
+                ? `Linked GameCut video · ${editing.meta.publishingStatus || 'scheduled'}${editing.meta.isMock ? ' · Mock' : ''}`
+                : isMockMode
+                  ? 'Mock mode event (stored in isolated mock storage).'
+                  : `Saved to DeveloperHub calendar for ${formatServiceLabel(form.service)}.`
           }
-          onClose={() => {
-            if (!isSubmitting) setModalOpen(false)
-          }}
+          onClose={closeModal}
         >
           {modalError ? (
             <div className="inline-notice notice-error" role="alert">
@@ -627,7 +957,7 @@ export function CalendarPage({
                     type="button"
                     className="btn btn-secondary btn-sm gc-stage-btn"
                     onClick={() => {
-                      setModalOpen(false)
+                      closeModal()
                       onNavigate({
                         section: 'service',
                         service: 'gamecut',
@@ -646,8 +976,9 @@ export function CalendarPage({
               <span>Title</span>
               <input
                 value={form.title}
+                disabled={isSubmitting}
                 placeholder="e.g. Publish editing breakdown"
-                onChange={(e) => setForm({ ...form, title: e.target.value })}
+                onChange={(e) => updateForm({ title: e.target.value })}
               />
             </label>
             <div className="form-field">
@@ -656,7 +987,8 @@ export function CalendarPage({
                 id="calendar-service-select"
                 ariaLabel="Select service"
                 value={form.service}
-                onChange={(next) => setForm({ ...form, service: next as CalendarService })}
+                disabled={isSubmitting}
+                onChange={(next) => updateForm({ service: next as CalendarService })}
                 options={serviceOptions}
               />
             </div>
@@ -666,32 +998,82 @@ export function CalendarPage({
                 id="calendar-type-select"
                 ariaLabel="Select event type"
                 value={form.typeSelect}
-                onChange={(next) => setForm({ ...form, typeSelect: next })}
+                disabled={isSubmitting}
+                onChange={(next) => updateForm({ typeSelect: next })}
                 options={typeOptions}
               />
             </div>
+            <label className="gc-checkbox-line form-span-2">
+              <input
+                type="checkbox"
+                checked={form.allDay}
+                disabled={isSubmitting}
+                onChange={(e) => {
+                  const nextAllDay = e.target.checked
+                  updateForm({
+                    allDay: nextAllDay,
+                    time: nextAllDay ? '' : form.time || '09:00',
+                    endTime: nextAllDay ? '' : form.endTime,
+                  })
+                }}
+              />
+              <span>All-day event</span>
+            </label>
             <label className="form-field">
-              <span>Date</span>
+              <span>Start date</span>
               <input
                 type="date"
                 value={form.date}
-                onChange={(e) => setForm({ ...form, date: e.target.value })}
+                disabled={isSubmitting}
+                onChange={(e) => updateForm({ date: e.target.value })}
               />
             </label>
             <label className="form-field">
-              <span>Time (optional)</span>
+              <span>{form.allDay ? 'Start time (all-day)' : 'Start time'}</span>
               <input
                 type="time"
-                value={form.time}
-                onChange={(e) => setForm({ ...form, time: e.target.value })}
+                value={form.allDay ? '' : form.time}
+                disabled={isSubmitting || form.allDay}
+                onChange={(e) => updateForm({ time: e.target.value })}
               />
             </label>
+            <label className="form-field">
+              <span>End date (optional)</span>
+              <input
+                type="date"
+                value={form.endDate}
+                min={form.date || undefined}
+                disabled={isSubmitting}
+                onChange={(e) => updateForm({ endDate: e.target.value })}
+              />
+            </label>
+            <label className="form-field">
+              <span>{form.allDay ? 'End time (all-day)' : 'End time (optional)'}</span>
+              <input
+                type="time"
+                value={form.allDay ? '' : form.endTime}
+                disabled={isSubmitting || form.allDay}
+                onChange={(e) => updateForm({ endTime: e.target.value })}
+              />
+            </label>
+            <div className="form-field form-span-2">
+              <span>Timezone</span>
+              <CustomSelect
+                id="calendar-timezone-select"
+                ariaLabel="Select timezone"
+                value={form.timezone}
+                disabled={isSubmitting}
+                onChange={(next) => updateForm({ timezone: next })}
+                options={timezoneOptions}
+              />
+            </div>
             <label className="form-field form-span-2">
               <span>Notes (optional)</span>
               <textarea
                 rows={3}
                 value={form.notes}
-                onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                disabled={isSubmitting}
+                onChange={(e) => updateForm({ notes: e.target.value })}
               />
             </label>
           </div>
@@ -702,7 +1084,12 @@ export function CalendarPage({
                   type="button"
                   className="btn btn-danger"
                   disabled={isSubmitting}
-                  onClick={() => void runModalAction(() => onDeleteEvent(editing.id))}
+                  onClick={() =>
+                    void runModalAction(
+                      () => onDeleteEvent(editing.id),
+                      `Deleted "${editing.title}".`,
+                    )
+                  }
                 >
                   Delete
                 </button>
@@ -711,11 +1098,15 @@ export function CalendarPage({
                   className="btn btn-secondary"
                   disabled={isSubmitting}
                   onClick={() =>
-                    void runModalAction(() =>
-                      onUpdateEvent(editing.id, {
-                        status: editing.completed ? 'scheduled' : 'completed',
-                        completed: !editing.completed,
-                      }),
+                    void runModalAction(
+                      () =>
+                        onUpdateEvent(editing.id, {
+                          status: editing.completed ? 'scheduled' : 'completed',
+                          completed: !editing.completed,
+                        }),
+                      editing.completed
+                        ? `Marked "${editing.title}" open.`
+                        : `Marked "${editing.title}" complete.`,
                     )
                   }
                 >
@@ -726,11 +1117,15 @@ export function CalendarPage({
                   className="btn btn-secondary"
                   disabled={isSubmitting}
                   onClick={() =>
-                    void runModalAction(() =>
-                      onUpdateEvent(editing.id, {
-                        status: isEditingCancelled ? 'scheduled' : 'cancelled',
-                        completed: false,
-                      }),
+                    void runModalAction(
+                      () =>
+                        onUpdateEvent(editing.id, {
+                          status: isEditingCancelled ? 'scheduled' : 'cancelled',
+                          completed: false,
+                        }),
+                      isEditingCancelled
+                        ? `Restored "${editing.title}".`
+                        : `Cancelled "${editing.title}".`,
                     )
                   }
                 >
@@ -743,7 +1138,7 @@ export function CalendarPage({
               type="button"
               className="btn btn-secondary"
               disabled={isSubmitting}
-              onClick={() => setModalOpen(false)}
+              onClick={closeModal}
             >
               Cancel
             </button>
@@ -753,7 +1148,7 @@ export function CalendarPage({
               disabled={isSubmitting || !form.title.trim() || !form.date}
               onClick={() => void submitForm()}
             >
-              {editing ? 'Save changes' : 'Create event'}
+              {isSubmitting ? 'Saving…' : editing ? 'Save changes' : 'Create event'}
             </button>
           </div>
         </Modal>
