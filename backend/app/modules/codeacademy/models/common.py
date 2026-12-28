@@ -11,6 +11,15 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def normalize_utc(value: datetime | None) -> datetime | None:
+    """Normalize a datetime to timezone-aware UTC (treating naive values as UTC)."""
+    if value is None:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 class TimestampMixin:
     """Standard UTC created_at / updated_at columns shared by CodeAcademy tables."""
 

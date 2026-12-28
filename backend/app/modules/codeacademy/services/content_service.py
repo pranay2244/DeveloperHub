@@ -4,6 +4,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.modules.codeacademy.models import ContentPiece, ProductionRun, Topic
+from app.modules.codeacademy.models.common import normalize_utc
 from app.modules.codeacademy.schemas.common import SortDirection
 from app.modules.codeacademy.schemas.content import (
     ContentPieceCreate,
@@ -218,8 +219,8 @@ def create_production_run(
         run_number=run_number,
         status=payload.status,
         notes=payload.notes,
-        started_at=payload.started_at,
-        completed_at=payload.completed_at,
+        started_at=normalize_utc(payload.started_at),
+        completed_at=normalize_utc(payload.completed_at),
     )
     db.add(run)
     commit_or_conflict(
@@ -271,8 +272,13 @@ def update_production_run(
     run = get_production_run(db, production_run_id)
     updates = payload.model_dump(exclude_unset=True)
 
-    next_started = updates.get("started_at", run.started_at)
-    next_completed = updates.get("completed_at", run.completed_at)
+    if "started_at" in updates:
+        updates["started_at"] = normalize_utc(updates["started_at"])
+    if "completed_at" in updates:
+        updates["completed_at"] = normalize_utc(updates["completed_at"])
+
+    next_started = normalize_utc(updates.get("started_at", run.started_at))
+    next_completed = normalize_utc(updates.get("completed_at", run.completed_at))
     if next_started is not None and next_completed is not None and next_completed < next_started:
         raise ValidationError("completed_at cannot be earlier than started_at.")
 

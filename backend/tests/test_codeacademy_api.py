@@ -235,6 +235,86 @@ def test_production_runs_timestamps_and_run_number_uniqueness(client: TestClient
     assert client.get(f"/api/codeacademy/production-runs/{run1['id']}/workflow").status_code == 404
 
 
+def test_production_run_timestamp_comparison_handles_naive_and_aware_utc(
+    client: TestClient,
+) -> None:
+    topic = _create_topic(client)
+    piece = _create_content_piece(client, topic["id"])
+
+    # POST: naive started_at (treated as UTC) vs aware completed_at earlier in UTC -> 422
+    assert (
+        client.post(
+            f"/api/codeacademy/content-pieces/{piece['id']}/production-runs",
+            json={
+                "run_number": 1,
+                "started_at": "2026-12-27T10:00:00",
+                "completed_at": "2026-12-27T09:59:59Z",
+            },
+        ).status_code
+        == 422
+    )
+
+    # POST: non-UTC offset where completed_at is earlier in UTC (+02:00) -> 422
+    # 12:00+02:00 == 10:00Z, 11:30+02:00 == 09:30Z
+    assert (
+        client.post(
+            f"/api/codeacademy/content-pieces/{piece['id']}/production-runs",
+            json={
+                "run_number": 2,
+                "started_at": "2026-12-27T10:00:00Z",
+                "completed_at": "2026-12-27T11:30:00+02:00",
+            },
+        ).status_code
+        == 422
+    )
+
+    # POST: naive started_at (10:00Z) vs offset completed_at (12:30+02:00 == 10:30Z) -> 201
+    created_resp = client.post(
+        f"/api/codeacademy/content-pieces/{piece['id']}/production-runs",
+        json={
+            "run_number": 3,
+            "started_at": "2026-12-27T10:00:00",
+        },
+    )
+    assert created_resp.status_code == 201
+    run_id = created_resp.json()["id"]
+
+    # PATCH: stored naive UTC started_at (10:00) vs aware completed_at (11:30+02:00 == 09:30Z) -> 422
+    assert (
+        client.patch(
+            f"/api/codeacademy/production-runs/{run_id}",
+            json={"completed_at": "2026-12-27T11:30:00+02:00"},
+        ).status_code
+        == 422
+    )
+
+    # PATCH: stored naive UTC started_at (10:00) vs naive completed_at earlier (09:00) -> 422
+    assert (
+        client.patch(
+            f"/api/codeacademy/production-runs/{run_id}",
+            json={"completed_at": "2026-12-27T09:00:00"},
+        ).status_code
+        == 422
+    )
+
+    # PATCH: stored naive UTC started_at (10:00) vs offset completed_at later (12:30+02:00 == 10:30Z) -> 200
+    ok_patch = client.patch(
+        f"/api/codeacademy/production-runs/{run_id}",
+        json={"completed_at": "2026-12-27T12:30:00+02:00"},
+    )
+    assert ok_patch.status_code == 200
+    assert ok_patch.json()["completed_at"].startswith("2026-12-27T10:30:00")
+
+    # PATCH: updating started_at later than stored completed_at (10:30Z) -> 422
+    assert (
+        client.patch(
+            f"/api/codeacademy/production-runs/{run_id}",
+            json={"started_at": "2026-12-27T11:00:00Z"},
+        ).status_code
+        == 422
+    )
+
+
 def test_workflow_template_stage_and_dependency_crud_and_validation(client: TestClient) -> None:
     tpl = client.post(
         "/api/codeacademy/workflow-templates",

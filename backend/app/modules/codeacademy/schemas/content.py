@@ -4,6 +4,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.modules.codeacademy.models.common import normalize_utc
 from app.modules.codeacademy.schemas.common import ContentPieceStatus, ContentType, OrmSchema
 
 
@@ -77,8 +78,10 @@ class ProductionRunCreate(BaseModel):
 
     @model_validator(mode="after")
     def _validate_timestamps(self) -> ProductionRunCreate:
-        if self.started_at is not None and self.completed_at is not None:
-            if self.completed_at < self.started_at:
+        started_utc = normalize_utc(self.started_at)
+        completed_utc = normalize_utc(self.completed_at)
+        if started_utc is not None and completed_utc is not None:
+            if completed_utc < started_utc:
                 raise ValueError("completed_at cannot be earlier than started_at.")
         return self
 
