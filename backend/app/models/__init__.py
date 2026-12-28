@@ -6,6 +6,18 @@ register on the single shared Base.metadata.
 """
 
 from app.db.base import Base
+from app.modules.codeacademy.models import (
+    ContentPiece,
+    ProductionRun,
+    Topic,
+    WorkflowActivityEvent,
+    WorkflowInstance,
+    WorkflowStage,
+    WorkflowStageDependency,
+    WorkflowStageInstance,
+    WorkflowStageInstanceDependency,
+    WorkflowTemplate,
+)
 from app.modules.gamecut.models import (
     AnalysisPlan,
     ChannelAsset,
@@ -30,6 +42,7 @@ from app.modules.gamecut.models import (
 
 __all__ = [
     "Base",
+    # GameCut
     "Game",
     "Recording",
     "StorageVolume",
@@ -49,4 +62,15 @@ __all__ = [
     "VisualSampling",
     "VisionReviewCandidate",
     "VisionReviewRevision",
+    # CodeAcademy
+    "Topic",
+    "ContentPiece",
+    "ProductionRun",
+    "WorkflowTemplate",
+    "WorkflowStage",
+    "WorkflowStageDependency",
+    "WorkflowInstance",
+    "WorkflowStageInstance",
+    "WorkflowStageInstanceDependency",
+    "WorkflowActivityEvent",
 ]
