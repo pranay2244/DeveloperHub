@@ -3872,19 +3872,27 @@ test('mock API supports full VisionReview lifecycle, multi-video validation, AI 
   assert.equal(afterData.approval_progress_pct, 50)
   assert.equal(afterData.proposed_edits.find((e) => e.id === e2.id)?.approval_status, 'pending')
 
-  // Edit-plan revisions + 409 conflict
-  const rev1Res = await invoke(
+  // Edit-plan revisions + 409 conflict (edits auto-recorded revisions 1, 2, 3)
+  const preRevSha = (
+    (await invoke(handler, 'GET', `/api/gamecut/vision-review/reviews/${single.id}`)).body as {
+      current_revision_number: number
+      current_revision_sha256: string
+    }
+  )
+  assert.equal(preRevSha.current_revision_number, 3)
+
+  const revSnapRes = await invoke(
     handler,
     'POST',
     `/api/gamecut/vision-review/reviews/${single.id}/revisions`,
     {
-      expected_sha256: null,
-      summary_note: 'First snapshot',
+      expected_sha256: preRevSha.current_revision_sha256,
+      summary_note: 'Manual snapshot',
     },
   )
-  assert.equal(rev1Res.status, 201)
-  const rev1 = rev1Res.body as { revision_number: number; sha256: string }
-  assert.equal(rev1.revision_number, 1)
+  assert.equal(revSnapRes.status, 201)
+  const revSnap = revSnapRes.body as { revision_number: number; sha256: string }
+  assert.equal(revSnap.revision_number, 4)
 
   const staleRes = await invoke(
     handler,
@@ -3899,7 +3907,7 @@ test('mock API supports full VisionReview lifecycle, multi-video validation, AI 
 
   const revList = await invoke(handler, 'GET', `/api/gamecut/vision-review/reviews/${single.id}/revisions`)
   assert.equal(revList.status, 200)
-  assert.equal((revList.body as unknown[]).length, 1)
+  assert.equal((revList.body as unknown[]).length, 4)
 
   // Delete review keeps recordings intact
   const delRes = await invoke(handler, 'DELETE', `/api/gamecut/vision-review/reviews/${single.id}`)
@@ -3910,12 +3918,16 @@ test('mock API supports full VisionReview lifecycle, multi-video validation, AI 
 
 test('visionReviewApi Review methods target unified /reviews endpoints and propagate 409 conflicts', async () => {
   const originalFetch = globalThis.fetch
-  const calls: Array<{ url: string; method: string }> = []
+  const calls: Array<{ url: string; method: string; body?: string }> = []
   let status = 200
   let body: unknown = { items: [], total: 0, limit: 50, offset: 0 }
 
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    calls.push({ url: String(input), method: init?.method ?? 'GET' })
+    calls.push({
+      url: String(input),
+      method: init?.method ?? 'GET',
+      body: typeof init?.body === 'string' ? init.body : undefined,
+    })
     return new Response(JSON.stringify(body), {
       status,
       headers: { 'Content-Type': 'application/json' },
@@ -3927,14 +3939,216 @@ test('visionReviewApi Review methods target unified /reviews endpoints and propa
     assert.equal(calls[0].url, '/api/gamecut/vision-review/reviews?ai_analysis_status=queued')
 
     status = 409
-    body = { code: 'conflict', detail: 'Review edit-plan version mismatch.' }
+    body = {
+      code: 'conflict',
+      detail: 'Review edit-plan version mismatch.',
+      current_sha256: 'abc123',
+      current_revision_number: 2,
+      expected_sha256: 'stale',
+    }
     await assert.rejects(
       () => visionReviewApi.saveReviewRevision(1, { expected_sha256: 'stale' }),
       (err: unknown) => err instanceof ApiError && err.status === 409 && err.code === 'conflict',
     )
+
+    await assert.rejects(
+      () =>
+        visionReviewApi.updateProposedEdit(1, 9, {
+          approval_status: 'approved',
+          expected_sha256: 'stale',
+        }),
+      (err: unknown) => err instanceof ApiError && err.status === 409 && err.code === 'conflict',
+    )
+    assert.equal(calls[2].url, '/api/gamecut/vision-review/reviews/1/edits/9')
+    assert.equal(calls[2].method, 'PATCH')
+    assert.deepEqual(JSON.parse(calls[2].body ?? '{}'), {
+      approval_status: 'approved',
+      expected_sha256: 'stale',
+    })
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('mock API enforces Review approval lifecycle, mixed/reset transitions, pending guard, concurrency, and revision immutability', async () => {
+  const handler = createMockApiHandler()
+
+  // Create AI-enabled Review -> stays queued honestly with zero fake AI proposals
+  const createdRes = await invoke(handler, 'POST', '/api/gamecut/vision-review/reviews', {
+    name: 'Approval Lifecycle Review',
+    recording_ids: [2, 3],
+    ai_review_enabled: true,
+    instructions: 'Check boss phases and pacing',
+  })
+  assert.equal(createdRes.status, 201)
+  const created = createdRes.body as {
+    id: number
+    ai_analysis_status: string
+    lifecycle_status: string
+    render_status: string
+  }
+  assert.equal(created.ai_analysis_status, 'queued')
+  assert.equal(created.lifecycle_status, 'queued_for_ai')
+  assert.equal(created.render_status, 'not_started')
+
+  const e1 = (
+    await invoke(handler, 'POST', `/api/gamecut/vision-review/reviews/${created.id}/edits`, {
+      recording_id: 2,
+      title: 'Keep opening duel',
+      action: 'keep',
+    })
+  ).body as { id: number; approval_status: string }
+  const e2 = (
+    await invoke(handler, 'POST', `/api/gamecut/vision-review/reviews/${created.id}/edits`, {
+      recording_id: 3,
+      title: 'Remove loading pause',
+      action: 'remove',
+    })
+  ).body as { id: number; approval_status: string }
+  assert.equal(e1.approval_status, 'pending')
+  assert.equal(e2.approval_status, 'pending')
+
+  // Block explicit transition to approved / rendering / rendered while edits are pending
+  for (const blocked of ['approved', 'rendering', 'rendered']) {
+    const blockedRes = await invoke(handler, 'PATCH', `/api/gamecut/vision-review/reviews/${created.id}`, {
+      lifecycle_status: blocked,
+    })
+    assert.equal(blockedRes.status, 422)
+  }
+
+  // Concurrent approval requests with the SAME expected_sha256 -> exactly 1 succeeds (200), 1 conflicts (409)
+  const preSha = (
+    (await invoke(handler, 'GET', `/api/gamecut/vision-review/reviews/${created.id}`)).body as {
+      current_revision_sha256: string
+    }
+  ).current_revision_sha256
+  const [c1, c2] = await Promise.all([
+    invoke(handler, 'PATCH', `/api/gamecut/vision-review/reviews/${created.id}/edits/${e1.id}`, {
+      approval_status: 'approved',
+      expected_sha256: preSha,
+    }),
+    invoke(handler, 'PATCH', `/api/gamecut/vision-review/reviews/${created.id}/edits/${e2.id}`, {
+      approval_status: 'rejected',
+      expected_sha256: preSha,
+    }),
+  ])
+  assert.deepEqual([c1.status, c2.status].sort((a, b) => a - b), [200, 409])
+
+  // Concurrent approval without expected_sha256 -> both resolve safely and Review transitions to approved
+  const [u1, u2] = await Promise.all([
+    invoke(handler, 'PATCH', `/api/gamecut/vision-review/reviews/${created.id}/edits/${e1.id}`, {
+      approval_status: 'approved',
+    }),
+    invoke(handler, 'PATCH', `/api/gamecut/vision-review/reviews/${created.id}/edits/${e2.id}`, {
+      approval_status: 'rejected',
+    }),
+  ])
+  assert.equal(u1.status, 200)
+  assert.equal(u2.status, 200)
+
+  const afterAll = (
+    await invoke(handler, 'GET', `/api/gamecut/vision-review/reviews/${created.id}`)
+  ).body as {
+    lifecycle_status: string
+    ai_analysis_status: string
+    render_status: string
+    approved_edit_count: number
+    rejected_edit_count: number
+    pending_edit_count: number
+    approval_progress_pct: number
+    current_revision_number: number
+  }
+  assert.equal(afterAll.lifecycle_status, 'approved')
+  assert.equal(afterAll.ai_analysis_status, 'queued')
+  assert.equal(afterAll.render_status, 'not_started')
+  assert.equal(afterAll.approved_edit_count, 1)
+  assert.equal(afterAll.rejected_edit_count, 1)
+  assert.equal(afterAll.pending_edit_count, 0)
+  assert.equal(afterAll.approval_progress_pct, 50)
+
+  // No-op approval PATCH does not create a duplicate revision
+  const revCountBeforeNoop = afterAll.current_revision_number
+  const noopRes = await invoke(
+    handler,
+    'PATCH',
+    `/api/gamecut/vision-review/reviews/${created.id}/edits/${e2.id}`,
+    { approval_status: 'rejected' },
+  )
+  assert.equal(noopRes.status, 200)
+  const revCountAfterNoop = (
+    (await invoke(handler, 'GET', `/api/gamecut/vision-review/reviews/${created.id}`)).body as {
+      current_revision_number: number
+    }
+  ).current_revision_number
+  assert.equal(revCountAfterNoop, revCountBeforeNoop)
+
+  // Reset edit 1 back to pending -> Review returns to in_review
+  const resetRes = await invoke(
+    handler,
+    'PATCH',
+    `/api/gamecut/vision-review/reviews/${created.id}/edits/${e1.id}`,
+    { approval_status: 'pending' },
+  )
+  assert.equal(resetRes.status, 200)
+  const afterReset = (
+    await invoke(handler, 'GET', `/api/gamecut/vision-review/reviews/${created.id}`)
+  ).body as { lifecycle_status: string; pending_edit_count: number; render_status: string }
+  assert.equal(afterReset.lifecycle_status, 'in_review')
+  assert.equal(afterReset.pending_edit_count, 1)
+  assert.equal(afterReset.render_status, 'not_started')
+
+  // Verify immutable revision chain & change_event records
+  const revs = (
+    await invoke(handler, 'GET', `/api/gamecut/vision-review/reviews/${created.id}/revisions`)
+  ).body as Array<{
+    revision_number: number
+    sha256: string
+    parent_sha256: string | null
+    lifecycle_status: string
+    plan_json: { change_event?: { event_type?: string } }
+  }>
+  const asc = revs.slice().reverse()
+  assert.deepEqual(
+    asc.map((r) => r.revision_number),
+    asc.map((_, i) => i + 1),
+  )
+  assert.equal(asc[0].parent_sha256, null)
+  for (let i = 1; i < asc.length; i += 1) {
+    assert.equal(asc[i].parent_sha256, asc[i - 1].sha256)
+  }
+  assert.ok(asc.some((r) => r.lifecycle_status === 'approved'))
+  assert.ok(asc.some((r) => r.plan_json.change_event?.event_type === 'edit_reset'))
+
+  // All edits rejected -> also resolves all pending edits -> approved, NO auto-render
+  await invoke(handler, 'PATCH', `/api/gamecut/vision-review/reviews/${created.id}/edits/${e1.id}`, {
+    approval_status: 'rejected',
+  })
+  const allRejected = (
+    await invoke(handler, 'GET', `/api/gamecut/vision-review/reviews/${created.id}`)
+  ).body as {
+    lifecycle_status: string
+    rejected_edit_count: number
+    pending_edit_count: number
+    render_status: string
+  }
+  assert.equal(allRejected.lifecycle_status, 'approved')
+  assert.equal(allRejected.rejected_edit_count, 2)
+  assert.equal(allRejected.pending_edit_count, 0)
+  assert.equal(allRejected.render_status, 'not_started')
+
+  // Adding a new pending edit to an approved Review returns it to in_review
+  const e3Res = await invoke(
+    handler,
+    'POST',
+    `/api/gamecut/vision-review/reviews/${created.id}/edits`,
+    { recording_id: 2, title: 'Bonus outro', action: 'custom' },
+  )
+  assert.equal(e3Res.status, 201)
+  const afterAdd = (
+    await invoke(handler, 'GET', `/api/gamecut/vision-review/reviews/${created.id}`)
+  ).body as { lifecycle_status: string; pending_edit_count: number }
+  assert.equal(afterAdd.lifecycle_status, 'in_review')
+  assert.equal(afterAdd.pending_edit_count, 1)
 })
 
 

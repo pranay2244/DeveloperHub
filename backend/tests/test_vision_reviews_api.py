@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
@@ -250,15 +251,21 @@ def test_edit_plan_revisions_concurrency_and_immutability(client: TestClient) ->
         },
     ).json()
 
-    rev1 = client.post(
+    # Adding an edit automatically records rev 1 in immutable history
+    rev_after_add = client.get(f"/api/gamecut/vision-review/reviews/{rid}").json()
+    assert rev_after_add["current_revision_number"] == 1
+    sha_after_add = rev_after_add["current_revision_sha256"]
+    assert sha_after_add is not None
+
+    rev_manual = client.post(
         f"/api/gamecut/vision-review/reviews/{rid}/revisions",
-        json={"expected_sha256": None, "summary_note": "Initial edit plan"},
+        json={"expected_sha256": sha_after_add, "summary_note": "Initial edit plan"},
     )
-    assert rev1.status_code == 201, rev1.text
-    rev1_data = rev1.json()
-    assert rev1_data["revision_number"] == 1
-    assert rev1_data["parent_sha256"] is None
-    assert rev1_data["plan_json"]["proposed_edits"][0]["approval_status"] == "pending"
+    assert rev_manual.status_code == 201, rev_manual.text
+    rev_manual_data = rev_manual.json()
+    assert rev_manual_data["revision_number"] == 2
+    assert rev_manual_data["parent_sha256"] == sha_after_add
+    assert rev_manual_data["plan_json"]["proposed_edits"][0]["approval_status"] == "pending"
 
     # Stale SHA conflict -> 409
     conflict = client.post(
@@ -267,30 +274,236 @@ def test_edit_plan_revisions_concurrency_and_immutability(client: TestClient) ->
     )
     assert conflict.status_code == 409
 
-    # Approve edit and save rev 2
-    client.patch(
+    # Approving the sole edit auto-transitions to approved & auto-records rev 3
+    approve_resp = client.patch(
         f"/api/gamecut/vision-review/reviews/{rid}/edits/{edit['id']}",
-        json={"approval_status": "approved"},
-    )
-    rev2 = client.post(
-        f"/api/gamecut/vision-review/reviews/{rid}/revisions",
         json={
-            "expected_sha256": rev1_data["sha256"],
-            "source": "approval_update",
-            "summary_note": "Approved clutch highlight",
+            "approval_status": "approved",
+            "expected_sha256": rev_manual_data["sha256"],
         },
     )
-    assert rev2.status_code == 201
-    assert rev2.json()["revision_number"] == 2
-    assert rev2.json()["parent_sha256"] == rev1_data["sha256"]
+    assert approve_resp.status_code == 200
+    after_approve = client.get(f"/api/gamecut/vision-review/reviews/{rid}").json()
+    assert after_approve["lifecycle_status"] == "approved"
+    assert after_approve["render_status"] == "not_started"
+    assert after_approve["current_revision_number"] == 3
 
-    # Rev 1 snapshot remains immutable
-    old_rev1 = client.get(f"/api/gamecut/vision-review/reviews/{rid}/revisions/1").json()
-    assert old_rev1["sha256"] == rev1_data["sha256"]
-    assert old_rev1["plan_json"]["proposed_edits"][0]["approval_status"] == "pending"
+    rev_final = client.post(
+        f"/api/gamecut/vision-review/reviews/{rid}/revisions",
+        json={
+            "expected_sha256": after_approve["current_revision_sha256"],
+            "source": "approval_update",
+            "summary_note": "Approved clutch highlight snapshot",
+        },
+    )
+    assert rev_final.status_code == 201
+    assert rev_final.json()["revision_number"] == 4
+    assert rev_final.json()["parent_sha256"] == after_approve["current_revision_sha256"]
+
+    # Earlier snapshots remain completely immutable
+    old_rev2 = client.get(f"/api/gamecut/vision-review/reviews/{rid}/revisions/2").json()
+    assert old_rev2["sha256"] == rev_manual_data["sha256"]
+    assert old_rev2["plan_json"]["proposed_edits"][0]["approval_status"] == "pending"
+    assert old_rev2["lifecycle_status"] == "in_review"
 
     rev_list = client.get(f"/api/gamecut/vision-review/reviews/{rid}/revisions").json()
-    assert [r["revision_number"] for r in rev_list] == [2, 1]
+    assert [r["revision_number"] for r in rev_list] == [4, 3, 2, 1]
+
+
+def test_approval_lifecycle_mixed_reset_pending_guard_and_no_auto_render(
+    client: TestClient,
+) -> None:
+    rec = _create_recording(client, filename="lifecycle.mp4")
+    created = client.post(
+        "/api/gamecut/vision-review/reviews",
+        json={
+            "name": "Lifecycle Guard Review",
+            "recording_ids": [rec["id"]],
+            "ai_review_enabled": True,
+            "instructions": "Wait for local worker while doing manual edits",
+        },
+    ).json()
+    rid = created["id"]
+    assert created["ai_analysis_status"] == "queued"
+    assert created["lifecycle_status"] == "queued_for_ai"
+    assert created["render_status"] == "not_started"
+
+    e1 = client.post(
+        f"/api/gamecut/vision-review/reviews/{rid}/edits",
+        json={"recording_id": rec["id"], "title": "Keep opener", "action": "keep"},
+    ).json()
+    e2 = client.post(
+        f"/api/gamecut/vision-review/reviews/{rid}/edits",
+        json={"recording_id": rec["id"], "title": "Drop dead air", "action": "remove"},
+    ).json()
+
+    # Cannot explicitly mark ready/approved/rendering while edits are pending
+    for blocked in ("approved", "rendering", "rendered"):
+        bad = client.patch(
+            f"/api/gamecut/vision-review/reviews/{rid}",
+            json={"lifecycle_status": blocked},
+        )
+        assert bad.status_code == 422, f"Expected 422 for {blocked}, got {bad.status_code}"
+
+    # Approve edit 1 -> still in_review because edit 2 is pending
+    assert (
+        client.patch(
+            f"/api/gamecut/vision-review/reviews/{rid}/edits/{e1['id']}",
+            json={"approval_status": "approved"},
+        ).status_code
+        == 200
+    )
+    mid = client.get(f"/api/gamecut/vision-review/reviews/{rid}").json()
+    assert mid["lifecycle_status"] == "in_review"
+    assert mid["approved_edit_count"] == 1
+    assert mid["pending_edit_count"] == 1
+    assert mid["rejected_edit_count"] == 0
+    assert mid["ai_analysis_status"] == "queued"
+    assert mid["render_status"] == "not_started"
+
+    # Reject edit 2 -> mixed approved/rejected, ALL edits resolved -> auto-approved, NO auto-render
+    assert (
+        client.patch(
+            f"/api/gamecut/vision-review/reviews/{rid}/edits/{e2['id']}",
+            json={"approval_status": "rejected"},
+        ).status_code
+        == 200
+    )
+    resolved = client.get(f"/api/gamecut/vision-review/reviews/{rid}").json()
+    assert resolved["lifecycle_status"] == "approved"
+    assert resolved["approved_edit_count"] == 1
+    assert resolved["rejected_edit_count"] == 1
+    assert resolved["pending_edit_count"] == 0
+    assert resolved["approval_progress_pct"] == 50
+    assert resolved["ai_analysis_status"] == "queued"
+    assert resolved["render_status"] == "not_started"
+
+    # No-op PATCH must NOT create a duplicate revision
+    rev_count_before_noop = resolved["current_revision_number"]
+    noop = client.patch(
+        f"/api/gamecut/vision-review/reviews/{rid}/edits/{e2['id']}",
+        json={"approval_status": "rejected"},
+    )
+    assert noop.status_code == 200
+    assert client.get(f"/api/gamecut/vision-review/reviews/{rid}").json()["current_revision_number"] == rev_count_before_noop
+
+    # Reset edit 1 back to pending -> Review returns to in_review
+    reset = client.patch(
+        f"/api/gamecut/vision-review/reviews/{rid}/edits/{e1['id']}",
+        json={"approval_status": "pending"},
+    )
+    assert reset.status_code == 200
+    after_reset = client.get(f"/api/gamecut/vision-review/reviews/{rid}").json()
+    assert after_reset["lifecycle_status"] == "in_review"
+    assert after_reset["pending_edit_count"] == 1
+    assert after_reset["render_status"] == "not_started"
+
+    # Re-resolve edit 1 -> approved again, then adding a new pending edit returns to in_review
+    client.patch(
+        f"/api/gamecut/vision-review/reviews/{rid}/edits/{e1['id']}",
+        json={"approval_status": "approved"},
+    )
+    assert client.get(f"/api/gamecut/vision-review/reviews/{rid}").json()["lifecycle_status"] == "approved"
+
+    e3 = client.post(
+        f"/api/gamecut/vision-review/reviews/{rid}/edits",
+        json={"recording_id": rec["id"], "title": "Add outro card", "action": "custom"},
+    ).json()
+    assert e3["approval_status"] == "pending"
+    after_new_edit = client.get(f"/api/gamecut/vision-review/reviews/{rid}").json()
+    assert after_new_edit["lifecycle_status"] == "in_review"
+    assert after_new_edit["pending_edit_count"] == 1
+
+    # Verify full immutable revision history chain
+    revisions = client.get(f"/api/gamecut/vision-review/reviews/{rid}/revisions").json()
+    asc = list(reversed(revisions))
+    assert [r["revision_number"] for r in asc] == list(range(1, len(asc) + 1))
+    assert asc[0]["parent_sha256"] is None
+    for prev, curr in zip(asc, asc[1:]):
+        assert curr["parent_sha256"] == prev["sha256"]
+    assert any(r["lifecycle_status"] == "approved" for r in asc)
+    assert any(
+        r["plan_json"].get("change_event", {}).get("event_type") == "edit_reset"
+        for r in asc
+    )
+
+
+def test_concurrent_approval_requests_safe(
+    test_settings: Settings,
+    db_session_factory: sessionmaker[Session],
+) -> None:
+    def _make_client() -> TestClient:
+        app = create_app(test_settings)
+
+        def _override_get_db() -> Generator[Session, None, None]:
+            db = db_session_factory()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        app.dependency_overrides[get_db] = _override_get_db
+        return TestClient(app)
+
+    setup = _make_client()
+    with setup:
+        rec = _create_recording(setup, filename="concurrent.mp4")
+        rid = setup.post(
+            "/api/gamecut/vision-review/reviews",
+            json={"name": "Concurrent Approval Review", "recording_ids": [rec["id"]]},
+        ).json()["id"]
+        e1 = setup.post(
+            f"/api/gamecut/vision-review/reviews/{rid}/edits",
+            json={"recording_id": rec["id"], "title": "Edit A", "action": "keep"},
+        ).json()
+        e2 = setup.post(
+            f"/api/gamecut/vision-review/reviews/{rid}/edits",
+            json={"recording_id": rec["id"], "title": "Edit B", "action": "trim"},
+        ).json()
+        shared_sha = setup.get(f"/api/gamecut/vision-review/reviews/{rid}").json()[
+            "current_revision_sha256"
+        ]
+
+    # Case 1: Two concurrent approvals using the SAME expected_sha256 -> exactly 1 succeeds, 1 gets 409
+    def _approve_with_sha(edit_id: int, status_val: str) -> int:
+        with _make_client() as tc:
+            resp = tc.patch(
+                f"/api/gamecut/vision-review/reviews/{rid}/edits/{edit_id}",
+                json={"approval_status": status_val, "expected_sha256": shared_sha},
+            )
+            return resp.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses = sorted(
+            pool.map(lambda args: _approve_with_sha(*args), [(e1["id"], "approved"), (e2["id"], "rejected")])
+        )
+    assert statuses == [200, 409]
+
+    # Case 2: Concurrent approvals of BOTH edits without expected_sha256 -> both commit safely and Review becomes approved
+    def _approve_latest(edit_id: int, status_val: str) -> int:
+        with _make_client() as tc:
+            resp = tc.patch(
+                f"/api/gamecut/vision-review/reviews/{rid}/edits/{edit_id}",
+                json={"approval_status": status_val},
+            )
+            return resp.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses2 = sorted(
+            pool.map(lambda args: _approve_latest(*args), [(e1["id"], "approved"), (e2["id"], "rejected")])
+        )
+    assert statuses2 == [200, 200]
+
+    with _make_client() as verify:
+        final = verify.get(f"/api/gamecut/vision-review/reviews/{rid}").json()
+        assert final["lifecycle_status"] == "approved"
+        assert final["approved_edit_count"] == 1
+        assert final["rejected_edit_count"] == 1
+        assert final["pending_edit_count"] == 0
+        assert final["render_status"] == "not_started"
+        revs = verify.get(f"/api/gamecut/vision-review/reviews/{rid}/revisions").json()
+        rev_nums = [r["revision_number"] for r in reversed(revs)]
+        assert rev_nums == list(range(1, len(rev_nums) + 1))
 
 
 def test_review_persistence_survives_app_restart(

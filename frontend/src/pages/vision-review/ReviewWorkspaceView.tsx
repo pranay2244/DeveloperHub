@@ -28,6 +28,8 @@ import {
   getProposedEditApprovalTone,
   getReviewAiStatusTone,
   getReviewLifecycleTone,
+  isReviewLockedForEdits,
+  isReviewReadyForRender,
   parseConflictInfo,
 } from '../../services/visionReviewAdapter'
 import { visionReviewApi } from '../../services/visionReviewApi'
@@ -182,14 +184,40 @@ export function ReviewWorkspaceView({
     try {
       await visionReviewApi.updateProposedEdit(review.id, edit.id, {
         approval_status: approvalStatus,
+        expected_sha256: review.current_revision_sha256,
       })
-      await refreshDetailAndRevisions()
+      const [detail, revList] = await Promise.all([
+        visionReviewApi.getReview(reviewId),
+        visionReviewApi.listReviewRevisions(reviewId),
+      ])
+      setReview(detail)
+      setRevisions(revList)
+      setInstructionsDraft(detail.instructions ?? '')
+      setAiEnabledDraft(detail.ai_review_enabled)
+      onReviewChanged?.()
+      const transitionedNote =
+        detail.lifecycle_status !== review.lifecycle_status
+          ? detail.lifecycle_status === 'approved'
+            ? ' All proposed edits resolved — Review is now approved and ready for render confirmation (rendering has not started).'
+            : detail.lifecycle_status === 'in_review' && review.lifecycle_status === 'approved'
+              ? ' Review returned to in review.'
+              : ''
+          : ''
       setFeedback({
         kind: 'success',
-        text: `Marked "${edit.title}" as ${PROPOSED_EDIT_APPROVAL_LABELS[approvalStatus].toLowerCase()}.`,
+        text: `Marked "${edit.title}" as ${PROPOSED_EDIT_APPROVAL_LABELS[approvalStatus].toLowerCase()}.${transitionedNote}`,
       })
     } catch (err) {
-      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
+      const conflict = parseConflictInfo(err)
+      if (conflict) {
+        await refreshDetailAndRevisions().catch(() => undefined)
+        setFeedback({
+          kind: 'error',
+          text: `${conflict.message} Reloaded the latest Review state.`,
+        })
+      } else {
+        setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
+      }
     } finally {
       setEditBusyId(null)
     }
@@ -228,6 +256,7 @@ export function ReviewWorkspaceView({
         rationale: newEditRationale.trim() || null,
         start_seconds: startVal,
         end_seconds: endVal,
+        expected_sha256: review.current_revision_sha256,
       })
       setNewEditTitle('')
       setNewEditStart('')
@@ -237,10 +266,21 @@ export function ReviewWorkspaceView({
       await refreshDetailAndRevisions()
       setFeedback({
         kind: 'success',
-        text: `Added proposed edit "${created.title}" (pending approval).`,
+        text: `Added proposed edit "${created.title}" (pending approval).${
+          review.lifecycle_status === 'approved' ? ' Review returned to in review.' : ''
+        }`,
       })
     } catch (err) {
-      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
+      const conflict = parseConflictInfo(err)
+      if (conflict) {
+        await refreshDetailAndRevisions().catch(() => undefined)
+        setFeedback({
+          kind: 'error',
+          text: `${conflict.message} Reloaded the latest Review state.`,
+        })
+      } else {
+        setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
+      }
     } finally {
       setAddingEdit(false)
     }
@@ -367,12 +407,15 @@ export function ReviewWorkspaceView({
     : null
   const lcTone = getReviewLifecycleTone(review.lifecycle_status)
   const aiTone = getReviewAiStatusTone(review.ai_analysis_status)
+  const editsLocked = isReviewLockedForEdits(review.lifecycle_status)
+  const readyForRender = isReviewReadyForRender(review)
+  const resolvedCount = review.approved_edit_count + review.rejected_edit_count
 
   return (
     <div className="page-stack">
       <PageHeader
         title={review.name}
-        meta={`Review #${review.id} · ${review.recording_count} ${review.recording_count === 1 ? 'video' : 'videos'} · ${review.proposed_edit_count} proposed ${review.proposed_edit_count === 1 ? 'edit' : 'edits'} · ${review.approval_progress_pct}% approved${review.current_revision_number > 0 ? ` · Rev ${review.current_revision_number}` : ''}${isMockMode ? ' · Mock mode' : ''}`}
+        meta={`Review #${review.id} · ${review.recording_count} ${review.recording_count === 1 ? 'video' : 'videos'} · ${review.proposed_edit_count} proposed ${review.proposed_edit_count === 1 ? 'edit' : 'edits'} · ${resolvedCount}/${review.proposed_edit_count} resolved${review.current_revision_number > 0 ? ` · Rev ${review.current_revision_number}` : ''}${isMockMode ? ' · Mock mode' : ''}`}
         actions={
           <>
             <button type="button" className="btn btn-secondary" onClick={onBack}>
@@ -403,6 +446,18 @@ export function ReviewWorkspaceView({
           {review.rejected_edit_count} rejected
         </span>
       </div>
+
+      {readyForRender ? (
+        <div className="inline-notice gc-notice-ok" role="status">
+          <Check size={14} />
+          <span>
+            All proposed edits are resolved ({review.approved_edit_count} approved,{' '}
+            {review.rejected_edit_count} rejected). This Review is approved and ready for render
+            confirmation — rendering does not start automatically in this stage. Resetting an edit
+            to pending returns the Review to in review.
+          </span>
+        </div>
+      ) : null}
 
       {review.ai_analysis_status === 'queued' ? (
         <div className="inline-notice" role="status">
@@ -617,7 +672,7 @@ export function ReviewWorkspaceView({
                           <button
                             type="button"
                             className={`btn btn-sm${edit.approval_status === 'approved' ? ' btn-primary' : ' btn-secondary'}`}
-                            disabled={isBusy || edit.approval_status === 'approved'}
+                            disabled={editsLocked || isBusy || edit.approval_status === 'approved'}
                             aria-label={`Approve ${edit.title}`}
                             onClick={() => void handleSetEditApproval(edit, 'approved')}
                           >
@@ -626,7 +681,7 @@ export function ReviewWorkspaceView({
                           <button
                             type="button"
                             className={`btn btn-sm${edit.approval_status === 'rejected' ? ' btn-danger' : ' btn-secondary'}`}
-                            disabled={isBusy || edit.approval_status === 'rejected'}
+                            disabled={editsLocked || isBusy || edit.approval_status === 'rejected'}
                             aria-label={`Reject ${edit.title}`}
                             onClick={() => void handleSetEditApproval(edit, 'rejected')}
                           >
@@ -636,7 +691,7 @@ export function ReviewWorkspaceView({
                             <button
                               type="button"
                               className="btn btn-secondary btn-sm"
-                              disabled={isBusy}
+                              disabled={editsLocked || isBusy}
                               aria-label={`Reset ${edit.title} to pending`}
                               onClick={() => void handleSetEditApproval(edit, 'pending')}
                             >
@@ -727,7 +782,7 @@ export function ReviewWorkspaceView({
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  disabled={addingEdit || !newEditTitle.trim()}
+                  disabled={editsLocked || addingEdit || !newEditTitle.trim()}
                   onClick={() => void handleAddManualEdit()}
                 >
                   <Plus size={12} /> {addingEdit ? 'Adding...' : 'Add proposed edit (starts pending)'}

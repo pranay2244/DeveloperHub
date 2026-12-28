@@ -49,6 +49,7 @@ class VisionReviewProposedEditCreate(OrmSchema):
     is_selected_alternative: bool = False
     sort_order: int = Field(default=0, ge=0)
     metadata_json: dict[str, Any] | None = None
+    expected_sha256: str | None = None
 
     @model_validator(mode="after")
     def _validate_range(self) -> VisionReviewProposedEditCreate:
@@ -73,6 +74,7 @@ class VisionReviewProposedEditUpdate(OrmSchema):
     is_selected_alternative: bool | None = None
     sort_order: int | None = Field(default=None, ge=0)
     metadata_json: dict[str, Any] | None = None
+    expected_sha256: str | None = None
 
 
 class VisionReviewProposedEditResponse(OrmSchema):

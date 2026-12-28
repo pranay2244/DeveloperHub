@@ -212,12 +212,176 @@ def get_review(db: Session, review_id: int) -> VisionReview:
     return review
 
 
+_EDITABLE_LIFECYCLES = frozenset({"draft", "queued_for_ai", "manual_review", "in_review", "approved"})
+_PROTECTED_EDIT_LIFECYCLES = frozenset({"rendering", "rendered", "archived"})
+_RENDER_READY_LIFECYCLES = frozenset({"approved", "rendering", "rendered"})
+_MAX_CONCURRENT_RETRIES = 6
+
+
+def _get_review_for_write(db: Session, review_id: int) -> VisionReview:
+    """Load a Review row with a write lock (row lock on Postgres) and fresh edits."""
+    stmt = (
+        select(VisionReview)
+        .options(*_review_eager_options())
+        .where(VisionReview.id == review_id)
+        .with_for_update()
+    )
+    review = db.execute(stmt).scalar_one_or_none()
+    if review is None:
+        raise NotFoundError(f"Vision Review {review_id} not found.")
+    return review
+
+
+def _is_retryable_sqlite_conflict(exc: Exception) -> bool:
+    message = str(exc).lower()
+    return (
+        "uq_gamecut_vr_plan_revisions_rev" in message
+        or "unique constraint failed: gamecut_vision_review_edit_plan_revisions" in message
+        or "database is locked" in message
+    )
+
+
+def _check_expected_sha(review: VisionReview, expected_sha256: str | None) -> None:
+    if expected_sha256 != review.current_revision_sha256:
+        raise RevisionConflictError(
+            "Review edit-plan version mismatch. Reload the latest review state before saving.",
+            current_sha256=review.current_revision_sha256,
+            current_revision_number=review.current_revision_number,
+            expected_sha256=expected_sha256,
+        )
+
+
+def _build_plan_snapshot(
+    review: VisionReview,
+    next_revision: int,
+    *,
+    edits: list[VisionReviewProposedEdit] | None = None,
+    change_event: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    ordered_edits = sorted(
+        edits if edits is not None else review.proposed_edits,
+        key=lambda e: (e.sort_order, e.id or 0),
+    )
+    snapshot: dict[str, Any] = {
+        "schema_version": "1.0",
+        "review_id": review.id,
+        "revision_number": next_revision,
+        "name": review.name,
+        "instructions": review.instructions,
+        "ai_review_enabled": review.ai_review_enabled,
+        "ai_analysis_status": review.ai_analysis_status,
+        "lifecycle_status": review.lifecycle_status,
+        "render_status": review.render_status,
+        "recording_ids": [link.recording_id for link in review.recording_links],
+        "approval_summary": compute_edit_summary(ordered_edits),
+        "proposed_edits": [
+            {
+                "id": edit.id,
+                "recording_id": edit.recording_id,
+                "candidate_id": edit.candidate_id,
+                "source": edit.source,
+                "action": edit.action,
+                "title": edit.title,
+                "rationale": edit.rationale,
+                "start_seconds": edit.start_seconds,
+                "end_seconds": edit.end_seconds,
+                "approval_status": edit.approval_status,
+                "alternative_group_key": edit.alternative_group_key,
+                "is_selected_alternative": edit.is_selected_alternative,
+                "sort_order": edit.sort_order,
+            }
+            for edit in ordered_edits
+        ],
+        "saved_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if change_event is not None:
+        snapshot["change_event"] = change_event
+    return snapshot
+
+
+def _append_revision(
+    db: Session,
+    review: VisionReview,
+    *,
+    source: str,
+    summary_note: str | None,
+    edits: list[VisionReviewProposedEdit] | None = None,
+    change_event: dict[str, Any] | None = None,
+) -> VisionReviewEditPlanRevision:
+    next_revision = review.current_revision_number + 1
+    plan_json = _build_plan_snapshot(
+        review,
+        next_revision,
+        edits=edits,
+        change_event=change_event,
+    )
+    sha256 = compute_sha256(canonical_json_bytes(plan_json))
+
+    revision = VisionReviewEditPlanRevision(
+        review_id=review.id,
+        revision_number=next_revision,
+        sha256=sha256,
+        parent_sha256=review.current_revision_sha256,
+        source=source,
+        lifecycle_status=review.lifecycle_status,
+        instructions_snapshot=review.instructions,
+        plan_json=plan_json,
+        summary_note=summary_note,
+    )
+    review.current_revision_number = next_revision
+    review.current_revision_sha256 = sha256
+    db.add(revision)
+    return revision
+
+
+def _reconcile_review_lifecycle(
+    review: VisionReview,
+    edits: list[VisionReviewProposedEdit],
+) -> tuple[str, str]:
+    """Derive next lifecycle status from current edits without triggering rendering or AI."""
+    previous = review.lifecycle_status
+    if previous not in _EDITABLE_LIFECYCLES:
+        return previous, previous
+    summary = compute_edit_summary(edits)
+    if summary["total"] > 0 and summary["pending"] == 0:
+        review.lifecycle_status = "approved"
+    elif summary["total"] > 0 and summary["pending"] > 0:
+        review.lifecycle_status = "in_review"
+    return previous, review.lifecycle_status
+
+
+def _format_approval_note(
+    *,
+    edit_title: str,
+    previous_approval: str,
+    new_approval: str,
+    previous_lifecycle: str,
+    new_lifecycle: str,
+) -> str:
+    if new_approval == "approved":
+        base = f"Approved edit '{edit_title}' ({previous_approval} -> approved)"
+    elif new_approval == "rejected":
+        base = f"Rejected edit '{edit_title}' ({previous_approval} -> rejected)"
+    elif new_approval == "pending" and previous_approval != "pending":
+        base = f"Reset edit '{edit_title}' to pending ({previous_approval} -> pending)"
+    else:
+        base = f"Updated edit '{edit_title}'"
+
+    if previous_lifecycle != new_lifecycle:
+        if new_lifecycle == "approved":
+            return f"{base}; all edits resolved — Review approved (ready for render)"
+        if new_lifecycle == "in_review" and previous_lifecycle == "approved":
+            return f"{base}; Review returned to in review"
+        return f"{base}; Review moved to {new_lifecycle.replace('_', ' ')}"
+    return base
+
+
 def update_review(
     db: Session,
     review_id: int,
     payload: VisionReviewUpdate,
 ) -> VisionReview:
-    review = get_review(db, review_id)
+    review = _get_review_for_write(db, review_id)
     updates = payload.model_dump(exclude_unset=True)
     recording_ids = updates.pop("recording_ids", None)
 
@@ -229,6 +393,21 @@ def update_review(
             project_id=next_project_id,
             deliverable_id=next_deliverable_id,
         )
+
+    previous_lifecycle = review.lifecycle_status
+    previous_ai_enabled = review.ai_review_enabled
+    previous_name = review.name
+    previous_instructions = review.instructions
+    previous_rec_ids = [link.recording_id for link in review.recording_links]
+    previous_scheduled_at = review.scheduled_upload_at
+
+    if "lifecycle_status" in updates and updates["lifecycle_status"] in _RENDER_READY_LIFECYCLES:
+        summary = compute_edit_summary(list(review.proposed_edits))
+        if summary["pending"] > 0:
+            raise ValidationError(
+                f"Cannot transition Review to '{updates['lifecycle_status']}' while "
+                f"{summary['pending']} proposed edit(s) remain pending."
+            )
 
     if "ai_review_enabled" in updates and updates["ai_review_enabled"] is not None:
         enabled = bool(updates["ai_review_enabled"])
@@ -247,18 +426,51 @@ def update_review(
         non_nullable_fields=frozenset({"name", "ai_review_enabled", "lifecycle_status"}),
     )
 
+    recordings_changed = False
     if recording_ids is not None:
         recordings = _validate_recordings(db, recording_ids)
-        review.recording_links.clear()
-        db.flush()
-        for sort_order, rec in enumerate(recordings):
-            review.recording_links.append(
-                VisionReviewRecording(
-                    review_id=review.id,
-                    recording_id=rec.id,
-                    sort_order=sort_order,
+        next_rec_ids = [rec.id for rec in recordings]
+        if next_rec_ids != previous_rec_ids:
+            recordings_changed = True
+            review.recording_links.clear()
+            db.flush()
+            for sort_order, rec in enumerate(recordings):
+                review.recording_links.append(
+                    VisionReviewRecording(
+                        review_id=review.id,
+                        recording_id=rec.id,
+                        sort_order=sort_order,
+                    )
                 )
-            )
+
+    changed = (
+        recordings_changed
+        or review.name != previous_name
+        or review.instructions != previous_instructions
+        or review.ai_review_enabled != previous_ai_enabled
+        or review.lifecycle_status != previous_lifecycle
+        or review.project_id != next_project_id
+        or review.deliverable_id != next_deliverable_id
+        or review.scheduled_upload_at != previous_scheduled_at
+        or "project_id" in updates
+        or "deliverable_id" in updates
+    )
+    if changed:
+        _append_revision(
+            db,
+            review,
+            source="manual",
+            summary_note=(
+                f"Updated Review metadata; lifecycle {previous_lifecycle} -> {review.lifecycle_status}"
+                if previous_lifecycle != review.lifecycle_status
+                else "Updated Review metadata"
+            ),
+            change_event={
+                "event_type": "review_updated",
+                "previous_lifecycle_status": previous_lifecycle,
+                "new_lifecycle_status": review.lifecycle_status,
+            },
+        )
 
     commit_or_conflict(db, "Failed to update review due to a constraint violation.")
     return get_review(db, review.id)
@@ -275,39 +487,98 @@ def add_proposed_edit(
     review_id: int,
     payload: VisionReviewProposedEditCreate,
 ) -> VisionReviewProposedEdit:
-    review = get_review(db, review_id)
-    if payload.recording_id is not None:
-        attached_ids = {link.recording_id for link in review.recording_links}
-        if payload.recording_id not in attached_ids:
-            raise ValidationError(
-                f"Recording {payload.recording_id} is not attached to Review {review_id}."
-            )
-    if payload.candidate_id is not None and db.get(VisionReviewCandidate, payload.candidate_id) is None:
-        raise NotFoundError(f"Vision Review candidate {payload.candidate_id} not found.")
+    from sqlalchemy.exc import IntegrityError, OperationalError
 
-    edit = VisionReviewProposedEdit(
-        review_id=review.id,
-        recording_id=payload.recording_id,
-        candidate_id=payload.candidate_id,
-        source=payload.source,
-        action=payload.action,
-        title=payload.title.strip(),
-        rationale=payload.rationale.strip() if payload.rationale and payload.rationale.strip() else None,
-        start_seconds=payload.start_seconds,
-        end_seconds=payload.end_seconds,
-        # Every proposed edit — AI or manual — always starts pending individual approval.
-        approval_status="pending",
-        alternative_group_key=payload.alternative_group_key,
-        is_selected_alternative=payload.is_selected_alternative,
-        sort_order=payload.sort_order if payload.sort_order else len(review.proposed_edits),
-        metadata_json=payload.metadata_json,
+    has_expected_sha = "expected_sha256" in payload.model_fields_set
+    attempts = 1 if has_expected_sha else _MAX_CONCURRENT_RETRIES
+
+    for attempt in range(attempts):
+        review = _get_review_for_write(db, review_id)
+        if review.lifecycle_status in _PROTECTED_EDIT_LIFECYCLES:
+            raise ValidationError(
+                f"Cannot add proposed edits while Review is '{review.lifecycle_status}'."
+            )
+        if has_expected_sha:
+            _check_expected_sha(review, payload.expected_sha256)
+
+        if payload.recording_id is not None:
+            attached_ids = {link.recording_id for link in review.recording_links}
+            if payload.recording_id not in attached_ids:
+                raise ValidationError(
+                    f"Recording {payload.recording_id} is not attached to Review {review_id}."
+                )
+        if payload.candidate_id is not None and db.get(VisionReviewCandidate, payload.candidate_id) is None:
+            raise NotFoundError(f"Vision Review candidate {payload.candidate_id} not found.")
+
+        existing_edits = list(
+            db.execute(
+                select(VisionReviewProposedEdit).where(VisionReviewProposedEdit.review_id == review.id)
+            )
+            .scalars()
+            .all()
+        )
+        edit = VisionReviewProposedEdit(
+            review_id=review.id,
+            recording_id=payload.recording_id,
+            candidate_id=payload.candidate_id,
+            source=payload.source,
+            action=payload.action,
+            title=payload.title.strip(),
+            rationale=payload.rationale.strip() if payload.rationale and payload.rationale.strip() else None,
+            start_seconds=payload.start_seconds,
+            end_seconds=payload.end_seconds,
+            # Every proposed edit — AI or manual — always starts pending individual approval.
+            approval_status="pending",
+            alternative_group_key=payload.alternative_group_key,
+            is_selected_alternative=payload.is_selected_alternative,
+            sort_order=payload.sort_order if payload.sort_order else len(existing_edits),
+            metadata_json=payload.metadata_json,
+        )
+        db.add(edit)
+        db.flush()
+
+        all_edits = [*existing_edits, edit]
+        prev_lc, next_lc = _reconcile_review_lifecycle(review, all_edits)
+        note = f"Added proposed edit '{edit.title}' (pending approval)"
+        if prev_lc == "approved" and next_lc == "in_review":
+            note += "; Review returned to in review"
+        _append_revision(
+            db,
+            review,
+            source="ai_proposal" if edit.source in {"ai_proposal", "ai_alternative"} else "manual",
+            summary_note=note,
+            edits=all_edits,
+            change_event={
+                "event_type": "edit_added",
+                "edit_id": edit.id,
+                "edit_title": edit.title,
+                "new_approval_status": "pending",
+                "previous_lifecycle_status": prev_lc,
+                "new_lifecycle_status": next_lc,
+            },
+        )
+
+        try:
+            db.commit()
+            db.refresh(edit)
+            return edit
+        except (IntegrityError, OperationalError) as exc:
+            db.rollback()
+            if not has_expected_sha and attempt < attempts - 1 and _is_retryable_sqlite_conflict(exc):
+                continue
+            raise RevisionConflictError(
+                "Concurrent Review update conflict. Reload the latest review state and retry.",
+                current_sha256=None,
+                current_revision_number=None,
+                expected_sha256=payload.expected_sha256 if has_expected_sha else None,
+            ) from exc
+
+    raise RevisionConflictError(
+        "Concurrent Review update conflict. Reload the latest review state and retry.",
+        current_sha256=None,
+        current_revision_number=None,
+        expected_sha256=None,
     )
-    if review.lifecycle_status == "manual_review":
-        review.lifecycle_status = "in_review"
-    db.add(edit)
-    commit_or_conflict(db, "Failed to create proposed edit due to a constraint violation.")
-    db.refresh(edit)
-    return edit
 
 
 def update_proposed_edit(
@@ -316,66 +587,118 @@ def update_proposed_edit(
     edit_id: int,
     payload: VisionReviewProposedEditUpdate,
 ) -> VisionReviewProposedEdit:
-    review = get_review(db, review_id)
-    edit = db.get(VisionReviewProposedEdit, edit_id)
-    if edit is None or edit.review_id != review.id:
-        raise NotFoundError(f"Proposed edit {edit_id} not found in Review {review_id}.")
+    from sqlalchemy.exc import IntegrityError, OperationalError
 
-    updates = payload.model_dump(exclude_unset=True)
-    if "recording_id" in updates and updates["recording_id"] is not None:
-        attached_ids = {link.recording_id for link in review.recording_links}
-        if updates["recording_id"] not in attached_ids:
+    raw_updates = payload.model_dump(exclude_unset=True)
+    has_expected_sha = "expected_sha256" in raw_updates
+    expected_sha = raw_updates.pop("expected_sha256", None)
+    attempts = 1 if has_expected_sha else _MAX_CONCURRENT_RETRIES
+
+    for attempt in range(attempts):
+        review = _get_review_for_write(db, review_id)
+        if review.lifecycle_status in _PROTECTED_EDIT_LIFECYCLES:
             raise ValidationError(
-                f"Recording {updates['recording_id']} is not attached to Review {review_id}."
+                f"Cannot modify proposed edits while Review is '{review.lifecycle_status}'."
             )
+        if has_expected_sha:
+            _check_expected_sha(review, expected_sha)
 
-    next_start = updates.get("start_seconds", edit.start_seconds)
-    next_end = updates.get("end_seconds", edit.end_seconds)
-    if next_start is not None and next_end is not None and next_end < next_start:
-        raise ValidationError("end_seconds must be greater than or equal to start_seconds.")
+        edit = db.get(VisionReviewProposedEdit, edit_id)
+        if edit is None or edit.review_id != review.id:
+            raise NotFoundError(f"Proposed edit {edit_id} not found in Review {review_id}.")
 
-    apply_updates(
-        edit,
-        updates,
-        non_nullable_fields=frozenset({"action", "title", "approval_status", "is_selected_alternative", "sort_order"}),
+        updates = dict(raw_updates)
+        if "recording_id" in updates and updates["recording_id"] is not None:
+            attached_ids = {link.recording_id for link in review.recording_links}
+            if updates["recording_id"] not in attached_ids:
+                raise ValidationError(
+                    f"Recording {updates['recording_id']} is not attached to Review {review_id}."
+                )
+
+        next_start = updates.get("start_seconds", edit.start_seconds)
+        next_end = updates.get("end_seconds", edit.end_seconds)
+        if next_start is not None and next_end is not None and next_end < next_start:
+            raise ValidationError("end_seconds must be greater than or equal to start_seconds.")
+
+        previous_values = {field: getattr(edit, field) for field in updates}
+        previous_approval = edit.approval_status
+
+        apply_updates(
+            edit,
+            updates,
+            non_nullable_fields=frozenset(
+                {"action", "title", "approval_status", "is_selected_alternative", "sort_order"}
+            ),
+        )
+
+        field_changed = any(getattr(edit, field) != prev for field, prev in previous_values.items())
+        if not field_changed:
+            return edit
+
+        db.flush()
+        all_edits = list(
+            db.execute(
+                select(VisionReviewProposedEdit).where(VisionReviewProposedEdit.review_id == review.id)
+            )
+            .scalars()
+            .all()
+        )
+        prev_lc, next_lc = _reconcile_review_lifecycle(review, all_edits)
+        approval_changed = edit.approval_status != previous_approval
+        event_type = (
+            "edit_reset"
+            if approval_changed and edit.approval_status == "pending"
+            else "edit_approved"
+            if approval_changed and edit.approval_status == "approved"
+            else "edit_rejected"
+            if approval_changed and edit.approval_status == "rejected"
+            else "edit_updated"
+        )
+        note = _format_approval_note(
+            edit_title=edit.title,
+            previous_approval=previous_approval,
+            new_approval=edit.approval_status,
+            previous_lifecycle=prev_lc,
+            new_lifecycle=next_lc,
+        )
+        _append_revision(
+            db,
+            review,
+            source="approval_update" if approval_changed else "manual",
+            summary_note=note,
+            edits=all_edits,
+            change_event={
+                "event_type": event_type,
+                "edit_id": edit.id,
+                "edit_title": edit.title,
+                "previous_approval_status": previous_approval,
+                "new_approval_status": edit.approval_status,
+                "previous_lifecycle_status": prev_lc,
+                "new_lifecycle_status": next_lc,
+            },
+        )
+
+        try:
+            db.commit()
+            db.refresh(edit)
+            return edit
+        except (IntegrityError, OperationalError) as exc:
+            db.rollback()
+            if not has_expected_sha and attempt < attempts - 1 and _is_retryable_sqlite_conflict(exc):
+                continue
+            raise RevisionConflictError(
+                "Concurrent approval conflict detected. Reload the latest review state and retry.",
+                current_sha256=None,
+                current_revision_number=None,
+                expected_sha256=expected_sha if has_expected_sha else None,
+            ) from exc
+
+    raise RevisionConflictError(
+        "Concurrent approval conflict detected. Reload the latest review state and retry.",
+        current_sha256=None,
+        current_revision_number=None,
+        expected_sha256=None,
     )
-
-    commit_or_conflict(db, "Failed to update proposed edit due to a constraint violation.")
-    db.refresh(edit)
-    return edit
-
-
-def _build_plan_snapshot(review: VisionReview, next_revision: int) -> dict[str, Any]:
-    return {
-        "schema_version": "1.0",
-        "review_id": review.id,
-        "revision_number": next_revision,
-        "name": review.name,
-        "instructions": review.instructions,
-        "ai_review_enabled": review.ai_review_enabled,
-        "ai_analysis_status": review.ai_analysis_status,
-        "lifecycle_status": review.lifecycle_status,
-        "recording_ids": [link.recording_id for link in review.recording_links],
-        "proposed_edits": [
-            {
-                "id": edit.id,
-                "recording_id": edit.recording_id,
-                "candidate_id": edit.candidate_id,
-                "source": edit.source,
-                "action": edit.action,
-                "title": edit.title,
-                "rationale": edit.rationale,
-                "start_seconds": edit.start_seconds,
-                "end_seconds": edit.end_seconds,
-                "approval_status": edit.approval_status,
-                "alternative_group_key": edit.alternative_group_key,
-                "is_selected_alternative": edit.is_selected_alternative,
-                "sort_order": edit.sort_order,
-            }
-            for edit in review.proposed_edits
-        ],
-        "saved_at": datetime.now(timezone.utc).isoformat(),
-    }
 
 
 def save_review_revision(
@@ -383,33 +706,20 @@ def save_review_revision(
     review_id: int,
     payload: VisionReviewEditPlanRevisionCreate,
 ) -> VisionReviewEditPlanRevision:
-    review = get_review(db, review_id)
-    if payload.expected_sha256 != review.current_revision_sha256:
-        raise RevisionConflictError(
-            "Review edit-plan version mismatch. Reload the latest review state before saving.",
-            current_sha256=review.current_revision_sha256,
-            current_revision_number=review.current_revision_number,
-            expected_sha256=payload.expected_sha256,
-        )
+    review = _get_review_for_write(db, review_id)
+    _check_expected_sha(review, payload.expected_sha256)
 
-    next_revision = review.current_revision_number + 1
-    plan_json = _build_plan_snapshot(review, next_revision)
-    sha256 = compute_sha256(canonical_json_bytes(plan_json))
-
-    revision = VisionReviewEditPlanRevision(
-        review_id=review.id,
-        revision_number=next_revision,
-        sha256=sha256,
-        parent_sha256=review.current_revision_sha256,
+    revision = _append_revision(
+        db,
+        review,
         source=payload.source,
-        lifecycle_status=review.lifecycle_status,
-        instructions_snapshot=review.instructions,
-        plan_json=plan_json,
         summary_note=payload.summary_note,
+        change_event={
+            "event_type": "manual_snapshot",
+            "previous_lifecycle_status": review.lifecycle_status,
+            "new_lifecycle_status": review.lifecycle_status,
+        },
     )
-    review.current_revision_number = next_revision
-    review.current_revision_sha256 = sha256
-    db.add(revision)
     commit_or_conflict(db, "Failed to save review edit-plan revision due to a conflict.")
     db.refresh(revision)
     return revision

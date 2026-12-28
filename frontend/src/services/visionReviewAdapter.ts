@@ -1225,6 +1225,26 @@ export function computeReviewApprovalProgress(
   return { total, pending, approved, rejected, approval_progress_pct }
 }
 
+export function isReviewLockedForEdits(lifecycleStatus: ReviewLifecycleStatus): boolean {
+  return (
+    lifecycleStatus === 'rendering' ||
+    lifecycleStatus === 'rendered' ||
+    lifecycleStatus === 'archived'
+  )
+}
+
+export function isReviewReadyForRender(review: {
+  lifecycle_status: ReviewLifecycleStatus
+  proposed_edit_count: number
+  pending_edit_count: number
+}): boolean {
+  return (
+    review.lifecycle_status === 'approved' &&
+    review.proposed_edit_count > 0 &&
+    review.pending_edit_count === 0
+  )
+}
+
 export function validateCreateReviewInput(input: VisionReviewCreateInput): string[] {
   const errors: string[] = []
   const name = input.name.trim()

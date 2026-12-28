@@ -1970,6 +1970,24 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
     'archived',
   ])
 
+  const EDITABLE_REVIEW_LIFECYCLES = new Set<MockReviewLifecycleStatus>([
+    'draft',
+    'queued_for_ai',
+    'manual_review',
+    'in_review',
+    'approved',
+  ])
+  const PROTECTED_EDIT_LIFECYCLES = new Set<MockReviewLifecycleStatus>([
+    'rendering',
+    'rendered',
+    'archived',
+  ])
+  const RENDER_READY_LIFECYCLES = new Set<MockReviewLifecycleStatus>([
+    'approved',
+    'rendering',
+    'rendered',
+  ])
+
   const computeReviewEditSummary = (edits: MockVisionReviewProposedEdit[]) => {
     const total = edits.length
     const approved = edits.filter((e) => e.approval_status === 'approved').length
@@ -1977,6 +1995,130 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
     const pending = edits.filter((e) => e.approval_status === 'pending').length
     const approval_progress_pct = total > 0 ? Math.round((approved / total) * 100) : 0
     return { total, pending, approved, rejected, approval_progress_pct }
+  }
+
+  const reconcileMockReviewLifecycle = (
+    review: MockVisionReview,
+    edits: MockVisionReviewProposedEdit[],
+  ): { previous: MockReviewLifecycleStatus; next: MockReviewLifecycleStatus } => {
+    const previous = review.lifecycle_status
+    if (!EDITABLE_REVIEW_LIFECYCLES.has(previous)) {
+      return { previous, next: previous }
+    }
+    const summary = computeReviewEditSummary(edits)
+    if (summary.total > 0 && summary.pending === 0) {
+      review.lifecycle_status = 'approved'
+    } else if (summary.total > 0 && summary.pending > 0) {
+      review.lifecycle_status = 'in_review'
+    }
+    return { previous, next: review.lifecycle_status }
+  }
+
+  const formatMockApprovalNote = ({
+    editTitle,
+    previousApproval,
+    newApproval,
+    previousLifecycle,
+    newLifecycle,
+  }: {
+    editTitle: string
+    previousApproval: MockProposedEditApprovalStatus
+    newApproval: MockProposedEditApprovalStatus
+    previousLifecycle: MockReviewLifecycleStatus
+    newLifecycle: MockReviewLifecycleStatus
+  }): string => {
+    let base = `Updated edit '${editTitle}'`
+    if (newApproval === 'approved') {
+      base = `Approved edit '${editTitle}' (${previousApproval} -> approved)`
+    } else if (newApproval === 'rejected') {
+      base = `Rejected edit '${editTitle}' (${previousApproval} -> rejected)`
+    } else if (newApproval === 'pending' && previousApproval !== 'pending') {
+      base = `Reset edit '${editTitle}' to pending (${previousApproval} -> pending)`
+    }
+    if (previousLifecycle !== newLifecycle) {
+      if (newLifecycle === 'approved') {
+        return `${base}; all edits resolved — Review approved (ready for render)`
+      }
+      if (newLifecycle === 'in_review' && previousLifecycle === 'approved') {
+        return `${base}; Review returned to in review`
+      }
+      return `${base}; Review moved to ${newLifecycle.replace('_', ' ')}`
+    }
+    return base
+  }
+
+  const appendMockReviewRevision = (
+    review: MockVisionReview,
+    {
+      source,
+      summaryNote,
+      changeEvent,
+      savedAt = new Date().toISOString(),
+    }: {
+      source: MockEditPlanRevisionSource
+      summaryNote: string | null
+      changeEvent?: Record<string, unknown>
+      savedAt?: string
+    },
+  ): MockVisionReviewEditPlanRevision => {
+    const nextNum = review.current_revision_number + 1
+    const links = store.visionReviewRecordings
+      .filter((l) => l.review_id === review.id)
+      .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+    const edits = store.visionReviewProposedEdits
+      .filter((e) => e.review_id === review.id)
+      .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+    const planJson: Record<string, unknown> = {
+      schema_version: '1.0',
+      review_id: review.id,
+      revision_number: nextNum,
+      name: review.name,
+      instructions: review.instructions,
+      ai_review_enabled: review.ai_review_enabled,
+      ai_analysis_status: review.ai_analysis_status,
+      lifecycle_status: review.lifecycle_status,
+      render_status: review.render_status,
+      recording_ids: links.map((l) => l.recording_id),
+      approval_summary: computeReviewEditSummary(edits),
+      proposed_edits: edits.map((e) => ({
+        id: e.id,
+        recording_id: e.recording_id,
+        candidate_id: e.candidate_id,
+        source: e.source,
+        action: e.action,
+        title: e.title,
+        rationale: e.rationale,
+        start_seconds: e.start_seconds,
+        end_seconds: e.end_seconds,
+        approval_status: e.approval_status,
+        alternative_group_key: e.alternative_group_key,
+        is_selected_alternative: e.is_selected_alternative,
+        sort_order: e.sort_order,
+      })),
+      saved_at: savedAt,
+    }
+    if (changeEvent) {
+      planJson.change_event = changeEvent
+    }
+    const sha = computeMockSha256(planJson)
+    const revision: MockVisionReviewEditPlanRevision = {
+      id: nextVisionReviewPlanRevId++,
+      review_id: review.id,
+      revision_number: nextNum,
+      sha256: sha,
+      parent_sha256: review.current_revision_sha256,
+      source,
+      lifecycle_status: review.lifecycle_status,
+      instructions_snapshot: review.instructions,
+      plan_json: planJson,
+      summary_note: summaryNote,
+      created_at: savedAt,
+    }
+    store.visionReviewEditPlanRevisions.push(revision)
+    review.current_revision_number = nextNum
+    review.current_revision_sha256 = sha
+    review.updated_at = savedAt
+    return revision
   }
 
   const serializeMockReviewSummary = (review: MockVisionReview) => {
@@ -3550,6 +3692,40 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
             })
           }
           const body = await readJson(req)
+          if (PROTECTED_EDIT_LIFECYCLES.has(review.lifecycle_status)) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: `Cannot modify proposed edits while Review is '${review.lifecycle_status}'.`,
+            })
+          }
+          if (Object.prototype.hasOwnProperty.call(body, 'expected_sha256')) {
+            const expectedSha =
+              body.expected_sha256 === null || body.expected_sha256 === undefined
+                ? null
+                : typeof body.expected_sha256 === 'string'
+                  ? body.expected_sha256
+                  : ''
+            if (expectedSha !== review.current_revision_sha256) {
+              return sendJson(res, 409, {
+                code: 'conflict',
+                detail: 'Review edit-plan version mismatch. Reload the latest review state before saving.',
+                current_sha256: review.current_revision_sha256,
+                current_revision_number: review.current_revision_number,
+                expected_sha256: expectedSha,
+              })
+            }
+          }
+          const prevRecordingId = edit.recording_id
+          const prevAction = edit.action
+          const prevApproval = edit.approval_status
+          const prevTitle = edit.title
+          const prevRationale = edit.rationale
+          const prevStart = edit.start_seconds
+          const prevEnd = edit.end_seconds
+          const prevSelectedAlt = edit.is_selected_alternative
+          const prevAltGroup = edit.alternative_group_key
+
+          let nextRecordingId = edit.recording_id
           if (body.recording_id !== undefined && body.recording_id !== null) {
             const rid = Number(body.recording_id)
             const attached = store.visionReviewRecordings.some(
@@ -3561,16 +3737,18 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
                 detail: `Recording ${rid} is not attached to Review ${reviewId}.`,
               })
             }
-            edit.recording_id = rid
+            nextRecordingId = rid
           } else if (body.recording_id === null) {
-            edit.recording_id = null
+            nextRecordingId = null
           }
+          let nextAction = edit.action
           if (typeof body.action === 'string') {
             if (!VALID_EDIT_ACTIONS.has(body.action as MockProposedEditAction)) {
               return sendJson(res, 422, { code: 'validation_error', detail: `Invalid action: ${body.action}` })
             }
-            edit.action = body.action as MockProposedEditAction
+            nextAction = body.action as MockProposedEditAction
           }
+          let nextApproval = edit.approval_status
           if (typeof body.approval_status === 'string') {
             if (!VALID_EDIT_APPROVALS.has(body.approval_status as MockProposedEditApprovalStatus)) {
               return sendJson(res, 422, {
@@ -3578,18 +3756,22 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
                 detail: `Invalid approval_status: ${body.approval_status}`,
               })
             }
-            edit.approval_status = body.approval_status as MockProposedEditApprovalStatus
+            nextApproval = body.approval_status as MockProposedEditApprovalStatus
           }
+          let nextTitle = edit.title
           if (typeof body.title === 'string') {
             const t = body.title.trim()
             if (!t) {
               return sendJson(res, 422, { code: 'validation_error', detail: 'title cannot be empty.' })
             }
-            edit.title = t
+            nextTitle = t
           }
-          if (body.rationale !== undefined) {
-            edit.rationale = typeof body.rationale === 'string' ? body.rationale : null
-          }
+          const nextRationale =
+            body.rationale !== undefined
+              ? typeof body.rationale === 'string'
+                ? body.rationale
+                : null
+              : edit.rationale
           const nextStart =
             body.start_seconds !== undefined
               ? body.start_seconds === null
@@ -3614,17 +3796,75 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
               detail: 'end_seconds must be greater than or equal to start_seconds.',
             })
           }
+          const nextSelectedAlt =
+            typeof body.is_selected_alternative === 'boolean'
+              ? body.is_selected_alternative
+              : edit.is_selected_alternative
+          const nextAltGroup =
+            body.alternative_group_key !== undefined
+              ? typeof body.alternative_group_key === 'string'
+                ? body.alternative_group_key
+                : null
+              : edit.alternative_group_key
+
+          edit.recording_id = nextRecordingId
+          edit.action = nextAction
+          edit.approval_status = nextApproval
+          edit.title = nextTitle
+          edit.rationale = nextRationale
           edit.start_seconds = nextStart
           edit.end_seconds = nextEnd
-          if (typeof body.is_selected_alternative === 'boolean') {
-            edit.is_selected_alternative = body.is_selected_alternative
+          edit.is_selected_alternative = nextSelectedAlt
+          edit.alternative_group_key = nextAltGroup
+
+          const fieldChanged =
+            nextRecordingId !== prevRecordingId ||
+            nextAction !== prevAction ||
+            nextApproval !== prevApproval ||
+            nextTitle !== prevTitle ||
+            nextRationale !== prevRationale ||
+            nextStart !== prevStart ||
+            nextEnd !== prevEnd ||
+            nextSelectedAlt !== prevSelectedAlt ||
+            nextAltGroup !== prevAltGroup
+          if (!fieldChanged) {
+            return sendJson(res, 200, edit)
           }
-          if (body.alternative_group_key !== undefined) {
-            edit.alternative_group_key =
-              typeof body.alternative_group_key === 'string' ? body.alternative_group_key : null
-          }
-          edit.updated_at = new Date().toISOString()
-          review.updated_at = edit.updated_at
+
+          const now = new Date().toISOString()
+          edit.updated_at = now
+          const reviewEdits = store.visionReviewProposedEdits.filter((e) => e.review_id === reviewId)
+          const { previous: prevLc, next: nextLc } = reconcileMockReviewLifecycle(review, reviewEdits)
+          const approvalChanged = nextApproval !== prevApproval
+          const eventType =
+            approvalChanged && nextApproval === 'pending'
+              ? 'edit_reset'
+              : approvalChanged && nextApproval === 'approved'
+                ? 'edit_approved'
+                : approvalChanged && nextApproval === 'rejected'
+                  ? 'edit_rejected'
+                  : 'edit_updated'
+          const note = formatMockApprovalNote({
+            editTitle: edit.title,
+            previousApproval: prevApproval,
+            newApproval: nextApproval,
+            previousLifecycle: prevLc,
+            newLifecycle: nextLc,
+          })
+          appendMockReviewRevision(review, {
+            source: approvalChanged ? 'approval_update' : 'manual',
+            summaryNote: note,
+            savedAt: now,
+            changeEvent: {
+              event_type: eventType,
+              edit_id: edit.id,
+              edit_title: edit.title,
+              previous_approval_status: prevApproval,
+              new_approval_status: nextApproval,
+              previous_lifecycle_status: prevLc,
+              new_lifecycle_status: nextLc,
+            },
+          })
           return sendJson(res, 200, edit)
         }
 
@@ -3636,6 +3876,29 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
             return sendJson(res, 404, { code: 'not_found', detail: `Vision Review ${reviewId} not found.` })
           }
           const body = await readJson(req)
+          if (PROTECTED_EDIT_LIFECYCLES.has(review.lifecycle_status)) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: `Cannot add proposed edits while Review is '${review.lifecycle_status}'.`,
+            })
+          }
+          if (Object.prototype.hasOwnProperty.call(body, 'expected_sha256')) {
+            const expectedSha =
+              body.expected_sha256 === null || body.expected_sha256 === undefined
+                ? null
+                : typeof body.expected_sha256 === 'string'
+                  ? body.expected_sha256
+                  : ''
+            if (expectedSha !== review.current_revision_sha256) {
+              return sendJson(res, 409, {
+                code: 'conflict',
+                detail: 'Review edit-plan version mismatch. Reload the latest review state before saving.',
+                current_sha256: review.current_revision_sha256,
+                current_revision_number: review.current_revision_number,
+                expected_sha256: expectedSha,
+              })
+            }
+          }
           const title = typeof body.title === 'string' ? body.title.trim() : ''
           if (!title) {
             return sendJson(res, 422, { code: 'validation_error', detail: 'Edit title is required.' })
@@ -3709,10 +3972,25 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
             updated_at: now,
           }
           store.visionReviewProposedEdits.push(edit)
-          if (review.lifecycle_status === 'manual_review') {
-            review.lifecycle_status = 'in_review'
+          const reviewEdits = store.visionReviewProposedEdits.filter((e) => e.review_id === reviewId)
+          const { previous: prevLc, next: nextLc } = reconcileMockReviewLifecycle(review, reviewEdits)
+          let note = `Added proposed edit '${edit.title}' (pending approval)`
+          if (prevLc === 'approved' && nextLc === 'in_review') {
+            note += '; Review returned to in review'
           }
-          review.updated_at = now
+          appendMockReviewRevision(review, {
+            source: source === 'ai_proposal' || source === 'ai_alternative' ? 'ai_proposal' : 'manual',
+            summaryNote: note,
+            savedAt: now,
+            changeEvent: {
+              event_type: 'edit_added',
+              edit_id: edit.id,
+              edit_title: edit.title,
+              new_approval_status: 'pending',
+              previous_lifecycle_status: prevLc,
+              new_lifecycle_status: nextLc,
+            },
+          })
           return sendJson(res, 201, edit)
         }
 
@@ -3767,63 +4045,20 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
                 expected_sha256: expectedSha,
               })
             }
-            const nextNum = review.current_revision_number + 1
-            const savedAt = new Date().toISOString()
-            const links = store.visionReviewRecordings
-              .filter((l) => l.review_id === reviewId)
-              .sort((a, b) => a.sort_order - b.sort_order)
-            const edits = store.visionReviewProposedEdits
-              .filter((e) => e.review_id === reviewId)
-              .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
-            const planJson = {
-              schema_version: '1.0',
-              review_id: review.id,
-              revision_number: nextNum,
-              name: review.name,
-              instructions: review.instructions,
-              ai_review_enabled: review.ai_review_enabled,
-              ai_analysis_status: review.ai_analysis_status,
-              lifecycle_status: review.lifecycle_status,
-              recording_ids: links.map((l) => l.recording_id),
-              proposed_edits: edits.map((e) => ({
-                id: e.id,
-                recording_id: e.recording_id,
-                candidate_id: e.candidate_id,
-                source: e.source,
-                action: e.action,
-                title: e.title,
-                rationale: e.rationale,
-                start_seconds: e.start_seconds,
-                end_seconds: e.end_seconds,
-                approval_status: e.approval_status,
-                alternative_group_key: e.alternative_group_key,
-                is_selected_alternative: e.is_selected_alternative,
-                sort_order: e.sort_order,
-              })),
-              saved_at: savedAt,
-            }
-            const sha = computeMockSha256(planJson)
             const source: MockEditPlanRevisionSource =
               body.source === 'ai_proposal' || body.source === 'approval_update'
                 ? body.source
                 : 'manual'
-            const revision: MockVisionReviewEditPlanRevision = {
-              id: nextVisionReviewPlanRevId++,
-              review_id: review.id,
-              revision_number: nextNum,
-              sha256: sha,
-              parent_sha256: review.current_revision_sha256,
+            const revision = appendMockReviewRevision(review, {
               source,
-              lifecycle_status: review.lifecycle_status,
-              instructions_snapshot: review.instructions,
-              plan_json: planJson,
-              summary_note: typeof body.summary_note === 'string' ? body.summary_note.trim() || null : null,
-              created_at: savedAt,
-            }
-            store.visionReviewEditPlanRevisions.push(revision)
-            review.current_revision_number = nextNum
-            review.current_revision_sha256 = sha
-            review.updated_at = savedAt
+              summaryNote:
+                typeof body.summary_note === 'string' ? body.summary_note.trim() || null : null,
+              changeEvent: {
+                event_type: 'manual_snapshot',
+                previous_lifecycle_status: review.lifecycle_status,
+                new_lifecycle_status: review.lifecycle_status,
+              },
+            })
             return sendJson(res, 201, revision)
           }
         }
@@ -3842,6 +4077,37 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
           }
           if (method === 'PATCH') {
             const body = await readJson(req)
+            const prevName = review.name
+            const prevInstructions = review.instructions
+            const prevAiEnabled = review.ai_review_enabled
+            const prevLifecycle = review.lifecycle_status
+            const prevScheduledAt = review.scheduled_upload_at
+            const prevRecIds = store.visionReviewRecordings
+              .filter((l) => l.review_id === reviewId)
+              .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+              .map((l) => l.recording_id)
+
+            if (typeof body.lifecycle_status === 'string') {
+              if (!VALID_REVIEW_LIFECYCLES.has(body.lifecycle_status as MockReviewLifecycleStatus)) {
+                return sendJson(res, 422, {
+                  code: 'validation_error',
+                  detail: `Invalid lifecycle_status: ${body.lifecycle_status}`,
+                })
+              }
+              const nextLc = body.lifecycle_status as MockReviewLifecycleStatus
+              if (RENDER_READY_LIFECYCLES.has(nextLc)) {
+                const edits = store.visionReviewProposedEdits.filter((e) => e.review_id === reviewId)
+                const summary = computeReviewEditSummary(edits)
+                if (summary.pending > 0) {
+                  return sendJson(res, 422, {
+                    code: 'validation_error',
+                    detail: `Cannot transition Review to '${nextLc}' while ${summary.pending} proposed edit(s) remain pending.`,
+                  })
+                }
+              }
+            }
+
+            let recordingsChanged = false
             if (body.recording_ids !== undefined) {
               const check = validateMockReviewRecordingIds(body.recording_ids)
               if (!check.ids) {
@@ -3850,19 +4116,24 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
                   detail: check.detail,
                 })
               }
-              store.visionReviewRecordings = store.visionReviewRecordings.filter(
-                (l) => l.review_id !== reviewId,
-              )
-              const now = new Date().toISOString()
-              check.ids.forEach((rid, i) => {
-                store.visionReviewRecordings.push({
-                  id: nextVisionReviewRecLinkId++,
-                  review_id: reviewId,
-                  recording_id: rid,
-                  sort_order: i,
-                  created_at: now,
+              recordingsChanged =
+                check.ids.length !== prevRecIds.length ||
+                check.ids.some((rid, i) => rid !== prevRecIds[i])
+              if (recordingsChanged) {
+                store.visionReviewRecordings = store.visionReviewRecordings.filter(
+                  (l) => l.review_id !== reviewId,
+                )
+                const now = new Date().toISOString()
+                check.ids.forEach((rid, i) => {
+                  store.visionReviewRecordings.push({
+                    id: nextVisionReviewRecLinkId++,
+                    review_id: reviewId,
+                    recording_id: rid,
+                    sort_order: i,
+                    created_at: now,
+                  })
                 })
-              })
+              }
             }
             if (typeof body.name === 'string') {
               const trimmed = body.name.trim()
@@ -3897,19 +4168,35 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
               review.ai_review_enabled = enabled
             }
             if (typeof body.lifecycle_status === 'string') {
-              if (!VALID_REVIEW_LIFECYCLES.has(body.lifecycle_status as MockReviewLifecycleStatus)) {
-                return sendJson(res, 422, {
-                  code: 'validation_error',
-                  detail: `Invalid lifecycle_status: ${body.lifecycle_status}`,
-                })
-              }
               review.lifecycle_status = body.lifecycle_status as MockReviewLifecycleStatus
             }
             if (body.scheduled_upload_at !== undefined) {
               review.scheduled_upload_at =
                 typeof body.scheduled_upload_at === 'string' ? body.scheduled_upload_at : null
             }
-            review.updated_at = new Date().toISOString()
+            const changed =
+              recordingsChanged ||
+              review.name !== prevName ||
+              review.instructions !== prevInstructions ||
+              review.ai_review_enabled !== prevAiEnabled ||
+              review.lifecycle_status !== prevLifecycle ||
+              review.scheduled_upload_at !== prevScheduledAt
+            if (changed) {
+              appendMockReviewRevision(review, {
+                source: 'manual',
+                summaryNote:
+                  prevLifecycle !== review.lifecycle_status
+                    ? `Updated Review metadata; lifecycle ${prevLifecycle} -> ${review.lifecycle_status}`
+                    : 'Updated Review metadata',
+                changeEvent: {
+                  event_type: 'review_updated',
+                  previous_lifecycle_status: prevLifecycle,
+                  new_lifecycle_status: review.lifecycle_status,
+                },
+              })
+            } else {
+              review.updated_at = new Date().toISOString()
+            }
             return sendJson(res, 200, serializeMockReviewDetail(review))
           }
           if (method === 'DELETE') {

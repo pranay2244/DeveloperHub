@@ -396,6 +396,7 @@ export interface VisionReviewProposedEditCreate {
   is_selected_alternative?: boolean
   sort_order?: number
   metadata_json?: Record<string, unknown> | null
+  expected_sha256?: string | null
 }
 
 export interface VisionReviewProposedEditUpdate {
@@ -410,6 +411,7 @@ export interface VisionReviewProposedEditUpdate {
   is_selected_alternative?: boolean
   sort_order?: number
   metadata_json?: Record<string, unknown> | null
+  expected_sha256?: string | null
 }
 
 export interface VisionReviewEditSummary {
