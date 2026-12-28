@@ -4270,5 +4270,238 @@ test('candidate historical revision reads stay read-only, compare against saved 
   )
 })
 
+test('mock GET /api/gamecut/deliverables/{id}/history aggregates candidate and review revisions chronologically', async () => {
+  const handler = createMockApiHandler()
+
+  // Missing deliverable -> 404
+  const missingRes = await invoke(handler, 'GET', '/api/gamecut/deliverables/99999/history')
+  assert.equal(missingRes.status, 404)
+
+  // Create fresh project + deliverable -> empty history []
+  const projRes = await invoke(handler, 'POST', '/api/gamecut/projects', {
+    name: 'Deliverable History Test Project',
+  })
+  assert.equal(projRes.status, 201)
+  const projectId = (projRes.body as { id: number }).id
+
+  const delRes = await invoke(handler, 'POST', `/api/gamecut/projects/${projectId}/deliverables`, {
+    title: 'Unified History Cut',
+    deliverable_type: 'full_video',
+  })
+  assert.equal(delRes.status, 201)
+  const deliverableId = (delRes.body as { id: number }).id
+
+  const emptyRes = await invoke(handler, 'GET', `/api/gamecut/deliverables/${deliverableId}/history`)
+  assert.equal(emptyRes.status, 200)
+  assert.deepEqual(emptyRes.body, [])
+
+  // Get recording ID for linked candidate & review
+  const stateRes = await invoke(handler, 'GET', '/api/gamecut/vision-review/state')
+  const recId = (stateRes.body as BackendVisionReviewStateResponse).recordings[0].id
+
+  // 1) Candidate revision (summary_note omitted -> null, parent_sha256 -> null)
+  const candRes = await invoke(handler, 'POST', '/api/gamecut/vision-review/candidates', {
+    candidate_key: 'DH-MOCK-1',
+    recording_id: recId,
+    deliverable_id: deliverableId,
+    title: 'Opening hook',
+  })
+  assert.equal(candRes.status, 201)
+  const save1 = await invoke(
+    handler,
+    'PUT',
+    '/api/gamecut/vision-review/candidates/DH-MOCK-1/annotations',
+    {
+      expected_sha256: null,
+      review_status: 'in_review',
+      decision: 'candidate',
+      timestamp_mode: 'source',
+      segments: [],
+    },
+  )
+  assert.equal(save1.status, 200)
+  const rev1Sha = (save1.body as { sha256: string }).sha256
+
+  // 2) Vision Review edit-plan revision linked to same deliverable
+  const reviewRes = await invoke(handler, 'POST', '/api/gamecut/vision-review/reviews', {
+    name: 'Unified History Review',
+    recording_ids: [recId],
+    deliverable_id: deliverableId,
+    ai_review_enabled: false,
+  })
+  assert.equal(reviewRes.status, 201)
+  const reviewId = (reviewRes.body as { id: number }).id
+  const editRes = await invoke(
+    handler,
+    'POST',
+    `/api/gamecut/vision-review/reviews/${reviewId}/edits`,
+    { recording_id: recId, title: 'Keep hook', action: 'keep' },
+  )
+  assert.equal(editRes.status, 201)
+
+  // 3) Second candidate revision with summary_note
+  const save2 = await invoke(
+    handler,
+    'PUT',
+    '/api/gamecut/vision-review/candidates/DH-MOCK-1/annotations',
+    {
+      expected_sha256: rev1Sha,
+      review_status: 'approved',
+      decision: 'keep',
+      timestamp_mode: 'clip',
+      summary_note: 'Final hook approved',
+      segments: [],
+    },
+  )
+  assert.equal(save2.status, 200)
+
+  // Stale candidate save still fails with 409 and does not alter history
+  const staleRes = await invoke(
+    handler,
+    'PUT',
+    '/api/gamecut/vision-review/candidates/DH-MOCK-1/annotations',
+    {
+      expected_sha256: rev1Sha,
+      review_status: 'rejected',
+      decision: 'remove',
+      timestamp_mode: 'source',
+      segments: [],
+    },
+  )
+  assert.equal(staleRes.status, 409)
+
+  // Unified deliverable history returns both record types sorted newest first
+  const histRes = await invoke(handler, 'GET', `/api/gamecut/deliverables/${deliverableId}/history`)
+  assert.equal(histRes.status, 200)
+  const entries = histRes.body as Array<{
+    record_type: string
+    id: number
+    parent_id: number
+    candidate_id: number | null
+    candidate_key: string | null
+    candidate_title: string | null
+    review_id: number | null
+    review_name: string | null
+    revision_number: number
+    sha256: string
+    parent_sha256: string | null
+    status: string
+    decision: string | null
+    source: string | null
+    timestamp_mode: string | null
+    summary_note: string | null
+    created_at: string
+  }>
+  assert.equal(entries.length, 3)
+  assert.deepEqual(
+    new Set(entries.map((e) => e.record_type)),
+    new Set(['candidate_revision', 'review_edit_plan_revision']),
+  )
+
+  for (let i = 1; i < entries.length; i += 1) {
+    assert.ok(new Date(entries[i - 1].created_at).getTime() >= new Date(entries[i].created_at).getTime())
+  }
+
+  const candRev1 = entries.find((e) => e.record_type === 'candidate_revision' && e.revision_number === 1)
+  assert.ok(candRev1)
+  assert.equal(candRev1.candidate_key, 'DH-MOCK-1')
+  assert.equal(candRev1.parent_sha256, null)
+  assert.equal(candRev1.summary_note, null)
+  assert.equal(candRev1.review_id, null)
+  assert.equal(candRev1.source, null)
+
+  const planRev = entries.find((e) => e.record_type === 'review_edit_plan_revision')
+  assert.ok(planRev)
+  assert.equal(planRev.review_id, reviewId)
+  assert.equal(planRev.review_name, 'Unified History Review')
+  assert.equal(planRev.candidate_id, null)
+  assert.equal(planRev.decision, null)
+  assert.equal(planRev.timestamp_mode, null)
+
+  // Candidate-level revision history remains unaffected
+  const candListRes = await invoke(handler, 'GET', '/api/gamecut/vision-review/candidates/DH-MOCK-1/revisions')
+  assert.equal(candListRes.status, 200)
+  assert.deepEqual(
+    (candListRes.body as BackendVisionReviewRevision[]).map((r) => r.revision_number),
+    [2, 1],
+  )
+})
+
+test('gameCutApi.getDeliverableHistory targets unified endpoint, sorts newest-first, normalizes missing optionals, and propagates 404', async () => {
+  const originalFetch = globalThis.fetch
+  const calls: string[] = []
+  let status = 200
+  let body: unknown = [
+    {
+      record_type: 'candidate_revision',
+      id: 1,
+      parent_id: 10,
+      candidate_id: 10,
+      candidate_key: 'C-OLD',
+      candidate_title: 'Older candidate',
+      review_id: null,
+      review_name: null,
+      revision_number: 1,
+      sha256: 'sha-old',
+      parent_sha256: undefined,
+      status: 'in_review',
+      decision: 'candidate',
+      source: undefined,
+      timestamp_mode: 'source',
+      summary_note: undefined,
+      created_at: '2026-12-01T10:00:00Z',
+    },
+    {
+      record_type: 'review_edit_plan_revision',
+      id: 2,
+      parent_id: 20,
+      candidate_id: undefined,
+      candidate_key: undefined,
+      candidate_title: undefined,
+      review_id: 20,
+      review_name: 'Newer review',
+      revision_number: 1,
+      sha256: 'sha-new',
+      parent_sha256: null,
+      status: 'in_review',
+      decision: undefined,
+      source: 'manual',
+      timestamp_mode: undefined,
+      summary_note: 'Added edit',
+      created_at: '2026-12-02T12:00:00Z',
+    },
+  ]
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    calls.push(String(input))
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    const items = await gameCutApi.getDeliverableHistory(42)
+    assert.equal(calls[0], '/api/gamecut/deliverables/42/history')
+    assert.equal(items.length, 2)
+    assert.equal(items[0].record_type, 'review_edit_plan_revision')
+    assert.equal(items[0].decision, null)
+    assert.equal(items[0].candidate_id, null)
+    assert.equal(items[1].record_type, 'candidate_revision')
+    assert.equal(items[1].parent_sha256, null)
+    assert.equal(items[1].summary_note, null)
+    assert.equal(items[1].source, null)
+
+    status = 404
+    body = { code: 'not_found', detail: 'Deliverable 999 not found.' }
+    await assert.rejects(
+      () => gameCutApi.getDeliverableHistory(999),
+      (err: unknown) => err instanceof ApiError && err.status === 404 && err.code === 'not_found',
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 
 

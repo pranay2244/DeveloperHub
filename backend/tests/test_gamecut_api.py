@@ -486,9 +486,141 @@ def test_missing_resources_return_404(client: TestClient) -> None:
         "/api/gamecut/recordings/99999",
         "/api/gamecut/projects/99999",
         "/api/gamecut/deliverables/99999",
+        "/api/gamecut/deliverables/99999/history",
         "/api/gamecut/productions/99999",
         "/api/gamecut/production-jobs/99999",
     ):
         resp = client.get(path)
         assert resp.status_code == 404, path
         assert resp.json()["code"] == "not_found"
+
+
+def test_deliverable_history_aggregates_candidate_and_review_revisions(client: TestClient) -> None:
+    game = _create_game(client)
+    rec = _create_recording(
+        client,
+        game_id=game["id"],
+        filename="del_hist.mkv",
+        relative_path="del_hist.mkv",
+        with_metadata=False,
+    )
+    project = _create_project(client, game_id=game["id"], slug="del-hist-proj")
+    del_resp = client.post(
+        f"/api/gamecut/projects/{project['id']}/deliverables",
+        json={"title": "Full Cut", "deliverable_type": "full_video"},
+    )
+    assert del_resp.status_code == 201
+    deliverable_id = del_resp.json()["id"]
+
+    # Empty history returns []
+    empty_resp = client.get(f"/api/gamecut/deliverables/{deliverable_id}/history")
+    assert empty_resp.status_code == 200
+    assert empty_resp.json() == []
+
+    # Candidate revision linked to deliverable (summary_note omitted -> None)
+    cand_resp = client.post(
+        "/api/gamecut/vision-review/candidates",
+        json={
+            "candidate_key": "DH-C001",
+            "recording_id": rec["id"],
+            "deliverable_id": deliverable_id,
+            "title": "Opening moment",
+        },
+    )
+    assert cand_resp.status_code == 201
+    save1 = client.put(
+        "/api/gamecut/vision-review/candidates/DH-C001/annotations",
+        json={
+            "expected_sha256": None,
+            "review_status": "in_review",
+            "decision": "candidate",
+            "timestamp_mode": "source",
+            "segments": [],
+        },
+    )
+    assert save1.status_code == 200
+    rev1_sha = save1.json()["sha256"]
+
+    # Review edit-plan revision linked to same deliverable
+    review_resp = client.post(
+        "/api/gamecut/vision-review/reviews",
+        json={
+            "name": "Full Cut Review",
+            "recording_ids": [rec["id"]],
+            "deliverable_id": deliverable_id,
+            "ai_review_enabled": False,
+        },
+    )
+    assert review_resp.status_code == 201
+    review_id = review_resp.json()["id"]
+    edit_resp = client.post(
+        f"/api/gamecut/vision-review/reviews/{review_id}/edits",
+        json={
+            "recording_id": rec["id"],
+            "title": "Keep opening",
+            "action": "keep",
+        },
+    )
+    assert edit_resp.status_code == 201
+
+    # Second candidate revision with summary_note
+    save2 = client.put(
+        "/api/gamecut/vision-review/candidates/DH-C001/annotations",
+        json={
+            "expected_sha256": rev1_sha,
+            "review_status": "approved",
+            "decision": "keep",
+            "timestamp_mode": "clip",
+            "summary_note": "Approved opening",
+            "segments": [],
+        },
+    )
+    assert save2.status_code == 200
+
+    # Stale candidate save still returns 409 and does not pollute history
+    stale = client.put(
+        "/api/gamecut/vision-review/candidates/DH-C001/annotations",
+        json={
+            "expected_sha256": rev1_sha,
+            "review_status": "rejected",
+            "decision": "remove",
+            "timestamp_mode": "source",
+            "segments": [],
+        },
+    )
+    assert stale.status_code == 409
+
+    # Unified history returns both record types newest first
+    hist_resp = client.get(f"/api/gamecut/deliverables/{deliverable_id}/history")
+    assert hist_resp.status_code == 200
+    items = hist_resp.json()
+    assert len(items) == 3
+    record_types = {item["record_type"] for item in items}
+    assert record_types == {"candidate_revision", "review_edit_plan_revision"}
+
+    # Optional fields are None when absent
+    first_cand = next(
+        item
+        for item in items
+        if item["record_type"] == "candidate_revision" and item["revision_number"] == 1
+    )
+    assert first_cand["parent_sha256"] is None
+    assert first_cand["summary_note"] is None
+    assert first_cand["candidate_key"] == "DH-C001"
+    assert first_cand["review_id"] is None
+
+    plan_item = next(item for item in items if item["record_type"] == "review_edit_plan_revision")
+    assert plan_item["review_id"] == review_id
+    assert plan_item["review_name"] == "Full Cut Review"
+    assert plan_item["candidate_id"] is None
+    assert plan_item["decision"] is None
+    assert plan_item["timestamp_mode"] is None
+
+    # Chronological descending order
+    timestamps = [item["created_at"] for item in items]
+    assert timestamps == sorted(timestamps, reverse=True)
+
+    # Existing candidate-level revision endpoint remains intact
+    cand_revs = client.get("/api/gamecut/vision-review/candidates/DH-C001/revisions")
+    assert cand_revs.status_code == 200
+    assert [r["revision_number"] for r in cand_revs.json()] == [2, 1]

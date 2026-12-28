@@ -1,9 +1,20 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from typing import Any
+
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from app.modules.gamecut.models import Deliverable, Project, ProjectRecording
+from app.modules.gamecut.models import (
+    Deliverable,
+    Project,
+    ProjectRecording,
+    VisionReview,
+    VisionReviewCandidate,
+    VisionReviewEditPlanRevision,
+    VisionReviewRevision,
+)
 from app.modules.gamecut.schemas.common import SortDirection
 from app.modules.gamecut.schemas.projects import (
     DeliverableCreate,
@@ -299,3 +310,89 @@ def delete_deliverable(db: Session, deliverable_id: int) -> None:
     deliverable = get_deliverable(db, deliverable_id)
     db.delete(deliverable)
     db.commit()
+
+
+def _normalize_utc_timestamp(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def list_deliverable_history(db: Session, deliverable_id: int) -> list[dict[str, Any]]:
+    """Aggregate candidate annotation revisions and review edit-plan revisions for a deliverable."""
+    get_deliverable(db, deliverable_id)
+
+    entries: list[dict[str, Any]] = []
+
+    candidate_stmt = (
+        select(VisionReviewRevision, VisionReviewCandidate)
+        .join(
+            VisionReviewCandidate,
+            VisionReviewRevision.candidate_id == VisionReviewCandidate.id,
+        )
+        .where(VisionReviewCandidate.deliverable_id == deliverable_id)
+    )
+    for rev, candidate in db.execute(candidate_stmt).all():
+        entries.append(
+            {
+                "record_type": "candidate_revision",
+                "id": rev.id,
+                "parent_id": candidate.id,
+                "candidate_id": candidate.id,
+                "candidate_key": candidate.candidate_key,
+                "candidate_title": candidate.title,
+                "review_id": None,
+                "review_name": None,
+                "revision_number": rev.revision_number,
+                "sha256": rev.sha256,
+                "parent_sha256": rev.parent_sha256,
+                "status": rev.review_status,
+                "decision": rev.decision,
+                "source": None,
+                "timestamp_mode": rev.timestamp_mode,
+                "summary_note": rev.summary_note,
+                "created_at": rev.created_at,
+            }
+        )
+
+    plan_stmt = (
+        select(VisionReviewEditPlanRevision, VisionReview)
+        .join(
+            VisionReview,
+            VisionReviewEditPlanRevision.review_id == VisionReview.id,
+        )
+        .where(VisionReview.deliverable_id == deliverable_id)
+    )
+    for rev, review in db.execute(plan_stmt).all():
+        entries.append(
+            {
+                "record_type": "review_edit_plan_revision",
+                "id": rev.id,
+                "parent_id": review.id,
+                "candidate_id": None,
+                "candidate_key": None,
+                "candidate_title": None,
+                "review_id": review.id,
+                "review_name": review.name,
+                "revision_number": rev.revision_number,
+                "sha256": rev.sha256,
+                "parent_sha256": rev.parent_sha256,
+                "status": rev.lifecycle_status,
+                "decision": None,
+                "source": rev.source,
+                "timestamp_mode": None,
+                "summary_note": rev.summary_note,
+                "created_at": rev.created_at,
+            }
+        )
+
+    entries.sort(
+        key=lambda item: (
+            _normalize_utc_timestamp(item["created_at"]),
+            item["revision_number"],
+            item["record_type"],
+            item["id"],
+        ),
+        reverse=True,
+    )
+    return entries

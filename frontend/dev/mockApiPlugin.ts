@@ -1424,7 +1424,7 @@ function createInitialMockStore() {
       candidate_key: 'MOCK-C003',
       recording_id: 3,
       project_id: 1,
-      deliverable_id: 2,
+      deliverable_id: null,
       gameplay_event_id: null,
       title: 'Boss phase-two finisher',
       summary: 'Clean victory finish ready for vertical highlight cut.',
@@ -3320,6 +3320,79 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
           store.coreDeliverables.push(created)
           return sendJson(res, 201, created)
         }
+      }
+      const delHistoryMatch = sub.match(/^\/deliverables\/(\d+)\/history$/)
+      if (delHistoryMatch && method === 'GET') {
+        const deliverableId = Number(delHistoryMatch[1])
+        const deliverable = store.coreDeliverables.find((d) => d.id === deliverableId)
+        if (!deliverable) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Deliverable ${deliverableId} not found.` })
+        }
+        const entries: Array<Record<string, unknown> & { created_at: string; revision_number: number; record_type: string; id: number }> = []
+        const candidatesById = new Map(
+          store.visionCandidates
+            .filter((c) => c.deliverable_id === deliverableId)
+            .map((c) => [c.id, c]),
+        )
+        for (const rev of store.visionRevisions) {
+          const candidate = candidatesById.get(rev.candidate_id)
+          if (!candidate) continue
+          entries.push({
+            record_type: 'candidate_revision',
+            id: rev.id,
+            parent_id: candidate.id,
+            candidate_id: candidate.id,
+            candidate_key: candidate.candidate_key,
+            candidate_title: candidate.title,
+            review_id: null,
+            review_name: null,
+            revision_number: rev.revision_number,
+            sha256: rev.sha256,
+            parent_sha256: rev.parent_sha256 ?? null,
+            status: rev.review_status,
+            decision: rev.decision ?? null,
+            source: null,
+            timestamp_mode: rev.timestamp_mode ?? null,
+            summary_note: rev.summary_note ?? null,
+            created_at: rev.created_at,
+          })
+        }
+        const reviewsById = new Map(
+          store.visionReviews
+            .filter((r) => r.deliverable_id === deliverableId)
+            .map((r) => [r.id, r]),
+        )
+        for (const rev of store.visionReviewEditPlanRevisions) {
+          const review = reviewsById.get(rev.review_id)
+          if (!review) continue
+          entries.push({
+            record_type: 'review_edit_plan_revision',
+            id: rev.id,
+            parent_id: review.id,
+            candidate_id: null,
+            candidate_key: null,
+            candidate_title: null,
+            review_id: review.id,
+            review_name: review.name,
+            revision_number: rev.revision_number,
+            sha256: rev.sha256,
+            parent_sha256: rev.parent_sha256 ?? null,
+            status: rev.lifecycle_status,
+            decision: null,
+            source: rev.source ?? null,
+            timestamp_mode: null,
+            summary_note: rev.summary_note ?? null,
+            created_at: rev.created_at,
+          })
+        }
+        entries.sort((a, b) => {
+          const timeDiff = new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+          if (Number.isFinite(timeDiff) && timeDiff !== 0) return timeDiff
+          if (b.revision_number !== a.revision_number) return b.revision_number - a.revision_number
+          if (b.record_type !== a.record_type) return b.record_type.localeCompare(a.record_type)
+          return b.id - a.id
+        })
+        return sendJson(res, 200, entries)
       }
       const delIdMatch = sub.match(/^\/deliverables\/(\d+)$/)
       if (delIdMatch) {

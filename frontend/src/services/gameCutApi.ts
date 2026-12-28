@@ -6,6 +6,7 @@ import {
 } from './apiClient.ts'
 import {
   adaptDeliverable,
+  adaptDeliverableHistoryEntry,
   adaptImportResponse,
   adaptProduction,
   adaptProductionJob,
@@ -13,6 +14,7 @@ import {
   adaptRecording,
   adaptStorageVolume,
   normalizeNullableText,
+  sortDeliverableHistory,
   toBackendDeliverableCreatePayload,
   toBackendDeliverableUpdatePayload,
   toBackendProductionCreatePayload,
@@ -34,6 +36,7 @@ import {
 } from './gameCutAdapter.ts'
 import type {
   BackendDeliverable,
+  BackendDeliverableHistoryEntry,
   BackendGame,
   BackendProduction,
   BackendProductionJob,
@@ -420,6 +423,15 @@ export const gameCutApi = {
 
   deleteDeliverable: (deliverableId: number) =>
     apiRequest<void>(gameCutPath(`/deliverables/${deliverableId}`), { method: 'DELETE' }),
+
+  getDeliverableHistory: async (
+    deliverableId: number,
+  ): Promise<BackendDeliverableHistoryEntry[]> => {
+    const items = await apiRequest<BackendDeliverableHistoryEntry[]>(
+      gameCutPath(`/deliverables/${deliverableId}/history`),
+    )
+    return sortDeliverableHistory(items.map(adaptDeliverableHistoryEntry))
+  },
 
   // ---------------------------------------------------------------------------
   // Productions & Production Jobs (state tracking only — no FFmpeg execution)

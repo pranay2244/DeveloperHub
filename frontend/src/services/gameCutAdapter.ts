@@ -1,5 +1,6 @@
 import type {
   BackendDeliverable,
+  BackendDeliverableHistoryEntry,
   BackendProduction,
   BackendProductionJob,
   BackendProject,
@@ -316,6 +317,36 @@ export function adaptProductionJob(backend: BackendProductionJob): BackendProduc
 
 export function adaptDeliverable(backend: BackendDeliverable): BackendDeliverable {
   return { ...backend }
+}
+
+export function adaptDeliverableHistoryEntry(
+  backend: BackendDeliverableHistoryEntry,
+): BackendDeliverableHistoryEntry {
+  return {
+    ...backend,
+    candidate_id: backend.candidate_id ?? null,
+    candidate_key: backend.candidate_key ?? null,
+    candidate_title: backend.candidate_title ?? null,
+    review_id: backend.review_id ?? null,
+    review_name: backend.review_name ?? null,
+    parent_sha256: backend.parent_sha256 ?? null,
+    decision: backend.decision ?? null,
+    source: backend.source ?? null,
+    timestamp_mode: backend.timestamp_mode ?? null,
+    summary_note: backend.summary_note ?? null,
+  }
+}
+
+export function sortDeliverableHistory(
+  entries: BackendDeliverableHistoryEntry[],
+): BackendDeliverableHistoryEntry[] {
+  return [...entries].sort((a, b) => {
+    const timeDiff = new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    if (Number.isFinite(timeDiff) && timeDiff !== 0) return timeDiff
+    if (b.revision_number !== a.revision_number) return b.revision_number - a.revision_number
+    if (b.record_type !== a.record_type) return b.record_type.localeCompare(a.record_type)
+    return b.id - a.id
+  })
 }
 
 export function toBackendProjectCreatePayload(input: ProjectWriteInput): Record<string, unknown> {

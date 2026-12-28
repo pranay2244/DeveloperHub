@@ -12,6 +12,7 @@ from app.modules.gamecut.schemas.common import (
 )
 from app.modules.gamecut.schemas.projects import (
     DeliverableCreate,
+    DeliverableHistoryEntryResponse,
     DeliverableResponse,
     DeliverableUpdate,
 )
@@ -92,3 +93,16 @@ def update_deliverable(
 def delete_deliverable(deliverable_id: int, db: Session = Depends(get_db)) -> Response:
     project_service.delete_deliverable(db, deliverable_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/{deliverable_id}/history",
+    response_model=list[DeliverableHistoryEntryResponse],
+    summary="List unified chronological revision history for a deliverable",
+)
+def list_deliverable_history(
+    deliverable_id: int,
+    db: Session = Depends(get_db),
+) -> list[DeliverableHistoryEntryResponse]:
+    entries = project_service.list_deliverable_history(db, deliverable_id)
+    return [DeliverableHistoryEntryResponse.model_validate(entry) for entry in entries]

@@ -3,6 +3,7 @@ import {
   Check,
   Download,
   Film,
+  History,
   Link2,
   Pencil,
   Play,
@@ -25,6 +26,7 @@ import {
   getProductionStatusTone,
 } from '../../services/gameCutAdapter'
 import { gameCutApi } from '../../services/gameCutApi'
+import { DeliverableHistoryModal } from './DeliverableHistoryModal'
 import type {
   BackendDeliverable,
   BackendGame,
@@ -504,6 +506,8 @@ export function ProjectDetailModal({
   gameTitleById,
   onEditProject,
   onDeleteProject,
+  onOpenCandidate,
+  onOpenReview,
   onChanged,
   onClose,
 }: {
@@ -512,10 +516,13 @@ export function ProjectDetailModal({
   gameTitleById: ReadonlyMap<number, string>
   onEditProject: (project: Project) => void
   onDeleteProject: (project: Project) => void
+  onOpenCandidate?: (candidateKey: string) => void
+  onOpenReview?: (reviewId: number) => void
   onChanged: () => Promise<void>
   onClose: () => void
 }) {
   const [project, setProject] = useState<Project | null>(null)
+  const [historyDeliverable, setHistoryDeliverable] = useState<BackendDeliverable | null>(null)
   const [productions, setProductions] = useState<BackendProduction[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -756,6 +763,33 @@ export function ProjectDetailModal({
     } finally {
       setBusy(false)
     }
+  }
+
+  if (historyDeliverable) {
+    return (
+      <DeliverableHistoryModal
+        deliverable={historyDeliverable}
+        onOpenCandidate={
+          onOpenCandidate
+            ? (candidateKey) => {
+                setHistoryDeliverable(null)
+                onClose()
+                onOpenCandidate(candidateKey)
+              }
+            : undefined
+        }
+        onOpenReview={
+          onOpenReview
+            ? (reviewId) => {
+                setHistoryDeliverable(null)
+                onClose()
+                onOpenReview(reviewId)
+              }
+            : undefined
+        }
+        onClose={() => setHistoryDeliverable(null)}
+      />
+    )
   }
 
   return (
@@ -1034,6 +1068,14 @@ export function ProjectDetailModal({
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"
+                          aria-label={`View revision history for ${del.title}`}
+                          onClick={() => setHistoryDeliverable(del)}
+                        >
+                          <History size={12} /> History
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
                           aria-label={`Edit ${del.title}`}
                           onClick={() => openEditDeliverable(del)}
                         >
@@ -1056,8 +1098,8 @@ export function ProjectDetailModal({
                 <EmptyState title="No deliverables yet." />
               )}
               <p className="vr-note gc-panel-note">
-                Revision history, highlight moments, and automated YouTube publishing are not
-                available on the unified GameCut Core API yet.
+                Highlight moments and automated YouTube publishing are not available on the unified
+                GameCut Core API yet.
               </p>
             </Panel>
 

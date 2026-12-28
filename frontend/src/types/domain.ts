@@ -342,6 +342,28 @@ export interface BackendDeliverable {
   updated_at: string
 }
 
+export type DeliverableHistoryRecordType = 'candidate_revision' | 'review_edit_plan_revision'
+
+export interface BackendDeliverableHistoryEntry {
+  record_type: DeliverableHistoryRecordType
+  id: number
+  parent_id: number
+  candidate_id: number | null
+  candidate_key: string | null
+  candidate_title: string | null
+  review_id: number | null
+  review_name: string | null
+  revision_number: number
+  sha256: string
+  parent_sha256: string | null
+  status: string
+  decision: string | null
+  source: string | null
+  timestamp_mode: string | null
+  summary_note: string | null
+  created_at: string
+}
+
 export interface BackendProjectRecording {
   id: number
   project_id: number

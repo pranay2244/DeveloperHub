@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import Field
 
@@ -82,6 +83,31 @@ class DeliverableResponse(OrmSchema):
     external_url: str | None
     created_at: datetime
     updated_at: datetime
+
+
+DeliverableHistoryRecordType = Literal["candidate_revision", "review_edit_plan_revision"]
+
+
+class DeliverableHistoryEntryResponse(OrmSchema):
+    """Unified read-only history entry aggregating candidate and review edit-plan revisions."""
+
+    record_type: DeliverableHistoryRecordType
+    id: int
+    parent_id: int
+    candidate_id: int | None = None
+    candidate_key: str | None = None
+    candidate_title: str | None = None
+    review_id: int | None = None
+    review_name: str | None = None
+    revision_number: int
+    sha256: str
+    parent_sha256: str | None = None
+    status: str
+    decision: str | None = None
+    source: str | None = None
+    timestamp_mode: str | None = None
+    summary_note: str | None = None
+    created_at: datetime
 
 
 # --- Project Recordings ---

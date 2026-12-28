@@ -583,6 +583,22 @@ export function GameCutPage({
               setCoreDeleteError('')
               setProjectToDelete(proj)
             }}
+            onOpenCandidate={(candidateKey) =>
+              onNavigate({
+                section: 'service',
+                service: 'gamecut',
+                view: 'vision-review',
+                candidateId: candidateKey,
+              })
+            }
+            onOpenReview={(reviewId) =>
+              onNavigate({
+                section: 'service',
+                service: 'gamecut',
+                view: 'vision-review',
+                reviewId: String(reviewId),
+              })
+            }
             onChanged={onRefreshWorkspace}
             onClose={() => setSelectedCoreProjectId(null)}
           />
@@ -996,6 +1012,22 @@ export function GameCutPage({
             setCoreDeleteError('')
             setProjectToDelete(proj)
           }}
+          onOpenCandidate={(candidateKey) =>
+            onNavigate({
+              section: 'service',
+              service: 'gamecut',
+              view: 'vision-review',
+              candidateId: candidateKey,
+            })
+          }
+          onOpenReview={(reviewId) =>
+            onNavigate({
+              section: 'service',
+              service: 'gamecut',
+              view: 'vision-review',
+              reviewId: String(reviewId),
+            })
+          }
           onChanged={onRefreshWorkspace}
           onClose={() => setSelectedCoreProjectId(null)}
         />
