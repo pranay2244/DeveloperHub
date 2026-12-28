@@ -68,14 +68,17 @@ EXPECTED_ANALYTICS_TABLES: set[str] = {
     "analytics_youtube_snapshots",
 }
 
+EXPECTED_PIPELINE_TABLES: set[str] = {"pipeline_links"}
+
 EXPECTED_PRE_CALENDAR_TABLES: set[str] = EXPECTED_GAMECUT_TABLES | EXPECTED_CODEACADEMY_TABLES
 ALL_EXPECTED_TABLES: set[str] = (
     EXPECTED_PRE_CALENDAR_TABLES
     | {"calendar_events"}
     | EXPECTED_VISION_REVIEW_TABLES
     | EXPECTED_ANALYTICS_TABLES
+    | EXPECTED_PIPELINE_TABLES
 )
-CURRENT_MIGRATION_HEAD = "0007_youtube_analytics"
+CURRENT_MIGRATION_HEAD = "0008_pipeline_links"
 
 
 def _base_event_kwargs(**overrides: object) -> dict[str, object]:
@@ -99,6 +102,7 @@ def test_calendar_registered_alongside_gamecut_and_codeacademy_models() -> None:
     assert EXPECTED_VISION_REVIEW_TABLES.issubset(registered)
     assert EXPECTED_CODEACADEMY_TABLES.issubset(registered)
     assert EXPECTED_ANALYTICS_TABLES.issubset(registered)
+    assert EXPECTED_PIPELINE_TABLES.issubset(registered)
     assert registered == ALL_EXPECTED_TABLES
 
 
@@ -132,6 +136,7 @@ def test_alembic_upgrade_downgrade_and_reupgrade(
         assert "calendar_events" not in tables_after_down
         assert EXPECTED_VISION_REVIEW_TABLES.isdisjoint(tables_after_down)
         assert EXPECTED_ANALYTICS_TABLES.isdisjoint(tables_after_down)
+        assert EXPECTED_PIPELINE_TABLES.isdisjoint(tables_after_down)
         assert tables_after_down == EXPECTED_PRE_CALENDAR_TABLES | {"alembic_version"}
     finally:
         engine.dispose()

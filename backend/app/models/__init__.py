@@ -44,6 +44,7 @@ from app.modules.gamecut.models import (
     VisionReviewRevision,
     VisualSampling,
 )
+from app.modules.pipeline.models import PipelineLink
 from app.modules.shared.analytics.models import (
     YouTubeAnalyticsCache,
     YouTubeAnalyticsSnapshot,
@@ -93,4 +94,6 @@ __all__ = [
     "YouTubeChannel",
     "YouTubeAnalyticsCache",
     "YouTubeAnalyticsSnapshot",
+    # Pipeline Orchestration
+    "PipelineLink",
 ]

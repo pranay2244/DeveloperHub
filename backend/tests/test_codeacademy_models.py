@@ -75,14 +75,17 @@ EXPECTED_ANALYTICS_TABLES: set[str] = {
     "analytics_youtube_snapshots",
 }
 
+EXPECTED_PIPELINE_TABLES: set[str] = {"pipeline_links"}
+
 ALL_EXPECTED_TABLES: set[str] = (
     EXPECTED_GAMECUT_TABLES
     | EXPECTED_CODEACADEMY_TABLES
     | EXPECTED_CALENDAR_TABLES
     | EXPECTED_VISION_REVIEW_TABLES
     | EXPECTED_ANALYTICS_TABLES
+    | EXPECTED_PIPELINE_TABLES
 )
-CURRENT_MIGRATION_HEAD = "0007_youtube_analytics"
+CURRENT_MIGRATION_HEAD = "0008_pipeline_links"
 
 
 def test_all_codeacademy_tables_registered_on_shared_base() -> None:
@@ -122,6 +125,7 @@ def test_alembic_downgrade_to_phase4_and_reupgrade(
         assert EXPECTED_CALENDAR_TABLES.isdisjoint(tables_after_down)
         assert EXPECTED_VISION_REVIEW_TABLES.isdisjoint(tables_after_down)
         assert EXPECTED_ANALYTICS_TABLES.isdisjoint(tables_after_down)
+        assert EXPECTED_PIPELINE_TABLES.isdisjoint(tables_after_down)
     finally:
         engine.dispose()
 
