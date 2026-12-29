@@ -162,8 +162,8 @@ export function PublishingWizardModal({
         {!isMockMode ? (
           <div className="inline-notice" role="status">
             <span>
-              YouTube API integration is pending and not implemented yet. This wizard previews the
-              publishing flow and will not perform a real YouTube upload or schedule.
+              Real YouTube uploads run from the Pipeline screen, where deliverables link to
+              configured backend channels, verified source assets, and live readiness checks.
             </span>
           </div>
         ) : null}
@@ -408,7 +408,7 @@ export function PublishingWizardModal({
             <p className="vr-note">
               {isMockMode
                 ? 'Mock mode only: confirms simulated scheduling and links the event to the shared Calendar without calling YouTube APIs.'
-                : 'Real YouTube API upload/scheduling is not implemented yet.'}
+                : 'Open this deliverable from Pipeline to enqueue a real YouTube upload.'}
             </p>
           </div>
         ) : null}
@@ -450,7 +450,7 @@ export function PublishingWizardModal({
                   ? publishMode === 'immediate'
                     ? 'Confirm mock publish'
                     : 'Confirm mock schedule'
-                  : 'YouTube API pending'}
+                  : 'Use Pipeline to upload'}
             </button>
           )}
         </div>

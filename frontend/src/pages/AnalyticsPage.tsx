@@ -10,6 +10,7 @@ import {
   ProgressList,
   SegmentedControl,
 } from '../components/ui/UiPrimitives'
+import { PublishedVideosPanel } from '../components/analytics/PublishedVideosPanel'
 import { analyticsApi } from '../services/analyticsApi'
 import {
   analyticsRepository,
@@ -437,6 +438,14 @@ function LiveYouTubeAnalyticsView({
           )}
         </>
       ) : null}
+
+      {bundle?.configured ? (
+        <PublishedVideosPanel
+          scope={scope}
+          periodDays={periodDays}
+          channels={bundle.channels}
+        />
+      ) : null}
     </div>
   )
 }
@@ -699,6 +708,13 @@ function MockAnalyticsView({
           </Panel>
         </>
       ) : null}
+
+      <Panel title="Published Videos" meta="Mock preview — live YouTube data disabled">
+        <EmptyState
+          title="Per-video YouTube analytics unavailable in mock mode"
+          description="Connect the real backend with YouTube OAuth credentials to load actual published-video metrics, reporting delay indicators, and daily snapshots. No live video statistics are fabricated here."
+        />
+      </Panel>
     </div>
   )
 }

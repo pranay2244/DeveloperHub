@@ -877,3 +877,165 @@ export interface YouTubeSnapshotPage {
   limit: number
   offset: number
 }
+
+export type ChannelAssetType =
+  | 'thumbnail'
+  | 'video'
+  | 'short_video'
+  | 'audio'
+  | 'subtitle'
+  | 'overlay'
+  | 'banner'
+  | 'metadata_pack'
+  | 'other'
+
+export type ChannelAssetSource = 'generated' | 'uploaded' | 'extracted' | 'ai_pending' | 'external'
+export type ChannelAssetStatus = 'draft' | 'ready' | 'approved' | 'published' | 'archived'
+
+export interface BackendChannelAsset {
+  id: number
+  project_id: number | null
+  deliverable_id: number | null
+  production_id: number | null
+  asset_type: ChannelAssetType
+  platform: string
+  label: string
+  filename: string | null
+  mime_type: string | null
+  file_size_bytes: number | null
+  width: number | null
+  height: number | null
+  sha256: string | null
+  source: ChannelAssetSource
+  is_primary: boolean
+  status: ChannelAssetStatus
+  metadata_json: Record<string, unknown> | null
+  created_at: string
+  updated_at: string
+}
+
+export type VideoAnalyticsDataStatus = 'available' | 'delayed' | 'partial' | 'unavailable'
+
+export interface YouTubeVideoDeliverableLink {
+  id: number
+  project_id: number
+  title: string
+  deliverable_type: string
+  lifecycle: string
+  published_at: string | null
+}
+
+export interface YouTubeVideoChannelIdentity {
+  channel_key: string
+  label: string
+  service_scope: YouTubeChannelServiceScope
+  youtube_channel_id: string | null
+  channel_title: string | null
+}
+
+export interface YouTubeVideoMetrics {
+  views: number | null
+  watch_time_minutes: number | null
+  average_view_duration_seconds: number | null
+  likes: number | null
+  comments: number | null
+  subscribers_gained: number | null
+  subscribers_lost: number | null
+  net_subscribers: number | null
+  unavailable_metrics: string[]
+}
+
+export interface YouTubeVideoStatusInfo {
+  title: string | null
+  privacy_status: string | null
+  upload_status: string | null
+  processing_status: string | null
+  rejection_reason: string | null
+  processing_failure_reason: string | null
+  published_at: string | null
+  publish_at: string | null
+  view_count: number | null
+  like_count: number | null
+  comment_count: number | null
+}
+
+export interface YouTubeVideoAnalytics {
+  video_id: string
+  youtube_url: string
+  deliverable: YouTubeVideoDeliverableLink | null
+  channel: YouTubeVideoChannelIdentity
+  upload_record_status: string | null
+  is_published: boolean
+  period_days: number
+  period_start: string | null
+  period_end: string | null
+  cache_status: AnalyticsCacheStatus
+  is_stale: boolean
+  analytics_available: boolean
+  data_status: VideoAnalyticsDataStatus
+  data_delay_likely: boolean
+  freshness_note: string | null
+  fetched_at: string | null
+  last_updated: string | null
+  next_refresh_at: string | null
+  source: string
+  metrics: YouTubeVideoMetrics | null
+  video_status: YouTubeVideoStatusInfo | null
+  error_code: string | null
+  error_message: string | null
+}
+
+export interface YouTubeVideoAnalyticsPage {
+  items: YouTubeVideoAnalytics[]
+  total: number
+  limit: number
+  offset: number
+  period_days: number
+  cache_ttl_seconds: number
+  scope: ScopeFilter
+  channel_key: string | null
+}
+
+export interface YouTubeVideoDailySnapshot {
+  id: number
+  channel_id: number
+  video_id: string
+  report_date: string
+  views: number | null
+  watch_time_minutes: number | null
+  average_view_duration_seconds: number | null
+  likes: number | null
+  comments: number | null
+  subscribers_gained: number | null
+  subscribers_lost: number | null
+  metrics_json: Record<string, unknown>
+  fetched_at: string
+  updated_at: string
+}
+
+export interface YouTubeVideoSnapshotPage {
+  video_id: string
+  channel_key: string
+  items: YouTubeVideoDailySnapshot[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface YouTubeVideoBatchRefreshRequest {
+  video_ids?: string[] | null
+  channel_key?: string | null
+  scope?: ScopeFilter
+  period_days?: number
+  include_daily?: boolean
+  max_videos?: number
+}
+
+export interface YouTubeVideoBatchRefreshResponse {
+  period_days: number
+  requested_count: number
+  refreshed_count: number
+  stale_count: number
+  unavailable_count: number
+  items: YouTubeVideoAnalytics[]
+}

@@ -35,6 +35,7 @@ import {
   type RawRecordingImportResponse,
 } from './gameCutAdapter.ts'
 import type {
+  BackendChannelAsset,
   BackendDeliverable,
   BackendDeliverableHistoryEntry,
   BackendGame,
@@ -45,6 +46,9 @@ import type {
   BackendProjectRecording,
   BackendRecording,
   BackendStorageVolume,
+  ChannelAssetSource,
+  ChannelAssetStatus,
+  ChannelAssetType,
   GameCutDeliverableLifecycle,
   GameCutDeliverableType,
   GameCutJobAttemptStatus,
@@ -706,4 +710,42 @@ export const gameCutApi = {
 
       xhr.send(formData)
     }),
+
+  listChannelAssets: async (params: {
+    project_id?: number
+    deliverable_id?: number
+    production_id?: number
+    asset_type?: ChannelAssetType
+    platform?: string
+    source?: ChannelAssetSource
+    status?: ChannelAssetStatus
+    limit?: number
+    offset?: number
+  } = {}): Promise<PaginatedResponse<BackendChannelAsset>> => {
+    type RawChannelAsset = BackendChannelAsset & { file_path?: string | null }
+    const page = await apiRequest<PaginatedResponse<RawChannelAsset>>(
+      gameCutPath(
+        `/channel-assets${buildQuery({
+          project_id: params.project_id,
+          deliverable_id: params.deliverable_id,
+          production_id: params.production_id,
+          asset_type: params.asset_type,
+          platform: params.platform,
+          source: params.source,
+          status: params.status,
+          limit: params.limit ?? 100,
+          offset: params.offset ?? 0,
+        })}`,
+      ),
+    )
+    // Never retain or leak backend local OS file_path values in frontend state.
+    return {
+      ...page,
+      items: page.items.map((item) => {
+        const { file_path: _omitted, ...safe } = item
+        void _omitted
+        return safe
+      }),
+    }
+  },
 }

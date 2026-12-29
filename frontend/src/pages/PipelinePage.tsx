@@ -16,6 +16,7 @@ import {
 import { PageHeader } from '../components/layout/PageHeader'
 import { CustomSelect } from '../components/ui/SelectControls'
 import { EmptyState, MetricCard, Modal, Panel } from '../components/ui/UiPrimitives'
+import { YouTubeUploadsStatusPanel } from '../components/publishing/YouTubeUploadsStatusPanel'
 import {
   computePipelineRunProgress,
   formatPipelineStatus,
@@ -1602,6 +1603,20 @@ function PipelineRunDetailView({
           </div>
         )}
       </Panel>
+
+      {runView.deliverable ? (
+        <YouTubeUploadsStatusPanel
+          deliverableId={runView.deliverable.id}
+          projectId={runView.project?.id ?? null}
+          defaultTitle={runView.deliverable.title}
+          defaultDescription={runView.project?.description ?? ''}
+          isMockMode={isMockMode}
+          onUploadChanged={() => {
+            void loadRun(runView.production_run.id)
+            void onRefreshWorkspace()
+          }}
+        />
+      ) : null}
 
       {reviewModalOpen ? (
         <Modal

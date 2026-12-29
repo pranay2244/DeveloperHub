@@ -1989,6 +1989,23 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
 
   const pipelineLinks: MockPipelineLink[] = []
   const pipelineCalendarEvents: MockPipelineCalendarEvent[] = []
+  let nextMockUploadId = 1
+  const mockPublishingChannels = [
+    {
+      id: 1,
+      channel_key: 'gamecut-mock',
+      label: 'GameCut (Mock)',
+      service_scope: 'gamecut' as const,
+      youtube_channel_id: 'UC_MOCK_GAMECUT',
+      channel_title: 'GameCut Preview Channel',
+      custom_url: '@gamecut-mock',
+      credentials_ready: false,
+      publishing_enabled: false,
+      allowed_for_publishing: false,
+      unavailable_reason: 'Mock mode — live YouTube OAuth publishing is disabled.',
+    },
+  ]
+  const mockYouTubeUploads: Array<Record<string, unknown>> = []
 
   const VALID_EDIT_ACTIONS = new Set<MockProposedEditAction>([
     'keep',
@@ -4979,6 +4996,19 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
         return sendJson(res, 200, job)
       }
 
+      if (sub === '/channel-assets' && method === 'GET') {
+        const limitRaw = getQueryParam(queryString, 'limit')
+        const offsetRaw = getQueryParam(queryString, 'offset')
+        const limit = limitRaw ? Math.min(200, Math.max(1, Number(limitRaw))) : 50
+        const offset = offsetRaw ? Math.max(0, Number(offsetRaw)) : 0
+        return sendJson(res, 200, {
+          items: [],
+          total: 0,
+          limit,
+          offset,
+        })
+      }
+
       return sendJson(res, 404, { detail: `Mock GameCut route not found: ${method} ${sub}` })
     }
 
@@ -5044,6 +5074,59 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
         return sendJson(res, 404, {
           code: 'not_found',
           detail: `YouTube channel '${key}' not found.`,
+        })
+      }
+      if (pathname === '/api/analytics/youtube/videos' && method === 'GET') {
+        const scopeParam = getQueryParam(queryString, 'scope') ?? 'all'
+        const channelKeyParam = getQueryParam(queryString, 'channel_key') ?? null
+        const periodParam = Number(getQueryParam(queryString, 'period_days') ?? 28)
+        const limitParam = Math.min(100, Math.max(1, Number(getQueryParam(queryString, 'limit') ?? 25)))
+        const offsetParam = Math.max(0, Number(getQueryParam(queryString, 'offset') ?? 0))
+        return sendJson(res, 200, {
+          items: [],
+          total: 0,
+          limit: Number.isFinite(limitParam) ? limitParam : 25,
+          offset: Number.isFinite(offsetParam) ? offsetParam : 0,
+          period_days: Number.isFinite(periodParam) && periodParam > 0 ? periodParam : 28,
+          cache_ttl_seconds: 7200,
+          scope: scopeParam,
+          channel_key: channelKeyParam,
+        })
+      }
+      if (pathname === '/api/analytics/youtube/videos/refresh' && method === 'POST') {
+        const body = await readJson(req)
+        const periodParam = Number(body.period_days ?? 28)
+        return sendJson(res, 200, {
+          period_days: Number.isFinite(periodParam) && periodParam > 0 ? periodParam : 28,
+          requested_count: 0,
+          refreshed_count: 0,
+          stale_count: 0,
+          unavailable_count: 0,
+          items: [],
+        })
+      }
+      const videoSnapMatch = pathname.match(/^\/api\/analytics\/youtube\/videos\/([^/]+)\/snapshots$/)
+      if (videoSnapMatch && method === 'GET') {
+        const videoId = decodeURIComponent(videoSnapMatch[1])
+        return sendJson(res, 404, {
+          code: 'not_found',
+          detail: `YouTube video '${videoId}' not found.`,
+        })
+      }
+      const videoRefreshMatch = pathname.match(/^\/api\/analytics\/youtube\/videos\/([^/]+)\/refresh$/)
+      if (videoRefreshMatch && method === 'POST') {
+        const videoId = decodeURIComponent(videoRefreshMatch[1])
+        return sendJson(res, 404, {
+          code: 'not_found',
+          detail: `Tracked YouTube video '${videoId}' not found.`,
+        })
+      }
+      const singleVideoMatch = pathname.match(/^\/api\/analytics\/youtube\/videos\/([^/]+)$/)
+      if (singleVideoMatch && method === 'GET') {
+        const videoId = decodeURIComponent(singleVideoMatch[1])
+        return sendJson(res, 404, {
+          code: 'not_found',
+          detail: `Tracked YouTube video '${videoId}' not found.`,
         })
       }
       return sendJson(res, 404, { detail: `Mock analytics route not found: ${method} ${pathname}` })
@@ -6372,6 +6455,135 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
           return sendJson(res, 404, { code: 'not_found', detail: `Production run ${runViewMatch[1]} not found.` })
         }
         return sendJson(res, 200, view)
+      }
+
+      if (sub === '/publishing/channels' && method === 'GET') {
+        return sendJson(res, 200, {
+          publishing_enabled: false,
+          items: mockPublishingChannels,
+          total: mockPublishingChannels.length,
+        })
+      }
+
+      const readinessMatch = sub.match(/^\/deliverables\/(\d+)\/youtube\/readiness$/)
+      if (readinessMatch && method === 'GET') {
+        const deliverableId = Number(readinessMatch[1])
+        const deliverable = store.coreDeliverables.find((d) => d.id === deliverableId)
+        if (!deliverable) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Deliverable ${deliverableId} not found.` })
+        }
+        const link = pipelineLinks.find((l) => l.gamecut_deliverable_id === deliverableId) ?? null
+        const workflow =
+          link && link.production_run_id !== null
+            ? store.workflows.find((w) => w.production_run_id === link.production_run_id) ?? null
+            : null
+        const review = link?.vision_review_id
+          ? store.visionReviews.find((r) => r.id === link.vision_review_id) ?? null
+          : store.visionReviews.find((r) => r.deliverable_id === deliverableId) ?? null
+        const legacyBlockers = evaluateMockPublishBlockers({ workflow, deliverable, review })
+        const activeUpload = mockYouTubeUploads.find(
+          (u) =>
+            u.deliverable_id === deliverableId &&
+            (u.status === 'queued' || u.status === 'uploading' || u.status === 'processing'),
+        )
+        const blockers = [
+          ...legacyBlockers.map((msg) => ({ code: 'pipeline_blocker', message: msg })),
+          {
+            code: 'publishing_disabled',
+            message: 'Mock mode — real YouTube publishing is disabled. Connect the real backend to enqueue uploads.',
+          },
+        ]
+        if (activeUpload) {
+          blockers.push({
+            code: 'active_upload_exists',
+            message: `An active upload (#${String(activeUpload.id)}) already exists for this deliverable.`,
+          })
+        }
+        return sendJson(res, 200, {
+          ready: false,
+          deliverable_id: deliverableId,
+          deliverable_lifecycle: deliverable.lifecycle,
+          channel_key: getQueryParam(queryString, 'channel_key') ?? null,
+          youtube_channel_id: getQueryParam(queryString, 'youtube_channel_id')
+            ? Number(getQueryParam(queryString, 'youtube_channel_id'))
+            : null,
+          active_upload_id: activeUpload ? Number(activeUpload.id) : null,
+          checks: {
+            deliverable_upload_ready: deliverable.lifecycle === 'ready_to_upload',
+            review_done: Boolean(deliverable.review_done),
+            production_ready: deliverable.lifecycle === 'ready_to_upload',
+            approvals_complete: legacyBlockers.length === 0,
+            publishing_enabled: false,
+            channel_valid: false,
+            source_valid: false,
+            metadata_valid: true,
+            no_active_upload: !activeUpload,
+          },
+          source: null,
+          thumbnail: null,
+          blockers,
+          warnings: [],
+        })
+      }
+
+      const deliverableUploadsMatch = sub.match(/^\/deliverables\/(\d+)\/youtube\/uploads$/)
+      if (deliverableUploadsMatch && method === 'GET') {
+        const deliverableId = Number(deliverableUploadsMatch[1])
+        const deliverable = store.coreDeliverables.find((d) => d.id === deliverableId)
+        if (!deliverable) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Deliverable ${deliverableId} not found.` })
+        }
+        const items = mockYouTubeUploads.filter((u) => u.deliverable_id === deliverableId)
+        return sendJson(res, 200, {
+          deliverable_id: deliverableId,
+          items,
+          total: items.length,
+          limit: 50,
+          offset: 0,
+        })
+      }
+      if (deliverableUploadsMatch && method === 'POST') {
+        void nextMockUploadId
+        return sendJson(res, 403, {
+          code: 'forbidden',
+          detail: 'YouTube publishing is disabled in mock mode. Connect the real backend to upload.',
+        })
+      }
+
+      const singleUploadMatch = sub.match(/^\/youtube\/uploads\/(\d+)$/)
+      if (singleUploadMatch && method === 'GET') {
+        const uploadId = Number(singleUploadMatch[1])
+        const upload = mockYouTubeUploads.find((u) => u.id === uploadId)
+        if (!upload) {
+          return sendJson(res, 404, { code: 'not_found', detail: `YouTube upload ${uploadId} not found.` })
+        }
+        return sendJson(res, 200, { ...upload, job_key: null, job_status: null, job_max_attempts: 3, attempts: [] })
+      }
+
+      const retryUploadMatch = sub.match(/^\/youtube\/uploads\/(\d+)\/retry$/)
+      if (retryUploadMatch && method === 'POST') {
+        const uploadId = Number(retryUploadMatch[1])
+        const upload = mockYouTubeUploads.find((u) => u.id === uploadId)
+        if (!upload) {
+          return sendJson(res, 404, { code: 'not_found', detail: `YouTube upload ${uploadId} not found.` })
+        }
+        return sendJson(res, 403, {
+          code: 'forbidden',
+          detail: 'YouTube upload retry is disabled in mock mode.',
+        })
+      }
+
+      const cancelUploadMatch = sub.match(/^\/youtube\/uploads\/(\d+)\/cancel$/)
+      if (cancelUploadMatch && method === 'POST') {
+        const uploadId = Number(cancelUploadMatch[1])
+        const upload = mockYouTubeUploads.find((u) => u.id === uploadId)
+        if (!upload) {
+          return sendJson(res, 404, { code: 'not_found', detail: `YouTube upload ${uploadId} not found.` })
+        }
+        return sendJson(res, 403, {
+          code: 'forbidden',
+          detail: 'YouTube upload cancel is disabled in mock mode.',
+        })
       }
 
       return sendJson(res, 404, { code: 'not_found', detail: `Mock Pipeline route not found: ${method} ${sub}` })
