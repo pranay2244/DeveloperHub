@@ -670,7 +670,7 @@ def _sync_channel_videos(
     period_days: int,
     force_refresh: bool,
     include_daily: bool,
-    client_factory: Callable[[Settings], Any] = _build_client,
+    client_factory: Callable[[Settings], Any] | None = None,
     now_fn: Callable[[], datetime] | None = None,
 ) -> dict[str, YouTubeVideoAnalyticsResponse]:
     clock = now_fn or (lambda: datetime.now(timezone.utc))
@@ -780,7 +780,8 @@ def _sync_channel_videos(
                     code="missing_credentials",
                 )
 
-            client = client_factory(settings)
+            factory = client_factory or _build_client
+            client = factory(settings)
             needed_ids = [it.video_id for it in still_needed]
 
             # 1) Fetch live video status/statistics in bounded batches via videos.list.
@@ -966,7 +967,7 @@ def _sync_tracked_items(
     period_days: int,
     force_refresh: bool,
     include_daily: bool = True,
-    client_factory: Callable[[Settings], Any] = _build_client,
+    client_factory: Callable[[Settings], Any] | None = None,
     now_fn: Callable[[], datetime] | None = None,
 ) -> list[YouTubeVideoAnalyticsResponse]:
     if not items:
@@ -1010,7 +1011,7 @@ def list_video_analytics(
     offset: int = 0,
     force_refresh: bool = False,
     include_daily: bool = True,
-    client_factory: Callable[[Settings], Any] = _build_client,
+    client_factory: Callable[[Settings], Any] | None = None,
     now_fn: Callable[[], datetime] | None = None,
 ) -> YouTubeVideoAnalyticsPageResponse:
     items = _discover_tracked_videos(
@@ -1067,7 +1068,7 @@ def get_video_analytics(
     period_days: int = 28,
     force_refresh: bool = False,
     include_daily: bool = True,
-    client_factory: Callable[[Settings], Any] = _build_client,
+    client_factory: Callable[[Settings], Any] | None = None,
     now_fn: Callable[[], datetime] | None = None,
 ) -> YouTubeVideoAnalyticsResponse | None:
     cleaned_id = validate_video_id(video_id)
@@ -1102,7 +1103,7 @@ def refresh_video_analytics_batch(
     period_days: int = 28,
     include_daily: bool = True,
     max_videos: int = 50,
-    client_factory: Callable[[Settings], Any] = _build_client,
+    client_factory: Callable[[Settings], Any] | None = None,
     now_fn: Callable[[], datetime] | None = None,
 ) -> YouTubeVideoBatchRefreshResponse:
     items = _discover_tracked_videos(
