@@ -645,12 +645,13 @@ def test_ai_plan_endpoint_fails_closed_without_ai_config(
     disabled = _make_ai_settings(test_settings, ai_enabled=False)
     status_code, body = _queue_plan_job(client, seeded, disabled)
     assert status_code == 503
-    assert body["error"]["code"] == "service_unavailable"
+    assert body["code"] == "service_unavailable"
 
     no_model = _make_ai_settings(test_settings, ai_enabled=True, ai_model="")
     status_code, body = _queue_plan_job(client, seeded, no_model)
     assert status_code == 503
-    assert "AI_MODEL" in body["error"]["message"]
+    assert body["code"] == "service_unavailable"
+    assert "AI_MODEL" in body["detail"]
 
 
 def test_ai_plan_endpoint_validates_stage_type_and_recording(
@@ -663,7 +664,7 @@ def test_ai_plan_endpoint_validates_stage_type_and_recording(
     no_rec = _seed_pipeline_with_ai_stage(client, db_session_factory, attach_recording=False, create_review=False)
     status_code, body = _queue_plan_job(client, no_rec, ai_settings)
     assert status_code == 422
-    assert "no attached recordings" in body["error"]["message"]
+    assert "no attached recordings" in body["detail"]
 
     with_rec = _seed_pipeline_with_ai_stage(client, db_session_factory)
     status_code, body = _queue_plan_job(
@@ -673,7 +674,7 @@ def test_ai_plan_endpoint_validates_stage_type_and_recording(
         stage_instance_id=with_rec["publish_stage_id"],
     )
     assert status_code == 422
-    assert "ai_assisted" in body["error"]["message"]
+    assert "ai_assisted" in body["detail"]
 
 
 def test_ai_plan_endpoint_queues_idempotently_and_hides_secrets(
