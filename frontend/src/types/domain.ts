@@ -1,7 +1,7 @@
 export type ServiceId = 'gamecut' | 'codeacademy'
 export type ScopeFilter = 'all' | ServiceId
 
-export type GlobalPage = 'overview' | 'analytics' | 'calendar'
+export type GlobalPage = 'overview' | 'pipeline' | 'analytics' | 'calendar'
 export type GameCutView =
   | 'dashboard'
   | 'recordings'
@@ -12,7 +12,7 @@ export type GameCutView =
 export type CodeAcademyView = 'dashboard' | 'topics' | 'content' | 'runs'
 
 export type RouteState =
-  | { section: 'global'; page: GlobalPage; scope?: ScopeFilter }
+  | { section: 'global'; page: GlobalPage; scope?: ScopeFilter; runId?: string }
   | {
       section: 'service'
       service: 'gamecut'

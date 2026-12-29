@@ -10,6 +10,7 @@ import { CalendarPage, computeMonthGridRange } from './pages/CalendarPage'
 import { CodeAcademyPage } from './pages/CodeAcademyPage'
 import { GameCutPage } from './pages/GameCutPage'
 import { OverviewPage } from './pages/OverviewPage'
+import { PipelinePage } from './pages/PipelinePage'
 import { healthApi } from './services/apiClient'
 import { analyticsApi } from './services/analyticsApi.ts'
 import { isStatusOnlyUpdate, toBackendStatus } from './services/calendarAdapter.ts'
@@ -1067,6 +1068,19 @@ export default function App() {
           onQuickCreateContent={openNewContent}
           onQuickCreateReviewProject={handleQuickCreateReviewProject}
           onOpenCalendarCreate={handleOpenCalendarCreate}
+        />
+      ) : null}
+
+      {route.section === 'global' && route.page === 'pipeline' ? (
+        <PipelinePage
+          selectedRunId={route.runId}
+          content={content}
+          contentLoading={codeAcademyLoading}
+          contentError={contentError}
+          isMockMode={isMockMode}
+          onRetryData={() => void refresh()}
+          onRefreshWorkspace={refresh}
+          onNavigate={navigate}
         />
       ) : null}
 

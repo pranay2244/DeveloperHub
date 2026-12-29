@@ -22,6 +22,13 @@ export function parseHashRoute(hash: string): RouteState {
   const scopeParam = params.get('scope')
   const scope = isScope(scopeParam) ? scopeParam : undefined
 
+  if (parts[0] === 'pipeline') {
+    const runId =
+      parts[1] === 'runs' && parts[2] ? decodeURIComponent(parts[2]) : undefined
+    return runId
+      ? { section: 'global', page: 'pipeline', runId }
+      : { section: 'global', page: 'pipeline' }
+  }
   if (parts[0] === 'analytics') {
     return { section: 'global', page: 'analytics', scope }
   }
@@ -62,6 +69,9 @@ export function parseHashRoute(hash: string): RouteState {
 
 export function formatHashRoute(route: RouteState): string {
   if (route.section === 'global') {
+    if (route.page === 'pipeline' && route.runId) {
+      return `#/pipeline/runs/${encodeURIComponent(route.runId)}`
+    }
     const base = `#/${route.page}`
     if (route.scope && (route.page === 'analytics' || route.page === 'calendar')) {
       return `${base}?scope=${route.scope}`

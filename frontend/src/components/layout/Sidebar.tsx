@@ -6,6 +6,7 @@ import {
   Eye,
   Film,
   FolderKanban,
+  GitBranch,
   History,
   LayoutDashboard,
   ListChecks,
@@ -23,6 +24,7 @@ import type {
 
 const GLOBAL_ITEMS: Array<{ page: GlobalPage; label: string; icon: typeof LayoutDashboard }> = [
   { page: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { page: 'pipeline', label: 'Pipeline', icon: GitBranch },
   { page: 'analytics', label: 'Analytics', icon: BarChart3 },
   { page: 'calendar', label: 'Calendar', icon: Calendar },
 ]

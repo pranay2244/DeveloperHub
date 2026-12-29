@@ -169,6 +169,7 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
 
 export const gameCutPath = (path: string) => `/api/gamecut${path}`
 export const codeAcademyPath = (path: string) => `/api/codeacademy${path}`
+export const pipelinePath = (path: string) => `/api/pipeline${path}`
 
 let inFlightHealthCheck: Promise<HealthCheckResult> | null = null
 

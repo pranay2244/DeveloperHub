@@ -1951,6 +1951,44 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
   let nextReviewProjectNum = 102
   let nextDeliverableNum = 104
   let nextRenderNum = 1003
+  let nextPipelineLinkId = 1
+  let nextPipelineCalendarEventId = 1
+
+  interface MockPipelineLink {
+    id: number
+    content_piece_id: number
+    production_run_id: number | null
+    gamecut_project_id: number | null
+    gamecut_deliverable_id: number | null
+    gamecut_production_id: number | null
+    vision_review_id: number | null
+    role: 'primary' | 'derived_short' | 'teaser'
+    created_at: string
+    updated_at: string
+  }
+
+  interface MockPipelineCalendarEvent {
+    id: number
+    title: string
+    description: string | null
+    service: 'gamecut' | 'codeacademy' | 'developerhub'
+    event_type: 'deadline' | 'milestone' | 'production' | 'publishing' | 'meeting' | 'reminder' | 'other'
+    status: 'scheduled' | 'completed' | 'cancelled'
+    start_at: string
+    end_at: string | null
+    all_day: boolean
+    timezone: string
+    location: string | null
+    external_url: string | null
+    source_type: string | null
+    source_id: string | null
+    metadata_json: Record<string, unknown> | null
+    created_at: string
+    updated_at: string
+  }
+
+  const pipelineLinks: MockPipelineLink[] = []
+  const pipelineCalendarEvents: MockPipelineCalendarEvent[] = []
 
   const VALID_EDIT_ACTIONS = new Set<MockProposedEditAction>([
     'keep',
@@ -5542,6 +5580,801 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
       }
 
       return sendJson(res, 404, { code: 'not_found', detail: `Mock CodeAcademy route not found: ${method} ${sub}` })
+    }
+
+    // Unified Pipeline orchestration routes: /api/pipeline/*
+    if (pathname.startsWith('/api/pipeline/')) {
+      const sub = pathname.slice('/api/pipeline'.length)
+
+      const contentTypeToDeliverable = (contentType: string): { type: 'full_video' | 'short'; ratio: '16:9' | '9:16' } => {
+        if (contentType === 'short') return { type: 'short', ratio: '9:16' }
+        return { type: 'full_video', ratio: '16:9' }
+      }
+
+      const computeMockRollup = (stages: MockStageInstance[]): string => {
+        if (stages.length === 0) return 'pending'
+        const statuses = new Set(stages.map((s) => s.status))
+        if (statuses.has('failed')) return 'failed'
+        if (statuses.has('in_progress') || statuses.has('awaiting_approval')) return 'in_progress'
+        const required = stages.filter((s) => s.is_required)
+        const target = required.length > 0 ? required : stages
+        const optional = stages.filter((s) => !s.is_required)
+        if (
+          target.every((s) => s.status === 'completed') &&
+          optional.every((s) => s.status === 'completed' || s.status === 'skipped')
+        ) {
+          return 'completed'
+        }
+        if (statuses.has('completed') || statuses.has('skipped')) return 'in_progress'
+        return 'pending'
+      }
+
+      const isValidHttpUrl = (value: string): boolean => {
+        const trimmed = value.trim()
+        return /^https?:\/\/[^\s/?#]+(?:[/?#][^\s]*)?$/i.test(trimmed)
+      }
+
+      const evaluateMockPublishBlockers = (params: {
+        workflow: MockWorkflowInstance | null
+        deliverable: MockCoreDeliverable | null
+        review: MockVisionReview | null
+        excludeStageId?: number
+      }): string[] => {
+        const blockers: string[] = []
+        if (!params.deliverable) {
+          blockers.push('No GameCut deliverable is linked to this production run.')
+        }
+        if (params.review) {
+          const edits = store.visionReviewProposedEdits.filter((e) => e.review_id === params.review!.id)
+          const summary = computeReviewEditSummary(edits)
+          if (summary.pending > 0) {
+            blockers.push(`Vision Review ${params.review.id} has ${summary.pending} pending edit(s).`)
+          }
+          if (!['approved', 'rendering', 'rendered'].includes(params.review.lifecycle_status)) {
+            blockers.push(
+              `Vision Review ${params.review.id} is in status '${params.review.lifecycle_status}' and must be approved before publishing.`,
+            )
+          }
+        }
+        if (params.workflow) {
+          const unapproved = params.workflow.stage_instances
+            .filter(
+              (s) =>
+                s.requires_approval &&
+                s.is_required &&
+                s.status !== 'completed' &&
+                (params.excludeStageId === undefined || s.id !== params.excludeStageId),
+            )
+            .map((s) => s.stage_key)
+            .sort()
+          if (unapproved.length > 0) {
+            blockers.push(`Required approval stage(s) not completed: ${unapproved.join(', ')}.`)
+          }
+        }
+        return blockers
+      }
+
+      const syncMockWorkflowAndRun = (run: ProductionRun, workflow: MockWorkflowInstance) => {
+        const rollup = computeMockRollup(workflow.stage_instances)
+        workflow.status = rollup
+        if (run.status === 'paused' || run.status === 'cancelled') return rollup
+        const now = new Date().toISOString()
+        run.status = rollup
+        if (rollup === 'in_progress' && !run.started_at) {
+          run.started_at = now
+        } else if (rollup === 'completed') {
+          if (!run.started_at) run.started_at = now
+          if (!run.completed_at) run.completed_at = now
+        }
+        return rollup
+      }
+
+      const buildMockPipelineRunView = (runId: number) => {
+        const run = store.runs.find((r) => r.id === runId)
+        if (!run) return null
+        const piece = store.content.find((c) => c.id === run.content_piece_id)
+        if (!piece) return null
+        const links = pipelineLinks
+          .filter((l) => l.production_run_id === run.id)
+          .sort((a, b) => a.id - b.id)
+        const primaryLink = links.find((l) => l.role === 'primary') ?? null
+        const workflow = store.workflows.find((w) => w.production_run_id === run.id) ?? null
+        const project = primaryLink?.gamecut_project_id
+          ? store.coreProjects.find((p) => p.id === primaryLink.gamecut_project_id) ?? null
+          : null
+        const deliverable = primaryLink?.gamecut_deliverable_id
+          ? store.coreDeliverables.find((d) => d.id === primaryLink.gamecut_deliverable_id) ?? null
+          : null
+        let review = primaryLink?.vision_review_id
+          ? store.visionReviews.find((r) => r.id === primaryLink.vision_review_id) ?? null
+          : null
+        if (!review && deliverable) {
+          review =
+            store.visionReviews
+              .filter((r) => r.deliverable_id === deliverable.id)
+              .sort((a, b) => b.id - a.id)[0] ?? null
+        }
+        const calendarEvents = pipelineCalendarEvents
+          .filter(
+            (ev) =>
+              (ev.source_type === 'pipeline_run' && ev.source_id === String(run.id)) ||
+              (deliverable && ev.source_type === 'deliverable' && ev.source_id === String(deliverable.id)) ||
+              (review && ev.source_type === 'vision_review' && ev.source_id === String(review.id)),
+          )
+          .sort((a, b) => a.start_at.localeCompare(b.start_at) || a.id - b.id)
+
+        const rollup = workflow ? computeMockRollup(workflow.stage_instances) : run.status
+        const blockers = evaluateMockPublishBlockers({ workflow, deliverable, review })
+        if (deliverable && deliverable.lifecycle === 'published') {
+          blockers.push(`Deliverable ${deliverable.id} is already published.`)
+        }
+        return {
+          content_piece: piece,
+          production_run: run,
+          workflow,
+          workflow_rollup_status: rollup,
+          primary_link: primaryLink,
+          links,
+          project: project ? buildCoreProjectResponse(project) : null,
+          deliverable,
+          vision_review: review ? serializeMockReviewSummary(review) : null,
+          calendar_events: calendarEvents,
+          can_publish: blockers.length === 0,
+          publish_blockers: blockers,
+        }
+      }
+
+      const initiateMatch = sub.match(/^\/content-pieces\/(\d+)\/initiate$/)
+      if (initiateMatch && method === 'POST') {
+        const contentPieceId = Number(initiateMatch[1])
+        const piece = store.content.find((c) => c.id === contentPieceId)
+        if (!piece) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Content piece ${contentPieceId} not found.` })
+        }
+        const body = await readJson(req)
+        const requestedRunId = body.production_run_id != null ? Number(body.production_run_id) : null
+        const requestedRunNumber = body.run_number != null ? Number(body.run_number) : null
+        const requestedTemplateId = body.template_id != null ? Number(body.template_id) : null
+
+        let run: ProductionRun | undefined
+        if (requestedRunId !== null) {
+          run = store.runs.find((r) => r.id === requestedRunId)
+          if (!run) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Production run ${requestedRunId} not found.` })
+          }
+          if (run.content_piece_id !== piece.id) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: `Production run ${run.id} does not belong to content piece ${piece.id}.`,
+            })
+          }
+          if (requestedRunNumber !== null && run.run_number !== requestedRunNumber) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: `Production run ${run.id} has run_number ${run.run_number}, expected ${requestedRunNumber}.`,
+            })
+          }
+        } else if (requestedRunNumber !== null) {
+          run = store.runs.find(
+            (r) => r.content_piece_id === piece.id && r.run_number === requestedRunNumber,
+          )
+        }
+
+        const existingPrimary = run
+          ? pipelineLinks.find((l) => l.production_run_id === run!.id && l.role === 'primary')
+          : undefined
+        const existingWorkflow = run
+          ? store.workflows.find((w) => w.production_run_id === run!.id)
+          : undefined
+
+        if (
+          run &&
+          existingPrimary &&
+          existingWorkflow &&
+          existingPrimary.gamecut_project_id !== null &&
+          existingPrimary.gamecut_deliverable_id !== null &&
+          store.coreProjects.some((p) => p.id === existingPrimary.gamecut_project_id) &&
+          store.coreDeliverables.some((d) => d.id === existingPrimary.gamecut_deliverable_id)
+        ) {
+          return sendJson(res, 200, buildMockPipelineRunView(run.id))
+        }
+
+        let tpl: MockWorkflowTemplate | undefined
+        if (!existingWorkflow) {
+          if (requestedTemplateId !== null) {
+            tpl = store.workflowTemplates.find((t) => t.id === requestedTemplateId)
+            if (!tpl) {
+              return sendJson(res, 404, { code: 'not_found', detail: `Workflow template ${requestedTemplateId} not found.` })
+            }
+            if (!tpl.is_active) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: `Workflow template ${requestedTemplateId} is not active.`,
+              })
+            }
+            if (tpl.content_type !== piece.content_type) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: `Workflow template ${requestedTemplateId} targets content type '${tpl.content_type}', expected '${piece.content_type}'.`,
+              })
+            }
+          } else {
+            tpl = store.workflowTemplates.find(
+              (t) => t.content_type === piece.content_type && t.is_active,
+            )
+            if (!tpl) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: `No active workflow template found for content type '${piece.content_type}'.`,
+              })
+            }
+          }
+        }
+
+        const now = new Date().toISOString()
+        if (!run) {
+          const maxNum = store.runs
+            .filter((r) => r.content_piece_id === piece.id)
+            .reduce((max, r) => Math.max(max, r.run_number), 0)
+          run = {
+            id: nextRunId++,
+            content_piece_id: piece.id,
+            run_number: requestedRunNumber ?? maxNum + 1,
+            status: 'pending',
+            notes: typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim() : null,
+            started_at: null,
+            completed_at: null,
+            created_at: now,
+          }
+          store.runs.push(run)
+        }
+
+        let workflow = existingWorkflow
+        if (!workflow && tpl) {
+          const workflowId = nextWorkflowId++
+          const stageIdMap = new Map<number, number>()
+          const stageInstances: MockStageInstance[] = tpl.stages
+            .slice()
+            .sort((a, b) => a.position - b.position || a.id - b.id)
+            .map((stage) => {
+              const instanceId = nextStageId++
+              stageIdMap.set(stage.id, instanceId)
+              return {
+                id: instanceId,
+                workflow_instance_id: workflowId,
+                stage_key: stage.key,
+                name: stage.name,
+                description: stage.description,
+                position: stage.position,
+                execution_type: stage.execution_type,
+                completion_criteria: stage.completion_criteria,
+                is_required: stage.is_required,
+                requires_approval: stage.requires_approval,
+                status: 'pending',
+                notes: null,
+                created_at: now,
+                updated_at: now,
+                depends_on_stage_instance_ids: stage.depends_on_stage_ids
+                  .map((depId) => stageIdMap.get(depId))
+                  .filter((id): id is number => id !== undefined),
+              }
+            })
+          workflow = {
+            id: workflowId,
+            production_run_id: run.id,
+            template_id: tpl.id,
+            template_name: tpl.name,
+            template_version: tpl.version,
+            status: 'pending',
+            created_at: now,
+            updated_at: now,
+            stage_instances: stageInstances,
+          }
+          store.workflows.push(workflow)
+        }
+
+        let project = existingPrimary?.gamecut_project_id
+          ? store.coreProjects.find((p) => p.id === existingPrimary.gamecut_project_id)
+          : undefined
+        if (!project) {
+          project = {
+            id: nextCoreProjectId++,
+            game_id: null,
+            name:
+              typeof body.project_name === 'string' && body.project_name.trim()
+                ? body.project_name.trim()
+                : `${piece.title} (Run ${run.run_number})`,
+            slug: `ca-cp${piece.id}-r${run.run_number}-run${run.id}`,
+            description: piece.description ?? null,
+            creative_direction: null,
+            editing_preferences: null,
+            status: 'draft',
+            target_publish_at: typeof body.target_publish_at === 'string' ? body.target_publish_at : null,
+            created_at: now,
+            updated_at: now,
+          }
+          store.coreProjects.push(project)
+        }
+
+        let deliverable = existingPrimary?.gamecut_deliverable_id
+          ? store.coreDeliverables.find((d) => d.id === existingPrimary.gamecut_deliverable_id)
+          : undefined
+        if (!deliverable) {
+          const mapped = contentTypeToDeliverable(piece.content_type)
+          deliverable = {
+            id: nextCoreDeliverableId++,
+            project_id: project.id,
+            title:
+              typeof body.deliverable_title === 'string' && body.deliverable_title.trim()
+                ? body.deliverable_title.trim()
+                : piece.title,
+            deliverable_type: mapped.type,
+            description: piece.description ?? null,
+            editing_instructions: null,
+            aspect_ratio: mapped.ratio,
+            target_duration_seconds: piece.target_duration_seconds ?? null,
+            target_resolution: null,
+            lifecycle: 'planned',
+            review_done: false,
+            platform: 'youtube',
+            sort_order: 0,
+            scheduled_for: typeof body.target_publish_at === 'string' ? body.target_publish_at : null,
+            published_at: null,
+            external_video_id: null,
+            external_url: null,
+            created_at: now,
+            updated_at: now,
+          }
+          store.coreDeliverables.push(deliverable)
+        }
+
+        if (!existingPrimary) {
+          pipelineLinks.push({
+            id: nextPipelineLinkId++,
+            content_piece_id: piece.id,
+            production_run_id: run.id,
+            gamecut_project_id: project.id,
+            gamecut_deliverable_id: deliverable.id,
+            gamecut_production_id: null,
+            vision_review_id: null,
+            role: 'primary',
+            created_at: now,
+            updated_at: now,
+          })
+        } else {
+          existingPrimary.gamecut_project_id = project.id
+          existingPrimary.gamecut_deliverable_id = deliverable.id
+          existingPrimary.updated_at = now
+        }
+
+        if (piece.status === 'idea' || piece.status === 'planned') {
+          piece.status = 'in_production'
+          piece.updated_at = now
+        }
+
+        if (typeof body.schedule_start_at === 'string' && body.schedule_start_at.trim()) {
+          pipelineCalendarEvents.push({
+            id: nextPipelineCalendarEventId++,
+            title: `Production: ${piece.title} (Run ${run.run_number})`,
+            description: typeof body.notes === 'string' ? body.notes : null,
+            service: 'developerhub',
+            event_type: 'production',
+            status: 'scheduled',
+            start_at: body.schedule_start_at,
+            end_at: typeof body.schedule_end_at === 'string' ? body.schedule_end_at : null,
+            all_day: Boolean(body.all_day),
+            timezone: typeof body.timezone === 'string' && body.timezone.trim() ? body.timezone.trim() : 'UTC',
+            location: null,
+            external_url: null,
+            source_type: 'pipeline_run',
+            source_id: String(run.id),
+            metadata_json: { content_piece_id: piece.id, production_run_id: run.id, run_number: run.run_number },
+            created_at: now,
+            updated_at: now,
+          })
+        }
+
+        if (typeof body.target_publish_at === 'string' && body.target_publish_at.trim()) {
+          pipelineCalendarEvents.push({
+            id: nextPipelineCalendarEventId++,
+            title: `Publish: ${piece.title} (Run ${run.run_number})`,
+            description: typeof body.notes === 'string' ? body.notes : null,
+            service: 'developerhub',
+            event_type: 'publishing',
+            status: 'scheduled',
+            start_at: body.target_publish_at,
+            end_at: null,
+            all_day: Boolean(body.all_day),
+            timezone: typeof body.timezone === 'string' && body.timezone.trim() ? body.timezone.trim() : 'UTC',
+            location: null,
+            external_url: null,
+            source_type: 'pipeline_run',
+            source_id: String(run.id),
+            metadata_json: { content_piece_id: piece.id, production_run_id: run.id, run_number: run.run_number },
+            created_at: now,
+            updated_at: now,
+          })
+        }
+
+        if (workflow) {
+          store.workflowActivityEvents.push({
+            id: nextWorkflowActivityId++,
+            workflow_instance_id: workflow.id,
+            stage_instance_id: null,
+            event_type: 'pipeline_initiated',
+            actor_type: body.actor_type === 'ai' || body.actor_type === 'system' ? body.actor_type : 'human',
+            actor_name: typeof body.actor_name === 'string' ? body.actor_name : null,
+            message: `Initiated production pipeline for content piece ${piece.id} (run ${run.run_number}): project ${project.id}, deliverable ${deliverable.id}.`,
+            created_at: now,
+          })
+        }
+
+        return sendJson(res, 201, buildMockPipelineRunView(run.id))
+      }
+
+      const contentViewMatch = sub.match(/^\/content-pieces\/(\d+)$/)
+      if (contentViewMatch && method === 'GET') {
+        const contentPieceId = Number(contentViewMatch[1])
+        const piece = store.content.find((c) => c.id === contentPieceId)
+        if (!piece) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Content piece ${contentPieceId} not found.` })
+        }
+        const pieceRuns = store.runs
+          .filter((r) => r.content_piece_id === contentPieceId)
+          .sort((a, b) => a.run_number - b.run_number || a.id - b.id)
+          .map((r) => buildMockPipelineRunView(r.id))
+          .filter((v): v is NonNullable<typeof v> => v !== null)
+        return sendJson(res, 200, {
+          content_piece: piece,
+          runs: pieceRuns,
+          total_runs: pieceRuns.length,
+        })
+      }
+
+      const runVisionMatch = sub.match(/^\/runs\/(\d+)\/vision-review$/)
+      if (runVisionMatch && method === 'POST') {
+        const runId = Number(runVisionMatch[1])
+        const run = store.runs.find((r) => r.id === runId)
+        if (!run) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Production run ${runId} not found.` })
+        }
+        const piece = store.content.find((c) => c.id === run.content_piece_id)!
+        const primary = pipelineLinks.find((l) => l.production_run_id === runId && l.role === 'primary')
+        if (!primary || !primary.gamecut_project_id) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail: `Production run ${runId} is not linked to a GameCut project.`,
+          })
+        }
+        if (!primary.gamecut_deliverable_id) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail: `Production run ${runId} is not linked to a GameCut deliverable.`,
+          })
+        }
+        if (primary.vision_review_id !== null) {
+          return sendJson(res, 409, {
+            code: 'conflict',
+            detail: `Production run ${runId} already has linked Vision Review ${primary.vision_review_id}.`,
+          })
+        }
+        const existingForDeliverable = store.visionReviews.find(
+          (r) => r.deliverable_id === primary.gamecut_deliverable_id,
+        )
+        if (existingForDeliverable) {
+          return sendJson(res, 409, {
+            code: 'conflict',
+            detail: `Deliverable ${primary.gamecut_deliverable_id} already has Vision Review ${existingForDeliverable.id}.`,
+          })
+        }
+        const attached = store.coreProjectRecordingLinks.filter(
+          (l) => l.project_id === primary.gamecut_project_id,
+        )
+        if (attached.length === 0) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail: `Project ${primary.gamecut_project_id} has no attached recordings to create a Vision Review.`,
+          })
+        }
+        const body = await readJson(req)
+        const attachedIds = new Set(attached.map((l) => l.recording_id))
+        let selectedIds: number[]
+        if (Array.isArray(body.recording_ids) && body.recording_ids.length > 0) {
+          selectedIds = body.recording_ids.map(Number)
+          const invalid = selectedIds.filter((id) => !attachedIds.has(id))
+          if (invalid.length > 0) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: `Recording(s) not attached to project ${primary.gamecut_project_id}: ${invalid.join(', ')}.`,
+            })
+          }
+        } else {
+          selectedIds = attached.map((l) => l.recording_id)
+        }
+        const recValidation = validateMockReviewRecordingIds(selectedIds)
+        if (recValidation.status) {
+          return sendJson(res, recValidation.status, {
+            code: recValidation.status === 404 ? 'not_found' : 'validation_error',
+            detail: recValidation.detail,
+          })
+        }
+
+        const now = new Date().toISOString()
+        const aiEnabled = Boolean(body.ai_review_enabled)
+        const review: MockVisionReview = {
+          id: nextVisionReviewId++,
+          name:
+            typeof body.name === 'string' && body.name.trim()
+              ? body.name.trim()
+              : `${piece.title} — Run ${run.run_number} Review`,
+          instructions:
+            typeof body.instructions === 'string' && body.instructions.trim()
+              ? body.instructions.trim()
+              : null,
+          ai_review_enabled: aiEnabled,
+          ai_analysis_status: aiEnabled ? 'queued' : 'disabled',
+          ai_analysis_error: null,
+          lifecycle_status: aiEnabled ? 'queued_for_ai' : 'manual_review',
+          project_id: primary.gamecut_project_id,
+          deliverable_id: primary.gamecut_deliverable_id,
+          production_id: null,
+          render_status: 'not_started',
+          render_output_path: null,
+          scheduled_upload_at:
+            typeof body.scheduled_upload_at === 'string' ? body.scheduled_upload_at : null,
+          current_revision_number: 0,
+          current_revision_sha256: null,
+          created_at: now,
+          updated_at: now,
+        }
+        store.visionReviews.push(review)
+        selectedIds.forEach((recId, idx) => {
+          store.visionReviewRecordings.push({
+            id: nextVisionReviewRecLinkId++,
+            review_id: review.id,
+            recording_id: recId,
+            sort_order: idx,
+            created_at: now,
+          })
+        })
+        primary.vision_review_id = review.id
+        primary.updated_at = now
+        const proj = store.coreProjects.find((p) => p.id === primary.gamecut_project_id)
+        if (proj && (proj.status === 'draft' || proj.status === 'active')) {
+          proj.status = 'in_review'
+          proj.updated_at = now
+        }
+        const deliv = store.coreDeliverables.find((d) => d.id === primary.gamecut_deliverable_id)
+        if (deliv && deliv.lifecycle === 'planned') {
+          deliv.lifecycle = 'in_review'
+          deliv.updated_at = now
+        }
+        const workflow = store.workflows.find((w) => w.production_run_id === run.id)
+        if (workflow) {
+          store.workflowActivityEvents.push({
+            id: nextWorkflowActivityId++,
+            workflow_instance_id: workflow.id,
+            stage_instance_id: null,
+            event_type: 'vision_review_linked',
+            actor_type: body.actor_type === 'ai' || body.actor_type === 'system' ? body.actor_type : 'human',
+            actor_name: typeof body.actor_name === 'string' ? body.actor_name : null,
+            message: `Created and linked Vision Review ${review.id} ('${review.name}') with ${selectedIds.length} recording(s).`,
+            created_at: now,
+          })
+        }
+        return sendJson(res, 201, buildMockPipelineRunView(run.id))
+      }
+
+      const runStageMatch = sub.match(/^\/runs\/(\d+)\/stages\/(\d+)$/)
+      if (runStageMatch && method === 'PATCH') {
+        const runId = Number(runStageMatch[1])
+        const stageId = Number(runStageMatch[2])
+        const run = store.runs.find((r) => r.id === runId)
+        if (!run) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Production run ${runId} not found.` })
+        }
+        const workflow = store.workflows.find((w) => w.production_run_id === runId)
+        if (!workflow) {
+          return sendJson(res, 404, { code: 'not_found', detail: `No workflow instance found for production run ${runId}.` })
+        }
+        const stage = workflow.stage_instances.find((s) => s.id === stageId)
+        if (!stage) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Stage instance ${stageId} not found in workflow ${workflow.id}.` })
+        }
+        const body = await readJson(req)
+        const targetStatus = body.status != null ? String(body.status) as MockStageInstance['status'] : undefined
+        if (stage.stage_key === 'publishing' && (targetStatus === 'in_progress' || targetStatus === 'completed')) {
+          const primary = pipelineLinks.find((l) => l.production_run_id === runId && l.role === 'primary')
+          const deliv = primary?.gamecut_deliverable_id
+            ? store.coreDeliverables.find((d) => d.id === primary.gamecut_deliverable_id) ?? null
+            : null
+          const rev = primary?.vision_review_id
+            ? store.visionReviews.find((r) => r.id === primary.vision_review_id) ?? null
+            : null
+          const blockers = evaluateMockPublishBlockers({
+            workflow,
+            deliverable: deliv,
+            review: rev,
+            excludeStageId: stage.id,
+          })
+          if (blockers.length > 0) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: `Cannot advance publishing stage: ${blockers.join(' ')}`,
+            })
+          }
+        }
+        const transitions: Record<string, string[]> = {
+          pending: ['in_progress', 'skipped'],
+          in_progress: ['awaiting_approval', 'completed', 'failed', 'skipped'],
+          awaiting_approval: ['completed', 'in_progress', 'failed'],
+          failed: ['in_progress', 'skipped'],
+          skipped: ['pending', 'in_progress'],
+          completed: ['in_progress'],
+        }
+        if (targetStatus !== undefined && targetStatus !== stage.status) {
+          if (!(transitions[stage.status] ?? []).includes(targetStatus)) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: `Invalid stage status transition from '${stage.status}' to '${targetStatus}'.`,
+            })
+          }
+          if (targetStatus === 'skipped' && stage.is_required) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: `Required stage '${stage.stage_key}' cannot be skipped.`,
+            })
+          }
+          if (targetStatus === 'awaiting_approval' && !stage.requires_approval) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: `Stage '${stage.stage_key}' does not require approval and cannot enter 'awaiting_approval'.`,
+            })
+          }
+          if (targetStatus === 'completed') {
+            if (stage.requires_approval && stage.status !== 'awaiting_approval') {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: `Stage '${stage.stage_key}' requires approval and must transition through 'awaiting_approval' before completion.`,
+              })
+            }
+            const incomplete = stage.depends_on_stage_instance_ids
+              .map((depId) => workflow.stage_instances.find((s) => s.id === depId))
+              .filter((dep): dep is MockStageInstance => dep !== undefined && dep.status !== 'completed')
+              .map((dep) => dep.stage_key)
+            if (incomplete.length > 0) {
+              return sendJson(res, 422, {
+                code: 'validation_error',
+                detail: `Cannot complete stage '${stage.stage_key}' while prerequisite stage(s) are incomplete: ${incomplete.join(', ')}.`,
+              })
+            }
+          }
+          stage.status = targetStatus
+          stage.updated_at = new Date().toISOString()
+          workflow.updated_at = stage.updated_at
+        }
+        if ('notes' in body) {
+          stage.notes = typeof body.notes === 'string' ? body.notes.trim() || null : null
+          stage.updated_at = new Date().toISOString()
+        }
+        syncMockWorkflowAndRun(run, workflow)
+        return sendJson(res, 200, buildMockPipelineRunView(run.id))
+      }
+
+      const runPublishMatch = sub.match(/^\/runs\/(\d+)\/publish$/)
+      if (runPublishMatch && method === 'POST') {
+        const runId = Number(runPublishMatch[1])
+        const run = store.runs.find((r) => r.id === runId)
+        if (!run) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Production run ${runId} not found.` })
+        }
+        const piece = store.content.find((c) => c.id === run.content_piece_id)!
+        const body = await readJson(req)
+        const externalUrl = typeof body.external_url === 'string' ? body.external_url.trim() : ''
+        const externalVideoId = typeof body.external_video_id === 'string' ? body.external_video_id.trim() : ''
+        if (!externalUrl || !isValidHttpUrl(externalUrl)) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail: 'external_url: URL must be a valid http:// or https:// address.',
+          })
+        }
+        if (!externalVideoId) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail: 'external_video_id is required.',
+          })
+        }
+        const links = pipelineLinks.filter((l) => l.production_run_id === runId)
+        const targetLink =
+          body.deliverable_id != null
+            ? links.find((l) => l.gamecut_deliverable_id === Number(body.deliverable_id))
+            : links.find((l) => l.role === 'primary')
+        if (!targetLink || !targetLink.gamecut_deliverable_id) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail: `Production run ${runId} is not linked to a GameCut deliverable.`,
+          })
+        }
+        const deliverable = store.coreDeliverables.find((d) => d.id === targetLink.gamecut_deliverable_id)
+        if (!deliverable) {
+          return sendJson(res, 404, {
+            code: 'not_found',
+            detail: `Deliverable ${targetLink.gamecut_deliverable_id} not found.`,
+          })
+        }
+        if (deliverable.lifecycle === 'published') {
+          return sendJson(res, 409, {
+            code: 'conflict',
+            detail: `Deliverable ${deliverable.id} is already published.`,
+          })
+        }
+        const workflow = store.workflows.find((w) => w.production_run_id === runId) ?? null
+        const review = targetLink.vision_review_id
+          ? store.visionReviews.find((r) => r.id === targetLink.vision_review_id) ?? null
+          : store.visionReviews.find((r) => r.deliverable_id === deliverable.id) ?? null
+        const blockers = evaluateMockPublishBlockers({ workflow, deliverable, review })
+        if (blockers.length > 0) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail: `Publishing is blocked: ${blockers.join(' ')}`,
+          })
+        }
+        const now = new Date().toISOString()
+        deliverable.lifecycle = 'published'
+        deliverable.review_done = true
+        deliverable.external_url = externalUrl
+        deliverable.external_video_id = externalVideoId
+        deliverable.published_at = typeof body.published_at === 'string' && body.published_at.trim() ? body.published_at : now
+        deliverable.updated_at = now
+        if (targetLink.role === 'primary') {
+          piece.status = 'published'
+          piece.updated_at = now
+        }
+        for (const ev of pipelineCalendarEvents) {
+          if (
+            ev.event_type === 'publishing' &&
+            ev.status === 'scheduled' &&
+            ev.source_type === 'pipeline_run' &&
+            ev.source_id === String(runId)
+          ) {
+            ev.status = 'completed'
+            ev.external_url = externalUrl
+            ev.updated_at = now
+          }
+        }
+        if (workflow) {
+          const pubStage = workflow.stage_instances.find((s) => s.stage_key === 'publishing')
+          if (pubStage && pubStage.status !== 'completed') {
+            if (!pubStage.requires_approval || pubStage.status === 'awaiting_approval') {
+              pubStage.status = 'completed'
+              pubStage.updated_at = now
+            }
+          }
+          syncMockWorkflowAndRun(run, workflow)
+          store.workflowActivityEvents.push({
+            id: nextWorkflowActivityId++,
+            workflow_instance_id: workflow.id,
+            stage_instance_id: null,
+            event_type: 'deliverable_published',
+            actor_type: body.actor_type === 'ai' || body.actor_type === 'system' ? body.actor_type : 'human',
+            actor_name: typeof body.actor_name === 'string' ? body.actor_name : null,
+            message: `Recorded publish for deliverable ${deliverable.id} (video '${externalVideoId}', ${externalUrl}).`,
+            created_at: now,
+          })
+        }
+        return sendJson(res, 200, buildMockPipelineRunView(run.id))
+      }
+
+      const runViewMatch = sub.match(/^\/runs\/(\d+)$/)
+      if (runViewMatch && method === 'GET') {
+        const view = buildMockPipelineRunView(Number(runViewMatch[1]))
+        if (!view) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Production run ${runViewMatch[1]} not found.` })
+        }
+        return sendJson(res, 200, view)
+      }
+
+      return sendJson(res, 404, { code: 'not_found', detail: `Mock Pipeline route not found: ${method} ${sub}` })
     }
 
     next()

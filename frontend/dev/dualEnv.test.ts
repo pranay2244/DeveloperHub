@@ -138,6 +138,21 @@ import type {
   YouTubeAnalyticsBundle,
 } from '../src/types/domain.ts'
 import type { CandidateView, VisionReviewSummary } from '../src/types/visionReview.ts'
+import {
+  computePipelineRunProgress,
+  formatPipelineStatus,
+  getPipelineStageActions,
+  getPipelineStatusClass,
+  isContentPieceEligibleToInitiate,
+  isSafeExternalLink,
+  toBackendInitiatePayload,
+  toBackendPublishPayload,
+  toBackendStageUpdatePayload,
+  toBackendVisionReviewPayload,
+  validateExternalPublishUrl,
+} from '../src/services/pipelineAdapter.ts'
+import { pipelineApi } from '../src/services/pipelineApi.ts'
+import type { PipelineContentPieceView, PipelineRunView } from '../src/types/pipeline.ts'
 
 function invoke(
   handler: ReturnType<typeof createMockApiHandler>,
@@ -5853,6 +5868,412 @@ test('Overview backend endpoints isolate partial failures without falling back t
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('vite config always includes  in allowedHosts without hardcoding true', () => {
+  const originalAllowedHosts = process.env.ALLOWED_HOSTS
+  const originalApiMode = process.env.API_MODE
+  const resolver = viteConfig as (env: { mode: string; command: string }) => {
+    server?: { allowedHosts?: string[] | true; host?: string; port?: number }
+    preview?: { allowedHosts?: string[] | true; host?: string; port?: number }
+  }
+
+  try {
+    delete process.env.API_MODE
+    delete process.env.ALLOWED_HOSTS
+    const defaultCfg = resolver({ mode: 'development', command: 'serve' })
+    assert.ok(Array.isArray(defaultCfg.server?.allowedHosts))
+    assert.equal(defaultCfg.server?.allowedHosts?.includes(''), true)
+    assert.equal(defaultCfg.preview?.allowedHosts?.includes(''), true)
+    assert.equal(defaultCfg.server?.host, '0.0.0.0')
+
+    process.env.ALLOWED_HOSTS = 'custom.local, 192.168.1.50'
+    const customCfg = resolver({ mode: 'development', command: 'serve' })
+    assert.deepEqual(customCfg.server?.allowedHosts, [
+      'custom.local',
+      '192.168.1.50',
+      '',
+    ])
+    assert.deepEqual(customCfg.preview?.allowedHosts, [
+      'custom.local',
+      '192.168.1.50',
+      '',
+    ])
+  } finally {
+    if (originalAllowedHosts === undefined) delete process.env.ALLOWED_HOSTS
+    else process.env.ALLOWED_HOSTS = originalAllowedHosts
+    if (originalApiMode === undefined) delete process.env.API_MODE
+    else process.env.API_MODE = originalApiMode
+  }
+})
+
+test('routing parses and formats #/pipeline and #/pipeline/runs/:runId cleanly', () => {
+  assert.deepEqual(parseHashRoute('#/pipeline'), { section: 'global', page: 'pipeline' })
+  assert.equal(formatHashRoute({ section: 'global', page: 'pipeline' }), '#/pipeline')
+
+  assert.deepEqual(parseHashRoute('#/pipeline/runs/42'), {
+    section: 'global',
+    page: 'pipeline',
+    runId: '42',
+  })
+  assert.equal(
+    formatHashRoute({ section: 'global', page: 'pipeline', runId: '42' }),
+    '#/pipeline/runs/42',
+  )
+})
+
+test('pipelineAdapter validates URLs, builds payloads, and computes progress and stage actions', () => {
+  assert.equal(
+    validateExternalPublishUrl(' https://youtube.com/watch?v=abc123 '),
+    'https://youtube.com/watch?v=abc123',
+  )
+  assert.throws(() => validateExternalPublishUrl(''), /required/)
+  assert.throws(() => validateExternalPublishUrl('javascript:alert(1)'), /http:\/\/ or https:\/\//)
+  assert.throws(() => validateExternalPublishUrl('not-a-url'), /http:\/\/ or https:\/\//)
+
+  assert.equal(isSafeExternalLink('https://youtube.com/watch?v=abc123'), true)
+  assert.equal(isSafeExternalLink('http://localhost:3000/video'), true)
+  assert.equal(isSafeExternalLink('javascript:alert(1)'), false)
+  assert.equal(isSafeExternalLink(null), false)
+
+  assert.deepEqual(
+    toBackendInitiatePayload({
+      project_name: '  Demo Project ',
+      deliverable_title: '  ',
+      notes: ' Initial note ',
+      timezone: 'UTC',
+    }),
+    {
+      project_name: 'Demo Project',
+      notes: 'Initial note',
+      timezone: 'UTC',
+    },
+  )
+
+  assert.deepEqual(
+    toBackendVisionReviewPayload({
+      name: '  Review 1 ',
+      instructions: '  ',
+      ai_review_enabled: false,
+      recording_ids: [1, 2],
+    }),
+    {
+      name: 'Review 1',
+      ai_review_enabled: false,
+      recording_ids: [1, 2],
+    },
+  )
+
+  assert.deepEqual(
+    toBackendStageUpdatePayload({ status: 'in_progress', notes: '  Started ' }),
+    {
+      actor_type: 'human',
+      actor_name: 'Local user',
+      status: 'in_progress',
+      notes: 'Started',
+    },
+  )
+
+  assert.deepEqual(
+    toBackendPublishPayload({
+      external_url: 'https://youtu.be/xyz',
+      external_video_id: ' xyz ',
+      notes: '  Shipped ',
+    }),
+    {
+      external_url: 'https://youtu.be/xyz',
+      external_video_id: 'xyz',
+      actor_type: 'human',
+      actor_name: 'Local user',
+      notes: 'Shipped',
+    },
+  )
+  assert.throws(
+    () =>
+      toBackendPublishPayload({
+        external_url: 'https://youtu.be/xyz',
+        external_video_id: '   ',
+      }),
+    /video ID is required/,
+  )
+
+  assert.equal(formatPipelineStatus('awaiting_approval'), 'Awaiting Approval')
+  assert.equal(getPipelineStatusClass('published'), 'run-status-completed')
+  assert.equal(getPipelineStatusClass('awaiting_approval'), 'run-status-awaiting_approval')
+  assert.equal(getPipelineStatusClass('failed'), 'run-status-failed')
+  assert.equal(getPipelineStatusClass('skipped'), 'run-status-skipped')
+  assert.equal(
+    isContentPieceEligibleToInitiate({ id: 1, topic_id: 1, title: 'Active', content_type: 'long_form', status: 'planned' }),
+    true,
+  )
+  assert.equal(
+    isContentPieceEligibleToInitiate({ id: 2, topic_id: 1, title: 'Old', content_type: 'short', status: 'archived' }),
+    false,
+  )
+
+  const sampleStage: BackendWorkflowStageInstance = {
+    id: 10,
+    workflow_instance_id: 5,
+    stage_key: 'review',
+    name: 'Review',
+    description: null,
+    position: 1,
+    execution_type: 'manual',
+    completion_criteria: null,
+    is_required: true,
+    requires_approval: true,
+    status: 'in_progress',
+    notes: null,
+    created_at: '2026-12-28T00:00:00Z',
+    updated_at: '2026-12-28T00:00:00Z',
+    depends_on_stage_instance_ids: [],
+  }
+  const actions = getPipelineStageActions(sampleStage)
+  assert.ok(actions.some((a) => a.targetStatus === 'awaiting_approval'))
+  assert.equal(actions.some((a) => a.targetStatus === 'completed'), false)
+  assert.equal(actions.some((a) => a.targetStatus === 'skipped'), false)
+
+  const mockRunView = {
+    content_piece: { id: 1, topic_id: 1, title: 'Test', content_type: 'long_form', status: 'in_production' },
+    production_run: {
+      id: 1,
+      content_piece_id: 1,
+      status: 'in_progress',
+      run_number: 1,
+      notes: null,
+      started_at: null,
+      completed_at: null,
+      created_at: '2026-12-28T00:00:00Z',
+    },
+    workflow: {
+      id: 5,
+      production_run_id: 1,
+      template_id: 1,
+      template_name: 'Standard',
+      template_version: 1,
+      status: 'in_progress',
+      created_at: '2026-12-28T00:00:00Z',
+      updated_at: '2026-12-28T00:00:00Z',
+      stage_instances: [
+        { ...sampleStage, id: 1, status: 'completed' },
+        { ...sampleStage, id: 2, status: 'in_progress' },
+      ],
+    },
+    workflow_rollup_status: 'in_progress',
+    primary_link: null,
+    links: [],
+    project: null,
+    deliverable: null,
+    vision_review: null,
+    calendar_events: [],
+    can_publish: false,
+    publish_blockers: ['Workflow not finished'],
+  } as PipelineRunView
+
+  const prog = computePipelineRunProgress(mockRunView)
+  assert.equal(prog.total, 2)
+  assert.equal(prog.completed, 1)
+  assert.equal(prog.percent, 50)
+})
+
+test('pipelineApi propagates 422 and 500 errors in real mode without mock fallback', async () => {
+  const originalFetch = globalThis.fetch
+  try {
+    globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/vision-review')) {
+        return new Response(
+          JSON.stringify({ code: 'validation_error', detail: 'Project has no attached recordings.' }),
+          { status: 422, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(
+        JSON.stringify({ code: 'internal_error', detail: 'Database unreachable.' }),
+        { status: 500, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+
+    await assert.rejects(
+      () => pipelineApi.createVisionReview(7, { name: 'Check' }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 422 &&
+        err.message.includes('no attached recordings'),
+    )
+    await assert.rejects(
+      () => pipelineApi.getRun(7),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 500 &&
+        err.message.includes('Database unreachable'),
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('mock /api/pipeline/* executes initiate, idempotency, Vision Review, stage transitions, and guarded publish lifecycle', async () => {
+  const handler = createMockApiHandler()
+
+  // Initial content piece view has zero runs
+  const emptyPiece = await invoke(handler, 'GET', '/api/pipeline/content-pieces/1')
+  assert.equal(emptyPiece.status, 200)
+  assert.equal((emptyPiece.body as PipelineContentPieceView).total_runs, 0)
+
+  // Mismatched template is rejected with 422
+  const templatesRes = await invoke(handler, 'GET', '/api/codeacademy/workflow-templates?is_active=true')
+  const templates = (templatesRes.body as PaginatedResponse<{ id: number; content_type: string }>).items
+  const shortTemplate = templates.find((t) => t.content_type === 'short')!
+  const badTpl = await invoke(handler, 'POST', '/api/pipeline/content-pieces/1/initiate', {
+    template_id: shortTemplate.id,
+  })
+  assert.equal(badTpl.status, 422)
+
+  // Initiate production (201) with calendar event dates
+  const initiated = await invoke(handler, 'POST', '/api/pipeline/content-pieces/1/initiate', {
+    project_name: 'Pipeline Test Project',
+    deliverable_title: 'Pipeline Test Video',
+    schedule_start_at: '2026-12-29T16:00:00Z',
+    schedule_end_at: '2026-12-29T18:00:00Z',
+    target_publish_at: '2026-12-30T18:00:00Z',
+  })
+  assert.equal(initiated.status, 201)
+  const runView = initiated.body as PipelineRunView
+  const runId = runView.production_run.id
+  assert.equal(runView.content_piece.status, 'in_production')
+  assert.equal(runView.project?.name, 'Pipeline Test Project')
+  assert.equal(runView.deliverable?.title, 'Pipeline Test Video')
+  assert.equal(runView.calendar_events.length, 2)
+  assert.equal(runView.can_publish, false)
+
+  // Idempotent replay by production_run_id returns 200 without duplicating
+  const replay = await invoke(handler, 'POST', '/api/pipeline/content-pieces/1/initiate', {
+    production_run_id: runId,
+  })
+  assert.equal(replay.status, 200)
+  assert.equal((replay.body as PipelineRunView).production_run.id, runId)
+
+  // Vision Review creation rejected when project has no recordings (422)
+  const noRecReview = await invoke(handler, 'POST', `/api/pipeline/runs/${runId}/vision-review`, {
+    name: 'Early Review',
+  })
+  assert.equal(noRecReview.status, 422)
+
+  // Attach a recording to the linked GameCut project
+  const projectId = runView.project!.id
+  const attachRes = await invoke(handler, 'POST', `/api/gamecut/projects/${projectId}/recordings`, {
+    recording_id: 1,
+    role: 'primary',
+  })
+  assert.equal(attachRes.status, 201)
+
+  // Cross-project recording rejected (422)
+  const crossRecReview = await invoke(handler, 'POST', `/api/pipeline/runs/${runId}/vision-review`, {
+    name: 'Invalid Recording Review',
+    recording_ids: [2],
+  })
+  assert.equal(crossRecReview.status, 422)
+
+  // Valid Vision Review created (201)
+  const createdReview = await invoke(handler, 'POST', `/api/pipeline/runs/${runId}/vision-review`, {
+    name: 'Pipeline Review',
+    instructions: 'Check intro cut',
+  })
+  assert.equal(createdReview.status, 201)
+  const reviewView = createdReview.body as PipelineRunView
+  assert.equal(reviewView.vision_review?.name, 'Pipeline Review')
+  assert.equal(reviewView.deliverable?.lifecycle, 'in_review')
+
+  // Duplicate Vision Review rejected (409)
+  const dupReview = await invoke(handler, 'POST', `/api/pipeline/runs/${runId}/vision-review`, {
+    name: 'Second Review',
+  })
+  assert.equal(dupReview.status, 409)
+
+  // Stage transition rejects skipping prerequisites (422)
+  const stages = reviewView.workflow!.stage_instances.slice().sort((a, b) => a.position - b.position)
+  const startSecond = await invoke(handler, 'PATCH', `/api/pipeline/runs/${runId}/stages/${stages[1].id}`, {
+    status: 'in_progress',
+  })
+  assert.equal(startSecond.status, 200)
+  const completeSecondEarly = await invoke(handler, 'PATCH', `/api/pipeline/runs/${runId}/stages/${stages[1].id}`, {
+    status: 'completed',
+  })
+  assert.equal(completeSecondEarly.status, 422)
+
+  // Complete all stages in order honoring approval safeguards
+  for (const stage of stages) {
+    const freshRes = await invoke(handler, 'GET', `/api/pipeline/runs/${runId}`)
+    const freshStage = (freshRes.body as PipelineRunView).workflow!.stage_instances.find(
+      (s) => s.id === stage.id,
+    )!
+    if (freshStage.status === 'pending') {
+      const s = await invoke(handler, 'PATCH', `/api/pipeline/runs/${runId}/stages/${stage.id}`, {
+        status: 'in_progress',
+      })
+      assert.equal(s.status, 200)
+    }
+    if (freshStage.requires_approval) {
+      const a = await invoke(handler, 'PATCH', `/api/pipeline/runs/${runId}/stages/${stage.id}`, {
+        status: 'awaiting_approval',
+      })
+      assert.equal(a.status, 200)
+    }
+    const c = await invoke(handler, 'PATCH', `/api/pipeline/runs/${runId}/stages/${stage.id}`, {
+      status: 'completed',
+    })
+    assert.equal(c.status, 200)
+  }
+
+  // Publish still blocked because Vision Review is not approved yet
+  const blockedPublish = await invoke(handler, 'POST', `/api/pipeline/runs/${runId}/publish`, {
+    external_url: 'https://youtube.com/watch?v=test123',
+    external_video_id: 'test123',
+  })
+  assert.equal(blockedPublish.status, 422)
+
+  // Approve the linked Vision Review
+  const approveReview = await invoke(
+    handler,
+    'PATCH',
+    `/api/gamecut/vision-review/reviews/${reviewView.vision_review!.id}`,
+    { lifecycle_status: 'approved' },
+  )
+  assert.equal(approveReview.status, 200)
+
+  // Now run is publishable
+  const readyRes = await invoke(handler, 'GET', `/api/pipeline/runs/${runId}`)
+  const readyView = readyRes.body as PipelineRunView
+  assert.equal(readyView.can_publish, true)
+  assert.equal(readyView.publish_blockers.length, 0)
+
+  // Invalid publish URL rejected (422)
+  const badUrlPub = await invoke(handler, 'POST', `/api/pipeline/runs/${runId}/publish`, {
+    external_url: 'ftp://example.com/file',
+    external_video_id: 'test123',
+  })
+  assert.equal(badUrlPub.status, 422)
+
+  // Valid publish succeeds (200) and updates deliverable, content piece, and calendar event
+  const published = await invoke(handler, 'POST', `/api/pipeline/runs/${runId}/publish`, {
+    external_url: 'https://youtube.com/watch?v=test123',
+    external_video_id: 'test123',
+  })
+  assert.equal(published.status, 200)
+  const publishedView = published.body as PipelineRunView
+  assert.equal(publishedView.deliverable?.lifecycle, 'published')
+  assert.equal(publishedView.deliverable?.external_video_id, 'test123')
+  assert.equal(publishedView.content_piece.status, 'published')
+  const publishEvent = publishedView.calendar_events.find((e) => e.event_type === 'publishing')
+  assert.equal(publishEvent?.status, 'completed')
+  assert.equal(publishEvent?.external_url, 'https://youtube.com/watch?v=test123')
+
+  // Duplicate publish returns 409
+  const dupPub = await invoke(handler, 'POST', `/api/pipeline/runs/${runId}/publish`, {
+    external_url: 'https://youtube.com/watch?v=test123',
+    external_video_id: 'test123',
+  })
+  assert.equal(dupPub.status, 409)
 })
 
 
