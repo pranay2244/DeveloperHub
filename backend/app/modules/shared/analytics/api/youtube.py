@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
@@ -12,13 +14,24 @@ from app.modules.shared.analytics.schemas import (
     YouTubeChannelSummaryResponse,
     YouTubeRefreshRequest,
     YouTubeSnapshotPageResponse,
+    YouTubeVideoAnalyticsPageResponse,
+    YouTubeVideoAnalyticsResponse,
+    YouTubeVideoBatchRefreshRequest,
+    YouTubeVideoBatchRefreshResponse,
+    YouTubeVideoRefreshRequest,
+    YouTubeVideoSnapshotPageResponse,
 )
 from app.modules.shared.analytics.services import (
+    get_video_analytics,
     get_youtube_analytics_bundle,
     get_youtube_status,
     list_channel_snapshots,
+    list_video_analytics,
+    list_video_snapshots,
     list_youtube_channels,
+    refresh_video_analytics_batch,
 )
+from app.modules.shared.analytics.services.youtube_client import YouTubeValidationError
 
 router = APIRouter(prefix="/youtube", tags=["analytics-youtube"])
 
@@ -120,3 +133,180 @@ def get_channel_snapshots(
             detail=f"YouTube channel '{channel_key}' not found.",
         )
     return page
+
+
+@router.get(
+    "/videos",
+    response_model=YouTubeVideoAnalyticsPageResponse,
+    summary="List paginated per-video YouTube analytics linked to confirmed deliverables/uploads",
+)
+def get_videos_analytics(
+    scope: AnalyticsScope = Query(default="all"),
+    channel_key: str | None = Query(default=None, min_length=1, max_length=80),
+    period_days: int = Query(default=28, ge=1, le=365),
+    published_after: date | None = Query(default=None),
+    published_before: date | None = Query(default=None),
+    published_only: bool = Query(default=False),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    refresh: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(_get_app_settings),
+) -> YouTubeVideoAnalyticsPageResponse:
+    if (
+        published_after is not None
+        and published_before is not None
+        and published_after > published_before
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="published_after must be on or before published_before.",
+        )
+    return list_video_analytics(
+        db,
+        settings,
+        scope=scope,
+        channel_key=channel_key,
+        period_days=period_days,
+        published_after=published_after,
+        published_before=published_before,
+        published_only=published_only,
+        limit=limit,
+        offset=offset,
+        force_refresh=refresh,
+    )
+
+
+@router.post(
+    "/videos/refresh",
+    response_model=YouTubeVideoBatchRefreshResponse,
+    summary="Force a bounded batched refresh of per-video YouTube analytics",
+)
+def refresh_videos_analytics(
+    payload: YouTubeVideoBatchRefreshRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(_get_app_settings),
+) -> YouTubeVideoBatchRefreshResponse:
+    return refresh_video_analytics_batch(
+        db,
+        settings,
+        video_ids=payload.video_ids,
+        channel_key=payload.channel_key,
+        scope=payload.scope,
+        period_days=payload.period_days,
+        include_daily=payload.include_daily,
+        max_videos=payload.max_videos,
+    )
+
+
+@router.get(
+    "/videos/{video_id}",
+    response_model=YouTubeVideoAnalyticsResponse,
+    summary="Get cached or refreshed analytics and status for a single YouTube video",
+)
+def get_single_video_analytics(
+    video_id: str,
+    channel_key: str | None = Query(default=None, min_length=1, max_length=80),
+    period_days: int = Query(default=28, ge=1, le=365),
+    refresh: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(_get_app_settings),
+) -> YouTubeVideoAnalyticsResponse:
+    try:
+        result = get_video_analytics(
+            db,
+            settings,
+            video_id,
+            channel_key=channel_key,
+            period_days=period_days,
+            force_refresh=refresh,
+        )
+    except YouTubeValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.message,
+        ) from exc
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tracked YouTube video '{video_id}' not found.",
+        )
+    return result
+
+
+@router.get(
+    "/videos/{video_id}/snapshots",
+    response_model=YouTubeVideoSnapshotPageResponse,
+    summary="List daily historical analytics snapshots for a single YouTube video",
+)
+def get_video_snapshots(
+    video_id: str,
+    channel_key: str | None = Query(default=None, min_length=1, max_length=80),
+    start_date: date | None = Query(default=None),
+    end_date: date | None = Query(default=None),
+    limit: int = Query(default=90, ge=1, le=365),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+) -> YouTubeVideoSnapshotPageResponse:
+    if start_date is not None and end_date is not None and start_date > end_date:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="start_date must be on or before end_date.",
+        )
+    try:
+        page = list_video_snapshots(
+            db,
+            video_id,
+            channel_key=channel_key,
+            start_date=start_date,
+            end_date=end_date,
+            limit=limit,
+            offset=offset,
+        )
+    except YouTubeValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.message,
+        ) from exc
+    if page is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"YouTube video '{video_id}' not found.",
+        )
+    return page
+
+
+@router.post(
+    "/videos/{video_id}/refresh",
+    response_model=YouTubeVideoAnalyticsResponse,
+    summary="Explicitly refresh analytics and status for a single YouTube video",
+)
+def refresh_single_video_analytics(
+    video_id: str,
+    payload: YouTubeVideoRefreshRequest | None = None,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(_get_app_settings),
+) -> YouTubeVideoAnalyticsResponse:
+    req = payload or YouTubeVideoRefreshRequest()
+    try:
+        result = get_video_analytics(
+            db,
+            settings,
+            video_id,
+            channel_key=req.channel_key,
+            period_days=req.period_days,
+            force_refresh=True,
+            include_daily=req.include_daily,
+        )
+    except YouTubeValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.message,
+        ) from exc
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tracked YouTube video '{video_id}' not found.",
+        )
+    return result
+

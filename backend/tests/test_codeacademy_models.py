@@ -73,6 +73,8 @@ EXPECTED_ANALYTICS_TABLES: set[str] = {
     "analytics_youtube_channels",
     "analytics_youtube_cache",
     "analytics_youtube_snapshots",
+    "analytics_youtube_video_cache",
+    "analytics_youtube_video_snapshots",
 }
 
 EXPECTED_PIPELINE_TABLES: set[str] = {"pipeline_links"}
@@ -87,7 +89,7 @@ ALL_EXPECTED_TABLES: set[str] = (
     | EXPECTED_PIPELINE_TABLES
     | EXPECTED_YOUTUBE_UPLOAD_TABLES
 )
-CURRENT_MIGRATION_HEAD = "0009_youtube_uploads"
+CURRENT_MIGRATION_HEAD = "0010_youtube_video_analytics"
 
 
 def test_all_codeacademy_tables_registered_on_shared_base() -> None:

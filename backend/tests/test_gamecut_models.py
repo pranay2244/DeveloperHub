@@ -74,11 +74,13 @@ EXPECTED_OTHER_MODULE_TABLES: set[str] = {
     "analytics_youtube_channels",
     "analytics_youtube_cache",
     "analytics_youtube_snapshots",
+    "analytics_youtube_video_cache",
+    "analytics_youtube_video_snapshots",
     "pipeline_links",
 }
 
 ALL_EXPECTED_TABLES: set[str] = EXPECTED_GAMECUT_TABLES | EXPECTED_OTHER_MODULE_TABLES
-CURRENT_MIGRATION_HEAD = "0009_youtube_uploads"
+CURRENT_MIGRATION_HEAD = "0010_youtube_video_analytics"
 
 
 def test_all_gamecut_tables_registered_on_shared_base() -> None:

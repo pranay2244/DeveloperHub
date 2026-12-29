@@ -5,8 +5,16 @@ from app.modules.shared.analytics.services.analytics_service import (
     list_channel_snapshots,
     list_youtube_channels,
 )
+from app.modules.shared.analytics.services.video_analytics_service import (
+    get_video_analytics,
+    list_video_analytics,
+    list_video_snapshots,
+    refresh_video_analytics_batch,
+)
 from app.modules.shared.analytics.services.youtube_client import (
     GoogleYouTubeApiClient,
+    MAX_VIDEO_ANALYTICS_BATCH_SIZE,
+    VIDEO_ANALYTICS_METRICS,
     YouTubeApiClient,
     YouTubeApiError,
     YouTubeAuthError,
@@ -15,10 +23,15 @@ from app.modules.shared.analytics.services.youtube_client import (
     YouTubePermissionError,
     YouTubeQuotaError,
     YouTubeUpstreamError,
+    YouTubeVideoAnalyticsBatchResult,
+    YouTubeVideoAnalyticsResult,
+    YouTubeVideoDailyMetric,
 )
 
 __all__ = [
     "GoogleYouTubeApiClient",
+    "MAX_VIDEO_ANALYTICS_BATCH_SIZE",
+    "VIDEO_ANALYTICS_METRICS",
     "YouTubeApiClient",
     "YouTubeApiError",
     "YouTubeAuthError",
@@ -27,9 +40,16 @@ __all__ = [
     "YouTubePermissionError",
     "YouTubeQuotaError",
     "YouTubeUpstreamError",
+    "YouTubeVideoAnalyticsBatchResult",
+    "YouTubeVideoAnalyticsResult",
+    "YouTubeVideoDailyMetric",
     "get_missing_prerequisites",
+    "get_video_analytics",
     "get_youtube_analytics_bundle",
     "get_youtube_status",
     "list_channel_snapshots",
+    "list_video_analytics",
+    "list_video_snapshots",
     "list_youtube_channels",
+    "refresh_video_analytics_batch",
 ]

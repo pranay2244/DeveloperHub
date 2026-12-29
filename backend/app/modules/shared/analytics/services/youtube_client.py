@@ -23,6 +23,7 @@ YOUTUBE_ANALYTICS_REPORTS_URL = "https://youtubeanalytics.googleapis.com/v2/repo
 YOUTUBE_UPLOAD_CHUNK_GRANULARITY_BYTES = 256 * 1024
 MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024
 MAX_VIDEOS_LIST_BATCH_SIZE = 50
+MAX_VIDEO_ANALYTICS_BATCH_SIZE = MAX_VIDEOS_LIST_BATCH_SIZE
 MAX_VIDEO_TITLE_CHARS = 100
 MAX_VIDEO_DESCRIPTION_BYTES = 5000
 MAX_VIDEO_TAGS_TOTAL_CHARS = 500
@@ -57,6 +58,11 @@ VIDEO_READ_ALLOWED_SCOPES: frozenset[str] = frozenset(
         YOUTUBE_PARTNER_SCOPE,
     }
 )
+ANALYTICS_READ_ALLOWED_SCOPES: frozenset[str] = frozenset(
+    {
+        YOUTUBE_ANALYTICS_READONLY_SCOPE,
+    }
+)
 RECOMMENDED_PUBLISHING_SCOPES: tuple[str, ...] = (
     YOUTUBE_UPLOAD_SCOPE,
     YOUTUBE_READONLY_SCOPE,
@@ -82,6 +88,27 @@ REQUESTED_ANALYTICS_METRICS = (
     "averageViewDuration",
     "subscribersGained",
     "subscribersLost",
+)
+
+VIDEO_ANALYTICS_METRICS = (
+    "views",
+    "estimatedMinutesWatched",
+    "averageViewDuration",
+    "likes",
+    "comments",
+    "subscribersGained",
+    "subscribersLost",
+)
+
+VIDEO_ANALYTICS_METRIC_KEYS: tuple[str, ...] = (
+    "views",
+    "watch_time_minutes",
+    "average_view_duration_seconds",
+    "likes",
+    "comments",
+    "subscribers_gained",
+    "subscribers_lost",
+    "net_subscribers",
 )
 
 PrivacyStatus = Literal["private", "unlisted", "public"]
@@ -323,6 +350,54 @@ class YouTubeVideoDetails:
     comment_count: int | None = None
 
 
+@dataclass(frozen=True)
+class YouTubeVideoDailyMetric:
+    report_date: str
+    views: int | None = None
+    watch_time_minutes: float | None = None
+    average_view_duration_seconds: float | None = None
+    likes: int | None = None
+    comments: int | None = None
+    subscribers_gained: int | None = None
+    subscribers_lost: int | None = None
+    unavailable_metrics: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "report_date": self.report_date,
+            "views": self.views,
+            "watch_time_minutes": self.watch_time_minutes,
+            "average_view_duration_seconds": self.average_view_duration_seconds,
+            "likes": self.likes,
+            "comments": self.comments,
+            "subscribers_gained": self.subscribers_gained,
+            "subscribers_lost": self.subscribers_lost,
+            "unavailable_metrics": list(self.unavailable_metrics),
+        }
+
+
+@dataclass(frozen=True)
+class YouTubeVideoAnalyticsResult:
+    video_id: str
+    period_start: str
+    period_end: str
+    has_analytics_rows: bool
+    metrics: dict[str, Any]
+    daily_series: list[YouTubeVideoDailyMetric] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class YouTubeVideoAnalyticsBatchResult:
+    youtube_channel_id: str | None
+    period_start: str
+    period_end: str
+    requested_video_ids: list[str]
+    videos: dict[str, YouTubeVideoAnalyticsResult]
+    daily_series_included: bool
+    daily_error_code: str | None = None
+    daily_error_message: str | None = None
+
+
 class YouTubeApiClient(Protocol):
     def fetch_channel_analytics(
         self,
@@ -351,6 +426,10 @@ def has_thumbnail_scope(granted_scopes: frozenset[str]) -> bool:
 
 def has_video_read_scope(granted_scopes: frozenset[str]) -> bool:
     return bool(granted_scopes & VIDEO_READ_ALLOWED_SCOPES)
+
+
+def has_analytics_read_scope(granted_scopes: frozenset[str]) -> bool:
+    return bool(granted_scopes & ANALYTICS_READ_ALLOWED_SCOPES)
 
 
 def check_token_capabilities(token_info: OAuthTokenInfo) -> dict[str, Any]:
@@ -680,6 +759,149 @@ def _to_float_or_none(value: Any) -> float | None:
         return None
 
 
+def _build_empty_video_metrics() -> dict[str, Any]:
+    return {
+        "views": None,
+        "watch_time_minutes": None,
+        "average_view_duration_seconds": None,
+        "likes": None,
+        "comments": None,
+        "subscribers_gained": None,
+        "subscribers_lost": None,
+        "net_subscribers": None,
+        "unavailable_metrics": list(VIDEO_ANALYTICS_METRIC_KEYS),
+    }
+
+
+def _extract_column_index(payload: dict[str, Any]) -> dict[str, int]:
+    col_headers = payload.get("columnHeaders") or []
+    col_index: dict[str, int] = {}
+    if isinstance(col_headers, list):
+        for idx, header in enumerate(col_headers):
+            if isinstance(header, dict) and isinstance(header.get("name"), str):
+                col_index[header["name"]] = idx
+    return col_index
+
+
+def _extract_video_metric_values(
+    row: list[Any],
+    col_index: dict[str, int],
+) -> tuple[dict[str, Any], list[str]]:
+    def _cell(name: str) -> Any:
+        i = col_index.get(name)
+        if i is None or i >= len(row):
+            return None
+        return row[i]
+
+    views = _to_int_or_none(_cell("views"))
+    watch_raw = _to_float_or_none(_cell("estimatedMinutesWatched"))
+    watch_time = round(watch_raw, 2) if watch_raw is not None else None
+    avd_raw = _to_float_or_none(_cell("averageViewDuration"))
+    avg_duration = round(avd_raw, 2) if avd_raw is not None else None
+    likes = _to_int_or_none(_cell("likes"))
+    comments = _to_int_or_none(_cell("comments"))
+    subs_gained = _to_int_or_none(_cell("subscribersGained"))
+    subs_lost = _to_int_or_none(_cell("subscribersLost"))
+
+    net_subs: int | None = None
+    if subs_gained is not None or subs_lost is not None:
+        net_subs = (subs_gained or 0) - (subs_lost or 0)
+
+    values: dict[str, Any] = {
+        "views": views,
+        "watch_time_minutes": watch_time,
+        "average_view_duration_seconds": avg_duration,
+        "likes": likes,
+        "comments": comments,
+        "subscribers_gained": subs_gained,
+        "subscribers_lost": subs_lost,
+        "net_subscribers": net_subs,
+    }
+    unavailable = [k for k in VIDEO_ANALYTICS_METRIC_KEYS if values[k] is None]
+    return values, unavailable
+
+
+def _parse_video_analytics_summary_rows(
+    payload: dict[str, Any],
+    *,
+    requested_video_ids: Sequence[str],
+) -> dict[str, tuple[bool, dict[str, Any]]]:
+    col_index = _extract_column_index(payload)
+    raw_rows = payload.get("rows") or []
+    allowed = set(requested_video_ids)
+    parsed: dict[str, tuple[bool, dict[str, Any]]] = {}
+
+    if isinstance(raw_rows, list):
+        video_idx = col_index.get("video")
+        for row in raw_rows:
+            if not isinstance(row, list) or video_idx is None or video_idx >= len(row):
+                continue
+            vid = str(row[video_idx] or "").strip()
+            if not vid or vid not in allowed:
+                continue
+            values, unavailable = _extract_video_metric_values(row, col_index)
+            values["unavailable_metrics"] = unavailable
+            parsed[vid] = (True, values)
+
+    for vid in requested_video_ids:
+        if vid not in parsed:
+            parsed[vid] = (False, _build_empty_video_metrics())
+    return parsed
+
+
+def _parse_video_analytics_daily_rows(
+    payload: dict[str, Any],
+    *,
+    requested_video_ids: Sequence[str],
+) -> dict[str, list[YouTubeVideoDailyMetric]]:
+    col_index = _extract_column_index(payload)
+    raw_rows = payload.get("rows") or []
+    allowed = set(requested_video_ids)
+    by_video: dict[str, dict[str, YouTubeVideoDailyMetric]] = {}
+
+    if isinstance(raw_rows, list):
+        day_idx = col_index.get("day")
+        video_idx = col_index.get("video")
+        for row in raw_rows:
+            if (
+                not isinstance(row, list)
+                or day_idx is None
+                or video_idx is None
+                or day_idx >= len(row)
+                or video_idx >= len(row)
+            ):
+                continue
+            report_date = str(row[day_idx] or "").strip()
+            vid = str(row[video_idx] or "").strip()
+            if not report_date or len(report_date) != 10 or not vid or vid not in allowed:
+                continue
+            values, unavailable = _extract_video_metric_values(row, col_index)
+            point_unavailable = [k for k in unavailable if k != "net_subscribers"]
+            by_video.setdefault(vid, {})[report_date] = YouTubeVideoDailyMetric(
+                report_date=report_date,
+                views=values["views"],
+                watch_time_minutes=values["watch_time_minutes"],
+                average_view_duration_seconds=values["average_view_duration_seconds"],
+                likes=values["likes"],
+                comments=values["comments"],
+                subscribers_gained=values["subscribers_gained"],
+                subscribers_lost=values["subscribers_lost"],
+                unavailable_metrics=point_unavailable,
+            )
+
+    return {
+        vid: [points[d] for d in sorted(points.keys())]
+        for vid, points in by_video.items()
+    }
+
+
+def _chunk_video_ids(video_ids: Sequence[str], batch_size: int) -> list[list[str]]:
+    return [
+        list(video_ids[idx : idx + batch_size])
+        for idx in range(0, len(video_ids), batch_size)
+    ]
+
+
 def _parse_video_upload_result(payload: Any, *, context: str) -> YouTubeVideoUploadResult:
     if not isinstance(payload, dict):
         raise YouTubeUpstreamError(
@@ -823,6 +1045,7 @@ class GoogleYouTubeApiClient:
         token_info: OAuthTokenInfo | None = None,
         require_upload: bool = False,
         require_video_read: bool = False,
+        require_analytics_read: bool = False,
         operation: str = "YouTube request",
     ) -> tuple[str, tuple[str, ...]]:
         resolved_info = token_info
@@ -852,6 +1075,15 @@ class GoogleYouTubeApiClient:
             raise YouTubeMissingScopeError(
                 _reconsent_guidance(operation, VIDEO_READ_ALLOWED_SCOPES),
                 code="missing_video_read_scope",
+            )
+        if (
+            require_analytics_read
+            and resolved_info.scopes_reported
+            and not has_analytics_read_scope(resolved_info.granted_scopes)
+        ):
+            raise YouTubeMissingScopeError(
+                _reconsent_guidance(operation, ANALYTICS_READ_ALLOWED_SCOPES),
+                code="missing_analytics_scope",
             )
 
         secrets = self._base_secrets(refresh_token or "", resolved_info.access_token)
@@ -1537,3 +1769,146 @@ class GoogleYouTubeApiClient:
                 )
             )
         return results
+
+    def fetch_video_analytics_batch(
+        self,
+        *,
+        channel_key: str,
+        channel_id: str = "",
+        video_ids: Sequence[str],
+        refresh_token: str | None = None,
+        access_token: str | None = None,
+        token_info: OAuthTokenInfo | None = None,
+        period_start: str,
+        period_end: str,
+        include_daily: bool = True,
+        batch_size: int = MAX_VIDEO_ANALYTICS_BATCH_SIZE,
+        timeout_seconds: float | None = None,
+    ) -> YouTubeVideoAnalyticsBatchResult:
+        """Fetch per-video Analytics API v2 metrics (and optional daily trend) in bounded batches."""
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for raw in video_ids:
+            vid = validate_video_id(raw)
+            if vid not in seen:
+                deduped.append(vid)
+                seen.add(vid)
+        if not deduped:
+            raise YouTubeValidationError("At least one YouTube video ID is required.")
+        if batch_size < 1 or batch_size > MAX_VIDEO_ANALYTICS_BATCH_SIZE:
+            raise YouTubeValidationError(
+                f"Video analytics batch size must be between 1 and {MAX_VIDEO_ANALYTICS_BATCH_SIZE}."
+            )
+
+        resolved_token, secrets = self._resolve_token(
+            refresh_token=refresh_token,
+            access_token=access_token,
+            token_info=token_info,
+            require_analytics_read=True,
+            operation="YouTube Analytics video report",
+        )
+        timeout = max(1.0, float(timeout_seconds)) if timeout_seconds is not None else self._timeout
+        auth_headers = {
+            "Authorization": f"Bearer {resolved_token}",
+            "Accept": "application/json",
+        }
+        resolved_channel_id = channel_id.strip() or None
+        ids_param = f"channel=={resolved_channel_id}" if resolved_channel_id else "channel==MINE"
+
+        videos_out: dict[str, YouTubeVideoAnalyticsResult] = {}
+        daily_error_code: str | None = None
+        daily_error_message: str | None = None
+        daily_series_included = False
+
+        for chunk in _chunk_video_ids(deduped, batch_size):
+            filter_expr = f"video=={','.join(chunk)}"
+            summary_params = urllib.parse.urlencode(
+                {
+                    "ids": ids_param,
+                    "startDate": period_start,
+                    "endDate": period_end,
+                    "metrics": ",".join(VIDEO_ANALYTICS_METRICS),
+                    "dimensions": "video",
+                    "filters": filter_expr,
+                }
+            )
+            summary_payload = _http_json_request(
+                f"{YOUTUBE_ANALYTICS_REPORTS_URL}?{summary_params}",
+                headers=auth_headers,
+                timeout=timeout,
+                context=f"YouTube Analytics API video report ({channel_key})",
+                secrets=secrets,
+                expect_scope_code="missing_analytics_scope",
+                accepted_scopes=ANALYTICS_READ_ALLOWED_SCOPES,
+            )
+            summary_map = _parse_video_analytics_summary_rows(
+                summary_payload,
+                requested_video_ids=chunk,
+            )
+
+            daily_map: dict[str, list[YouTubeVideoDailyMetric]] = {}
+            if include_daily:
+                daily_params = urllib.parse.urlencode(
+                    {
+                        "ids": ids_param,
+                        "startDate": period_start,
+                        "endDate": period_end,
+                        "metrics": ",".join(VIDEO_ANALYTICS_METRICS),
+                        "dimensions": "day,video",
+                        "filters": filter_expr,
+                        "sort": "day",
+                    }
+                )
+                try:
+                    daily_payload = _http_json_request(
+                        f"{YOUTUBE_ANALYTICS_REPORTS_URL}?{daily_params}",
+                        headers=auth_headers,
+                        timeout=timeout,
+                        context=f"YouTube Analytics API daily video report ({channel_key})",
+                        secrets=secrets,
+                        expect_scope_code="missing_analytics_scope",
+                        accepted_scopes=ANALYTICS_READ_ALLOWED_SCOPES,
+                    )
+                    daily_map = _parse_video_analytics_daily_rows(
+                        daily_payload,
+                        requested_video_ids=chunk,
+                    )
+                    daily_series_included = True
+                except (
+                    YouTubeAuthError,
+                    YouTubeMissingScopeError,
+                    YouTubeQuotaError,
+                    YouTubePermissionError,
+                ):
+                    raise
+                except YouTubeApiError as exc:
+                    daily_error_code = exc.code
+                    daily_error_message = redact_youtube_secrets(
+                        exc.message,
+                        secrets=secrets,
+                        max_length=600,
+                    )
+
+            for vid in chunk:
+                has_rows, metrics = summary_map.get(vid, (False, _build_empty_video_metrics()))
+                daily_points = daily_map.get(vid, [])
+                videos_out[vid] = YouTubeVideoAnalyticsResult(
+                    video_id=vid,
+                    period_start=period_start,
+                    period_end=period_end,
+                    has_analytics_rows=has_rows,
+                    metrics=metrics,
+                    daily_series=daily_points,
+                )
+
+        return YouTubeVideoAnalyticsBatchResult(
+            youtube_channel_id=resolved_channel_id,
+            period_start=period_start,
+            period_end=period_end,
+            requested_video_ids=deduped,
+            videos=videos_out,
+            daily_series_included=daily_series_included,
+            daily_error_code=daily_error_code,
+            daily_error_message=daily_error_message,
+        )
+

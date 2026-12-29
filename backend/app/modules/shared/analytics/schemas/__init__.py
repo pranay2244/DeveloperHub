@@ -12,11 +12,26 @@ from app.modules.shared.analytics.schemas.youtube import (
     YouTubeSnapshotPageResponse,
     YouTubeSnapshotResponse,
 )
+from app.modules.shared.analytics.schemas.youtube_videos import (
+    VideoAnalyticsDataStatus,
+    YouTubeVideoAnalyticsPageResponse,
+    YouTubeVideoAnalyticsResponse,
+    YouTubeVideoBatchRefreshRequest,
+    YouTubeVideoBatchRefreshResponse,
+    YouTubeVideoChannelIdentity,
+    YouTubeVideoDailySnapshotResponse,
+    YouTubeVideoDeliverableLink,
+    YouTubeVideoMetrics,
+    YouTubeVideoRefreshRequest,
+    YouTubeVideoSnapshotPageResponse,
+    YouTubeVideoStatusInfo,
+)
 
 __all__ = [
     "AnalyticsCacheStatus",
     "AnalyticsScope",
     "ChannelServiceScope",
+    "VideoAnalyticsDataStatus",
     "YouTubeAnalyticsBundleResponse",
     "YouTubeAnalyticsStatusResponse",
     "YouTubeChannelAnalyticsResponse",
@@ -26,4 +41,15 @@ __all__ = [
     "YouTubeRefreshRequest",
     "YouTubeSnapshotPageResponse",
     "YouTubeSnapshotResponse",
+    "YouTubeVideoAnalyticsPageResponse",
+    "YouTubeVideoAnalyticsResponse",
+    "YouTubeVideoBatchRefreshRequest",
+    "YouTubeVideoBatchRefreshResponse",
+    "YouTubeVideoChannelIdentity",
+    "YouTubeVideoDailySnapshotResponse",
+    "YouTubeVideoDeliverableLink",
+    "YouTubeVideoMetrics",
+    "YouTubeVideoRefreshRequest",
+    "YouTubeVideoSnapshotPageResponse",
+    "YouTubeVideoStatusInfo",
 ]

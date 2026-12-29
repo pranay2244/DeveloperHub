@@ -17,7 +17,7 @@ from tests.conftest import make_alembic_config
 
 EXPECTED_PIPELINE_TABLES: set[str] = {"pipeline_links"}
 PREVIOUS_MIGRATION_HEAD = "0007_youtube_analytics"
-CURRENT_MIGRATION_HEAD = "0009_youtube_uploads"
+CURRENT_MIGRATION_HEAD = "0010_youtube_video_analytics"
 
 
 def test_pipeline_link_registered_on_shared_base_without_cross_module_fks(
@@ -269,8 +269,13 @@ def test_alembic_upgrade_downgrade_and_reupgrade_pipeline_links(
         assert down_revision == PREVIOUS_MIGRATION_HEAD
         assert "pipeline_links" not in tables_after_down
         assert "gamecut_youtube_uploads" not in tables_after_down
-        # Existing tables must remain intact after downgrading past 0008 and 0009.
-        assert tables_after_down == tables_at_head - {"pipeline_links", "gamecut_youtube_uploads"}
+        # Existing tables must remain intact after downgrading past 0008, 0009, and 0010.
+        assert tables_after_down == tables_at_head - {
+            "pipeline_links",
+            "gamecut_youtube_uploads",
+            "analytics_youtube_video_cache",
+            "analytics_youtube_video_snapshots",
+        }
     finally:
         engine.dispose()
 

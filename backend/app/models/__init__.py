@@ -50,6 +50,8 @@ from app.modules.shared.analytics.models import (
     YouTubeAnalyticsCache,
     YouTubeAnalyticsSnapshot,
     YouTubeChannel,
+    YouTubeVideoAnalyticsCache,
+    YouTubeVideoDailySnapshot,
 )
 
 __all__ = [
@@ -96,6 +98,8 @@ __all__ = [
     "YouTubeChannel",
     "YouTubeAnalyticsCache",
     "YouTubeAnalyticsSnapshot",
+    "YouTubeVideoAnalyticsCache",
+    "YouTubeVideoDailySnapshot",
     # Pipeline Orchestration
     "PipelineLink",
 ]

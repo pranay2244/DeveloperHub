@@ -32,7 +32,7 @@ from app.modules.shared.analytics.services.youtube_client import YouTubeValidati
 from tests.conftest import make_alembic_config
 
 PREVIOUS_MIGRATION_HEAD = "0008_pipeline_links"
-CURRENT_MIGRATION_HEAD = "0009_youtube_uploads"
+CURRENT_MIGRATION_HEAD = "0010_youtube_video_analytics"
 
 SAMPLE_SHA256 = "a" * 64
 SAMPLE_SESSION_URI = (
@@ -216,7 +216,11 @@ def test_alembic_0009_upgrade_downgrade_and_reupgrade(
             down_rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
         assert down_rev == PREVIOUS_MIGRATION_HEAD
         assert "gamecut_youtube_uploads" not in tables_after_down
-        assert tables_after_down == tables_at_head - {"gamecut_youtube_uploads"}
+        assert tables_after_down == tables_at_head - {
+            "gamecut_youtube_uploads",
+            "analytics_youtube_video_cache",
+            "analytics_youtube_video_snapshots",
+        }
     finally:
         engine.dispose()
 
