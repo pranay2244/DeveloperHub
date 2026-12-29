@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import re
 from typing import Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict
 
 T = TypeVar("T")
+
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 VolumeType = Literal["local", "external", "nas", "cloud_cache", "archive"]
 RecordingAvailability = Literal["available", "missing", "offline", "archived", "pending_ingest"]
@@ -25,6 +28,35 @@ DeliverableLifecycle = Literal[
     "published",
     "archived",
 ]
+ChannelAssetType = Literal[
+    "thumbnail",
+    "video",
+    "short_video",
+    "audio",
+    "subtitle",
+    "overlay",
+    "banner",
+    "metadata_pack",
+    "other",
+]
+ChannelAssetSource = Literal["generated", "uploaded", "extracted", "ai_pending", "external"]
+ChannelAssetStatus = Literal["draft", "ready", "approved", "published", "archived"]
+AnalysisPlanMode = Literal["manual", "ai_generate", "modify_existing", "hybrid"]
+AnalysisPlanStatus = Literal["draft", "active", "approved", "superseded", "archived"]
+EvidenceType = Literal[
+    "audio_peak",
+    "speech",
+    "visual_change",
+    "ocr",
+    "hud",
+    "scoreboard",
+    "chat",
+    "motion",
+    "manual_note",
+    "other",
+]
+GameplayEventDecision = Literal["candidate", "keep", "trim", "remove", "ignored"]
+VisualSamplingStrategy = Literal["uniform", "scene_change", "keyframe", "event_window", "manual"]
 ProductionStatus = Literal["queued", "running", "paused", "completed", "failed", "cancelled"]
 JobType = Literal[
     "probe",
@@ -42,6 +74,43 @@ JobType = Literal[
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled", "skipped"]
 JobAttemptStatus = Literal["queued", "running", "succeeded", "failed", "cancelled", "timed_out"]
 SortDirection = Literal["asc", "desc"]
+
+
+def validate_sha256_hex(value: str | None) -> str | None:
+    """Validate and normalize an optional SHA-256 hex digest."""
+    if value is None:
+        return None
+    cleaned = value.strip().lower()
+    if not _SHA256_HEX_RE.fullmatch(cleaned):
+        raise ValueError("SHA-256 digest must be exactly 64 hexadecimal characters.")
+    return cleaned
+
+
+def validate_safe_file_path(value: str | None) -> str | None:
+    """Reject empty strings, null bytes, and parent-directory traversal segments."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("Path cannot be empty.")
+    if "\x00" in cleaned:
+        raise ValueError("Path cannot contain null bytes.")
+    segments = re.split(r"[\\/]+", cleaned)
+    if ".." in segments:
+        raise ValueError("Path cannot contain parent directory traversal ('..').")
+    return cleaned
+
+
+def validate_safe_filename(value: str | None) -> str | None:
+    """Ensure a filename is non-empty and does not contain directory separators or traversal."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("Filename cannot be empty.")
+    if "\x00" in cleaned or "/" in cleaned or "\\" in cleaned or cleaned in {".", ".."}:
+        raise ValueError("Filename must be a single path segment without directory separators.")
+    return cleaned
 
 
 class OrmSchema(BaseModel):

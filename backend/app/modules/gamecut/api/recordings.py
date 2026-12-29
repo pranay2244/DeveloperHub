@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
+from app.modules.gamecut.schemas.analysis import RecordingAnalysisResponse
 from app.modules.gamecut.schemas.catalog import (
     RecordingCreate,
     RecordingImportRequest,
@@ -19,7 +20,7 @@ from app.modules.gamecut.schemas.common import (
     RecordingReviewStatus,
     SortDirection,
 )
-from app.modules.gamecut.services import catalog_service, ingest_service
+from app.modules.gamecut.services import analysis_service, catalog_service, ingest_service
 
 router = APIRouter(prefix="/recordings", tags=["gamecut-recordings"])
 
@@ -157,3 +158,17 @@ def update_recording(
 def delete_recording(recording_id: int, db: Session = Depends(get_db)) -> Response:
     catalog_service.delete_recording(db, recording_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/{recording_id}/analysis",
+    response_model=RecordingAnalysisResponse,
+    summary="Retrieve aggregated analysis records associated with a recording",
+)
+def get_recording_analysis(
+    recording_id: int,
+    db: Session = Depends(get_db),
+) -> RecordingAnalysisResponse:
+    return RecordingAnalysisResponse.model_validate(
+        analysis_service.get_recording_analysis(db, recording_id)
+    )

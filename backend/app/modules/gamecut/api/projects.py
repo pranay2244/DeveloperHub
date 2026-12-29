@@ -4,6 +4,11 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
+from app.modules.gamecut.schemas.analysis import (
+    AnalysisPlanResponse,
+    ProjectAnalysisResponse,
+)
+from app.modules.gamecut.schemas.channel_assets import ChannelAssetResponse
 from app.modules.gamecut.schemas.common import PaginatedResponse, ProjectStatus, SortDirection
 from app.modules.gamecut.schemas.projects import (
     DeliverableResponse,
@@ -14,7 +19,7 @@ from app.modules.gamecut.schemas.projects import (
     ProjectResponse,
     ProjectUpdate,
 )
-from app.modules.gamecut.services import project_service
+from app.modules.gamecut.services import analysis_service, channel_asset_service, project_service
 
 router = APIRouter(prefix="/projects", tags=["gamecut-projects"])
 
@@ -142,4 +147,44 @@ def create_project_deliverable(
 ) -> DeliverableResponse:
     return DeliverableResponse.model_validate(
         project_service.create_project_deliverable(db, project_id, payload)
+    )
+
+
+@router.get(
+    "/{project_id}/channel-assets",
+    response_model=list[ChannelAssetResponse],
+    summary="List channel assets belonging to a project",
+)
+def list_project_channel_assets(
+    project_id: int,
+    db: Session = Depends(get_db),
+) -> list[ChannelAssetResponse]:
+    items = channel_asset_service.list_project_channel_assets(db, project_id)
+    return [ChannelAssetResponse.model_validate(item) for item in items]
+
+
+@router.get(
+    "/{project_id}/analysis-plans",
+    response_model=list[AnalysisPlanResponse],
+    summary="List analysis plans belonging to a project",
+)
+def list_project_analysis_plans(
+    project_id: int,
+    db: Session = Depends(get_db),
+) -> list[AnalysisPlanResponse]:
+    items = analysis_service.list_project_analysis_plans(db, project_id)
+    return [AnalysisPlanResponse.model_validate(item) for item in items]
+
+
+@router.get(
+    "/{project_id}/analysis",
+    response_model=ProjectAnalysisResponse,
+    summary="Retrieve aggregated analysis records associated with a project",
+)
+def get_project_analysis(
+    project_id: int,
+    db: Session = Depends(get_db),
+) -> ProjectAnalysisResponse:
+    return ProjectAnalysisResponse.model_validate(
+        analysis_service.get_project_analysis(db, project_id)
     )

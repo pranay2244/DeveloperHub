@@ -64,6 +64,10 @@ def _validate_production_refs(
         plan = db.get(AnalysisPlan, analysis_plan_id)
         if plan is None:
             raise NotFoundError(f"Analysis plan {analysis_plan_id} not found.")
+        if plan.project_id is not None and plan.project_id != project_id:
+            raise ValidationError(
+                f"Analysis plan {analysis_plan_id} does not belong to project {project_id}."
+            )
 
 
 # --- Productions ---

@@ -4,6 +4,8 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
+from app.modules.gamecut.schemas.analysis import ProductionAnalysisResponse
+from app.modules.gamecut.schemas.channel_assets import ChannelAssetResponse
 from app.modules.gamecut.schemas.common import PaginatedResponse, ProductionStatus, SortDirection
 from app.modules.gamecut.schemas.production import (
     ProductionCreate,
@@ -12,7 +14,11 @@ from app.modules.gamecut.schemas.production import (
     ProductionResponse,
     ProductionUpdate,
 )
-from app.modules.gamecut.services import production_service
+from app.modules.gamecut.services import (
+    analysis_service,
+    channel_asset_service,
+    production_service,
+)
 
 router = APIRouter(prefix="/productions", tags=["gamecut-productions"])
 
@@ -98,4 +104,31 @@ def create_production_job(
 ) -> ProductionJobResponse:
     return ProductionJobResponse.model_validate(
         production_service.create_production_job(db, production_id, payload)
+    )
+
+
+@router.get(
+    "/{production_id}/channel-assets",
+    response_model=list[ChannelAssetResponse],
+    summary="List channel assets linked to a production run",
+)
+def list_production_channel_assets(
+    production_id: int,
+    db: Session = Depends(get_db),
+) -> list[ChannelAssetResponse]:
+    items = channel_asset_service.list_production_channel_assets(db, production_id)
+    return [ChannelAssetResponse.model_validate(item) for item in items]
+
+
+@router.get(
+    "/{production_id}/analysis",
+    response_model=ProductionAnalysisResponse,
+    summary="Retrieve analysis plan and results linked to a production run",
+)
+def get_production_analysis(
+    production_id: int,
+    db: Session = Depends(get_db),
+) -> ProductionAnalysisResponse:
+    return ProductionAnalysisResponse.model_validate(
+        analysis_service.get_production_analysis(db, production_id)
     )

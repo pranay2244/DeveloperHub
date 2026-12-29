@@ -1,5 +1,26 @@
 """Pydantic v2 request and response schemas for the GameCut API module."""
 
+from app.modules.gamecut.schemas.analysis import (
+    AnalysisPlanCreate,
+    AnalysisPlanResponse,
+    AnalysisPlanResultsResponse,
+    AnalysisPlanUpdate,
+    EvidenceCreate,
+    EvidenceResponse,
+    EvidenceUpdate,
+    GameplayEventCreate,
+    GameplayEventResponse,
+    GameplayEventUpdate,
+    ProductionAnalysisResponse,
+    ProjectAnalysisResponse,
+    RecordingAnalysisResponse,
+    TranscriptionCreate,
+    TranscriptionResponse,
+    TranscriptionUpdate,
+    VisualSamplingCreate,
+    VisualSamplingResponse,
+    VisualSamplingUpdate,
+)
 from app.modules.gamecut.schemas.catalog import (
     GameCreate,
     GameResponse,
@@ -15,6 +36,11 @@ from app.modules.gamecut.schemas.catalog import (
     StorageVolumeCreate,
     StorageVolumeResponse,
     StorageVolumeUpdate,
+)
+from app.modules.gamecut.schemas.channel_assets import (
+    ChannelAssetCreate,
+    ChannelAssetResponse,
+    ChannelAssetUpdate,
 )
 from app.modules.gamecut.schemas.common import PaginatedResponse
 from app.modules.gamecut.schemas.production import (
@@ -96,4 +122,26 @@ __all__ = [
     "VisionReviewCandidateResponse",
     "VisionReviewRevisionResponse",
     "VisionReviewStateResponse",
+    "ChannelAssetCreate",
+    "ChannelAssetUpdate",
+    "ChannelAssetResponse",
+    "AnalysisPlanCreate",
+    "AnalysisPlanUpdate",
+    "AnalysisPlanResponse",
+    "AnalysisPlanResultsResponse",
+    "TranscriptionCreate",
+    "TranscriptionUpdate",
+    "TranscriptionResponse",
+    "EvidenceCreate",
+    "EvidenceUpdate",
+    "EvidenceResponse",
+    "GameplayEventCreate",
+    "GameplayEventUpdate",
+    "GameplayEventResponse",
+    "VisualSamplingCreate",
+    "VisualSamplingUpdate",
+    "VisualSamplingResponse",
+    "RecordingAnalysisResponse",
+    "ProjectAnalysisResponse",
+    "ProductionAnalysisResponse",
 ]

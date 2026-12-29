@@ -1,8 +1,10 @@
 """Domain services for the GameCut module."""
 
 from app.modules.gamecut.services import (
+    analysis_service,
     annotation_store,
     catalog_service,
+    channel_asset_service,
     media_service,
     production_service,
     project_service,
@@ -23,6 +25,8 @@ __all__ = [
     "catalog_service",
     "project_service",
     "production_service",
+    "channel_asset_service",
+    "analysis_service",
     "vision_review_service",
     "annotation_store",
     "media_service",
