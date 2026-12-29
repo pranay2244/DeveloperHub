@@ -6,6 +6,7 @@ import random
 import socket
 import threading
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -194,24 +195,28 @@ def claim_next_job(
     *,
     worker_id: str,
     candidate_limit: int = 10,
+    exclude_job_ids: Collection[int] | None = None,
     now: datetime | None = None,
 ) -> tuple[int, int] | None:
     """Atomically claim one queued ProductionJob and create its running attempt."""
+    excluded = tuple(exclude_job_ids) if exclude_job_ids else ()
     for retry_idx in range(_SQLITE_LOCK_RETRY_ATTEMPTS):
         current_time = _as_utc(now) or _utcnow()
         with session_factory() as db:
             dialect_name = db.bind.dialect.name if db.bind is not None else "sqlite"
             try:
-                candidate_stmt = (
-                    select(ProductionJob.id)
-                    .where(ProductionJob.status == "queued")
-                    .order_by(
-                        ProductionJob.priority.desc(),
-                        ProductionJob.sort_order.asc(),
-                        ProductionJob.id.asc(),
-                    )
-                    .limit(max(1, candidate_limit))
+                candidate_stmt = select(ProductionJob.id).where(
+                    ProductionJob.status == "queued"
                 )
+                if excluded:
+                    candidate_stmt = candidate_stmt.where(
+                        ProductionJob.id.not_in(excluded)
+                    )
+                candidate_stmt = candidate_stmt.order_by(
+                    ProductionJob.priority.desc(),
+                    ProductionJob.sort_order.asc(),
+                    ProductionJob.id.asc(),
+                ).limit(max(1, candidate_limit))
                 if dialect_name == "postgresql":
                     candidate_stmt = candidate_stmt.with_for_update(skip_locked=True)
 
@@ -511,6 +516,7 @@ class GameCutWorker:
         retried = 0
         failed = 0
 
+        attempted_job_ids: set[int] = set()
         for _ in range(self.batch_size):
             if self._stop_event.is_set():
                 break
@@ -518,11 +524,13 @@ class GameCutWorker:
                 self.session_factory,
                 worker_id=self.worker_id,
                 candidate_limit=self.batch_size,
+                exclude_job_ids=attempted_job_ids,
             )
             if claim is None:
                 break
             claimed += 1
             job_id, attempt_id = claim
+            attempted_job_ids.add(job_id)
             outcome = execute_claimed_job(
                 self.session_factory,
                 settings=self.settings,

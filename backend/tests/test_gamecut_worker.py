@@ -287,6 +287,56 @@ def test_retries_preserve_attempt_history_and_respect_max_attempts(
         assert unsupported_attempts[0].error_code == "unsupported_job_type"
 
 
+def test_run_once_does_not_reclaim_retried_job_in_same_pass(
+    db_session_factory: sessionmaker[Session],
+    test_settings: Settings,
+) -> None:
+    with db_session_factory() as db:
+        _, _, prod = _seed_production(db, name="No Starve Prod")
+        high_retry = _seed_job(
+            db, prod.id, job_key="high-retry", job_type="custom", priority=10, max_attempts=3
+        )
+        low_ok = _seed_job(
+            db, prod.id, job_key="low-ok", job_type="custom", priority=1, max_attempts=1
+        )
+
+    def _handler(ctx: JobContext) -> JobExecutionResult:
+        if ctx.job.job_key == "high-retry":
+            raise JobHandlerError("transient_error", "Retry later", retryable=True)
+        return JobExecutionResult(result_json={"ok": True})
+
+    registry = HandlerRegistry()
+    registry.register("custom", _handler)
+    worker = GameCutWorker(
+        db_session_factory,
+        test_settings,
+        registry=registry,
+        worker_id="no-starve-worker",
+        batch_size=5,
+    )
+
+    first = worker.run_once()
+    assert first.claimed_jobs == 2
+    assert first.retried_jobs == 1
+    assert first.succeeded_jobs == 1
+    assert first.failed_jobs == 0
+
+    with db_session_factory() as db:
+        assert db.get(ProductionJob, high_retry.id).status == "queued"
+        assert db.get(ProductionJob, low_ok.id).status == "succeeded"
+        attempts = list(
+            db.execute(
+                select(ProductionJobAttempt).where(
+                    ProductionJobAttempt.production_job_id == high_retry.id
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(attempts) == 1
+        assert attempts[0].attempt_number == 1
+
+
 def test_stale_job_recovery_requeues_or_exhausts_jobs(
     db_session_factory: sessionmaker[Session],
 ) -> None:
