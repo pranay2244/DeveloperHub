@@ -1,5 +1,6 @@
 from app.modules.pipeline.services.exceptions import (
     PipelineConflictError,
+    PipelineForbiddenError,
     PipelineNotFoundError,
     PipelineServiceError,
     PipelineServiceUnavailableError,
@@ -16,20 +17,37 @@ from app.modules.pipeline.services.orchestration_service import (
     publish_run_deliverable,
     update_run_stage,
 )
+from app.modules.pipeline.services.publishing_service import (
+    cancel_youtube_upload,
+    enqueue_youtube_upload,
+    evaluate_upload_readiness,
+    get_youtube_upload,
+    list_deliverable_youtube_uploads,
+    list_publishing_channels,
+    retry_youtube_upload,
+)
 
 __all__ = [
     "PipelineConflictError",
+    "PipelineForbiddenError",
     "PipelineNotFoundError",
     "PipelineServiceError",
     "PipelineServiceUnavailableError",
     "PipelineValidationError",
     "build_content_piece_view",
     "build_run_view",
+    "cancel_youtube_upload",
     "compute_workflow_rollup_status",
     "create_vision_review_for_run",
     "enqueue_ai_plan_for_run",
+    "enqueue_youtube_upload",
     "evaluate_publish_blockers",
+    "evaluate_upload_readiness",
+    "get_youtube_upload",
     "initiate_production",
+    "list_deliverable_youtube_uploads",
+    "list_publishing_channels",
     "publish_run_deliverable",
+    "retry_youtube_upload",
     "update_run_stage",
 ]

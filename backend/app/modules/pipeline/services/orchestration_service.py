@@ -30,7 +30,15 @@ from app.modules.codeacademy.services.exceptions import (
     ConflictError as CodeAcademyConflictError,
     NotFoundError as CodeAcademyNotFoundError,
 )
-from app.modules.gamecut.models import Deliverable, Production, ProductionJob, Project, VisionReview
+from app.modules.gamecut.models import (
+    Deliverable,
+    Production,
+    ProductionJob,
+    Project,
+    VisionReview,
+    YouTubeUpload,
+)
+from app.modules.gamecut.models.publishing import YOUTUBE_UPLOAD_ACTIVE_STATUSES
 from app.modules.gamecut.schemas.production import ProductionCreate, ProductionJobCreate
 from app.modules.gamecut.schemas.projects import (
     DeliverableUpdate,
@@ -1082,6 +1090,20 @@ def publish_run_deliverable(
         )
     if deliverable.lifecycle == "published":
         raise PipelineConflictError(f"Deliverable {deliverable.id} is already published.")
+
+    active_upload = db.execute(
+        select(YouTubeUpload.id, YouTubeUpload.status)
+        .where(
+            YouTubeUpload.deliverable_id == deliverable.id,
+            YouTubeUpload.status.in_(YOUTUBE_UPLOAD_ACTIVE_STATUSES),
+        )
+        .limit(1)
+    ).first()
+    if active_upload is not None:
+        raise PipelineConflictError(
+            f"Deliverable {deliverable.id} has active YouTube upload {active_upload[0]} "
+            f"in status '{active_upload[1]}'. Wait for it to finish or cancel it before manually marking published."
+        )
 
     workflow = _get_workflow_or_none(db, run.id)
     vision_review = _get_review_or_none(db, target_link.vision_review_id)

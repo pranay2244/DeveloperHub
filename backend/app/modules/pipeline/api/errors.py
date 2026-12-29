@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 
 from app.modules.pipeline.services.exceptions import (
     PipelineConflictError,
+    PipelineForbiddenError,
     PipelineNotFoundError,
     PipelineServiceError,
     PipelineServiceUnavailableError,
@@ -48,6 +49,13 @@ def register_pipeline_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content=_error_payload("service_unavailable", exc.message),
+        )
+
+    @app.exception_handler(PipelineForbiddenError)
+    async def _handle_forbidden(_request: Request, exc: PipelineForbiddenError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
+            content=_error_payload("forbidden", exc.message),
         )
 
     @app.exception_handler(PipelineServiceError)

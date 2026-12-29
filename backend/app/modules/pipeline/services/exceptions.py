@@ -23,3 +23,7 @@ class PipelineValidationError(PipelineServiceError):
 
 class PipelineServiceUnavailableError(PipelineServiceError):
     """Raised when a required server-side capability (such as AI) is disabled or unconfigured (503)."""
+
+
+class PipelineForbiddenError(PipelineServiceError):
+    """Raised when a non-human actor attempts a restricted human-only action (403)."""
