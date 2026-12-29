@@ -12,6 +12,7 @@ from app.db.session import engine
 from app.modules.calendar.api import register_calendar_exception_handlers
 from app.modules.codeacademy.api import register_codeacademy_exception_handlers
 from app.modules.gamecut.api import register_gamecut_exception_handlers
+from app.modules.pipeline.api import register_pipeline_exception_handlers
 
 
 @asynccontextmanager
@@ -48,6 +49,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_gamecut_exception_handlers(application)
     register_codeacademy_exception_handlers(application)
     register_calendar_exception_handlers(application)
+    register_pipeline_exception_handlers(application)
     application.include_router(api_router, prefix=cfg.api_prefix)
     return application
 
