@@ -10,12 +10,19 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select, update
+from typing import Any
+
+from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings
-from app.modules.gamecut.models import Production, ProductionJob, ProductionJobAttempt
+from app.modules.gamecut.models import (
+    Production,
+    ProductionJob,
+    ProductionJobAttempt,
+    YouTubeUpload,
+)
 from app.modules.gamecut.worker.ai_client import AIClient, redact_sensitive_text
 from app.modules.gamecut.worker.registry import (
     HandlerRegistry,
@@ -23,6 +30,7 @@ from app.modules.gamecut.worker.registry import (
     JobHandlerError,
     build_default_registry,
 )
+from app.modules.shared.analytics.services.youtube_client import redact_youtube_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +72,66 @@ class WorkerPassSummary:
     succeeded_jobs: int = 0
     retried_jobs: int = 0
     failed_jobs: int = 0
+
+
+def _parse_iso_utc(raw: object) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return _as_utc(parsed)
+
+
+def _latest_timestamp(*values: datetime | None) -> datetime | None:
+    normalized = [_as_utc(v) for v in values if v is not None]
+    return max(normalized) if normalized else None
+
+
+def record_job_heartbeat(
+    session_factory: sessionmaker[Session],
+    *,
+    job_id: int,
+    attempt_id: int,
+    bytes_uploaded: int | None = None,
+    total_bytes: int | None = None,
+    progress_pct: int | None = None,
+    now: datetime | None = None,
+) -> None:
+    """Persist non-sensitive heartbeat timestamps on ProductionJobAttempt, ProductionJob, and YouTubeUpload."""
+    current_time = _as_utc(now) or _utcnow()
+    now_iso = current_time.isoformat()
+    with session_factory() as db:
+        attempt = db.get(ProductionJobAttempt, attempt_id)
+        if attempt is not None and attempt.status == "running":
+            metrics = dict(attempt.metrics_json) if isinstance(attempt.metrics_json, dict) else {}
+            metrics["last_heartbeat_at"] = now_iso
+            if bytes_uploaded is not None:
+                metrics["bytes_uploaded"] = bytes_uploaded
+            if total_bytes is not None:
+                metrics["total_bytes"] = total_bytes
+            if progress_pct is not None:
+                metrics["progress_pct"] = progress_pct
+            attempt.metrics_json = metrics
+        job = db.get(ProductionJob, job_id)
+        if job is not None and job.status == "running":
+            job.updated_at = current_time
+            if progress_pct is not None:
+                job.progress_pct = progress_pct
+        upload = db.execute(
+            select(YouTubeUpload).where(YouTubeUpload.production_job_id == job_id)
+        ).scalar_one_or_none()
+        if upload is not None and upload.status in {"queued", "uploading", "processing"}:
+            upload.last_heartbeat_at = current_time
+            if bytes_uploaded is not None:
+                upload.bytes_uploaded = bytes_uploaded
+            if progress_pct is not None:
+                upload.progress_pct = progress_pct
+        db.commit()
 
 
 def recover_stale_jobs(
@@ -111,11 +179,22 @@ def recover_stale_jobs(
                 .scalars()
                 .all()
             )
-            reference_time = (
-                _as_utc(running_attempts[-1].started_at)
-                if running_attempts
-                else _as_utc(job.started_at)
+            latest_attempt = running_attempts[-1] if running_attempts else None
+            attempt_hb = (
+                _parse_iso_utc(latest_attempt.metrics_json.get("last_heartbeat_at"))
+                if latest_attempt is not None and isinstance(latest_attempt.metrics_json, dict)
+                else None
             )
+            upload_row = (
+                db.execute(
+                    select(YouTubeUpload).where(YouTubeUpload.production_job_id == job_id)
+                ).scalar_one_or_none()
+                if job.job_type == "upload"
+                else None
+            )
+            upload_hb = _as_utc(upload_row.last_heartbeat_at) if upload_row is not None else None
+            base_ref = _as_utc(latest_attempt.started_at) if latest_attempt is not None else _as_utc(job.started_at)
+            reference_time = _latest_timestamp(base_ref, attempt_hb, upload_hb)
             if reference_time is not None and reference_time > cutoff:
                 continue
 
@@ -130,17 +209,19 @@ def recover_stale_jobs(
             ).scalar()
             attempts_used = int(max_attempt) if max_attempt is not None else 0
 
+            is_upload_job = job.job_type == "upload"
             if attempts_used < job.max_attempts:
                 new_status = "queued"
                 new_error = reason
                 claim_values: dict[str, object] = {
                     "status": new_status,
-                    "progress_pct": 0,
                     "started_at": None,
                     "completed_at": None,
                     "last_error": new_error,
                     "updated_at": current_time,
                 }
+                if not is_upload_job:
+                    claim_values["progress_pct"] = 0
             else:
                 new_status = "failed"
                 new_error = f"{reason} Exhausted max_attempts ({job.max_attempts})."
@@ -174,6 +255,19 @@ def recover_stale_jobs(
                     attempt.error_message = reason
                     attempt.finished_at = current_time
                     attempt.duration_ms = _elapsed_ms(attempt.started_at, current_time)
+
+                # Preserve resumable session URI and byte progress across retries for upload jobs.
+                if upload_row is not None and upload_row.status in {"queued", "uploading", "processing"}:
+                    upload_row.last_error_code = "worker_stale_timeout"
+                    upload_row.last_error_message = redact_youtube_secrets(new_error, max_length=1000)
+                    upload_row.last_attempt_at = current_time
+                    if new_status == "queued":
+                        upload_row.retry_count = (upload_row.retry_count or 0) + 1
+                        upload_row.last_error_retryable = True
+                    else:
+                        upload_row.last_error_retryable = False
+                        if upload_row.youtube_video_id is None:
+                            upload_row.status = "failed"
 
                 db.commit()
                 recovered_ids.append(job_id)
@@ -232,7 +326,10 @@ def claim_next_job(
                         .values(
                             status="running",
                             started_at=current_time,
-                            progress_pct=0,
+                            progress_pct=case(
+                                (ProductionJob.job_type == "upload", ProductionJob.progress_pct),
+                                else_=0,
+                            ),
                             updated_at=current_time,
                         )
                     )
@@ -296,6 +393,7 @@ def execute_claimed_job(
     worker_id: str,
     command_timeout_seconds: float,
     ai_client: AIClient | None = None,
+    youtube_client: Any = None,
 ) -> str:
     """Execute an already-claimed job and persist its terminal attempt and job state.
 
@@ -340,6 +438,8 @@ def execute_claimed_job(
                 worker_id=worker_id,
                 command_timeout_seconds=command_timeout_seconds,
                 ai_client=ai_client,
+                youtube_client=youtube_client,
+                session_factory=session_factory,
             )
             result = handler(ctx)
         except JobHandlerError as exc:
@@ -380,7 +480,13 @@ def execute_claimed_job(
             db.rollback()
             return "failed"
 
-        metrics = dict(result.metrics_json) if result.metrics_json else {}
+        db.refresh(refreshed_attempt)
+        existing_metrics = (
+            dict(refreshed_attempt.metrics_json)
+            if isinstance(refreshed_attempt.metrics_json, dict)
+            else {}
+        )
+        metrics = {**existing_metrics, **(dict(result.metrics_json) if result.metrics_json else {})}
         metrics.setdefault("duration_ms", elapsed)
 
         refreshed_attempt.status = "succeeded"
@@ -499,8 +605,17 @@ def _persist_failure(
 ) -> str:
     finished_at = _utcnow()
     elapsed = int((time.monotonic() - started_mono) * 1000)
-    secrets = (settings.ai_api_key,) if settings is not None and settings.ai_api_key else ()
-    safe_message = redact_sensitive_text(error_message, secrets=secrets, max_length=4000)
+    secret_items: list[str] = []
+    if settings is not None:
+        if settings.ai_api_key:
+            secret_items.append(settings.ai_api_key)
+        if settings.youtube_oauth_client_secret:
+            secret_items.append(settings.youtube_oauth_client_secret)
+    safe_message = redact_youtube_secrets(
+        redact_sensitive_text(error_message, secrets=tuple(secret_items), max_length=4000),
+        secrets=tuple(secret_items),
+        max_length=4000,
+    )
 
     job_type = ""
     payload_snapshot: dict[str, object] | None = None
@@ -510,7 +625,10 @@ def _persist_failure(
         if job is None or attempt is None:
             return "failed"
 
-        metrics = dict(metrics_json) if metrics_json else {}
+        existing_metrics = (
+            dict(attempt.metrics_json) if isinstance(attempt.metrics_json, dict) else {}
+        )
+        metrics = {**existing_metrics, **(dict(metrics_json) if metrics_json else {})}
         metrics.setdefault("duration_ms", elapsed)
 
         attempt.status = "timed_out" if "timeout" in error_code else "failed"
@@ -524,7 +642,8 @@ def _persist_failure(
         should_retry = retryable and attempt.attempt_number < job.max_attempts
         if should_retry:
             job.status = "queued"
-            job.progress_pct = 0
+            if job.job_type != "upload":
+                job.progress_pct = 0
             job.started_at = None
             job.completed_at = None
             job.last_error = safe_message
@@ -534,6 +653,23 @@ def _persist_failure(
             job.completed_at = finished_at
             job.last_error = safe_message
             outcome = "failed"
+
+        if job.job_type == "upload":
+            upload_row = db.execute(
+                select(YouTubeUpload).where(YouTubeUpload.production_job_id == job_id)
+            ).scalar_one_or_none()
+            if upload_row is not None and upload_row.status in {"queued", "uploading", "processing"}:
+                upload_row.last_attempt_at = finished_at
+                upload_row.last_error_code = error_code[:64]
+                upload_row.last_error_message = redact_youtube_secrets(safe_message, secrets=tuple(secret_items), max_length=1000)
+                if should_retry:
+                    upload_row.retry_count = (upload_row.retry_count or 0) + 1
+                    upload_row.last_error_retryable = True
+                else:
+                    upload_row.last_error_retryable = False
+                    # Never downgrade a confirmed remote video to 'failed' unless processing itself failed.
+                    if upload_row.youtube_video_id is None or error_code == "youtube_processing_failed":
+                        upload_row.status = "failed"
 
         job_type = job.job_type
         payload_snapshot = dict(job.payload_json) if isinstance(job.payload_json, dict) else None
@@ -570,6 +706,7 @@ class GameCutWorker:
         *,
         registry: HandlerRegistry | None = None,
         ai_client: AIClient | None = None,
+        youtube_client: Any = None,
         worker_id: str | None = None,
         poll_interval_seconds: float | None = None,
         batch_size: int | None = None,
@@ -580,6 +717,7 @@ class GameCutWorker:
         self.settings = settings
         self.registry = registry or build_default_registry()
         self.ai_client = ai_client
+        self.youtube_client = youtube_client
         self.worker_id = (worker_id or settings.worker_id).strip() or default_worker_id()
         self.poll_interval_seconds = (
             float(poll_interval_seconds)
@@ -642,6 +780,7 @@ class GameCutWorker:
                 worker_id=self.worker_id,
                 command_timeout_seconds=self.command_timeout_seconds,
                 ai_client=self.ai_client,
+                youtube_client=self.youtube_client,
             )
             if outcome == "succeeded":
                 succeeded += 1

@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings
 from app.modules.gamecut.models import Production, ProductionJob, ProductionJobAttempt
@@ -43,6 +43,8 @@ class JobContext:
     worker_id: str
     command_timeout_seconds: float
     ai_client: AIClient | None = None
+    youtube_client: Any = None
+    session_factory: sessionmaker[Session] | None = None
 
 
 @dataclass(frozen=True)
@@ -78,10 +80,16 @@ class HandlerRegistry:
 
 def build_default_registry() -> HandlerRegistry:
     """Build the default GameCut worker registry with supported handlers."""
-    from app.modules.gamecut.worker.handlers import plan_handler, probe_handler, thumbnail_handler
+    from app.modules.gamecut.worker.handlers import (
+        plan_handler,
+        probe_handler,
+        thumbnail_handler,
+        upload_handler,
+    )
 
     registry = HandlerRegistry()
     registry.register("plan", plan_handler)
     registry.register("probe", probe_handler)
     registry.register("thumbnail", thumbnail_handler)
+    registry.register("upload", upload_handler)
     return registry

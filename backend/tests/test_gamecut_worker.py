@@ -102,10 +102,11 @@ def _seed_job(
 
 def test_default_registry_exposes_supported_handlers() -> None:
     registry = build_default_registry()
-    assert registry.supported_types() == ("plan", "probe", "thumbnail")
+    assert registry.supported_types() == ("plan", "probe", "thumbnail", "upload")
     assert registry.get("plan") is not None
     assert registry.get("probe") is not None
     assert registry.get("thumbnail") is not None
+    assert registry.get("upload") is not None
     assert registry.get("render") is None
     assert registry.get("transcribe") is None
 

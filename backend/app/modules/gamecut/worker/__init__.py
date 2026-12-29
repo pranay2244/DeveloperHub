@@ -12,6 +12,7 @@ from app.modules.gamecut.worker.runner import (
     WorkerPassSummary,
     claim_next_job,
     execute_claimed_job,
+    record_job_heartbeat,
     recover_stale_jobs,
 )
 
@@ -25,5 +26,6 @@ __all__ = [
     "build_default_registry",
     "claim_next_job",
     "execute_claimed_job",
+    "record_job_heartbeat",
     "recover_stale_jobs",
 ]
