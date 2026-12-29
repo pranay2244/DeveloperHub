@@ -23,6 +23,7 @@ from app.modules.shared.analytics.models.youtube import (
 )
 from app.modules.shared.analytics.services.video_analytics_service import (
     _evaluate_freshness,
+    _is_video_published,
     get_video_analytics,
     list_video_analytics,
     list_video_snapshots,
@@ -988,4 +989,55 @@ def test_api_refresh_snapshots_date_filter_and_error_variants(
         assert upstream_body["cache_status"] == "stale"
         assert upstream_body["is_stale"] is True
         assert "GOCSPX-" not in (upstream_body["error_message"] or "")
+
+
+def test_is_video_published_remote_privacy_precedence() -> None:
+    from types import SimpleNamespace
+
+    pub_deliv = SimpleNamespace(lifecycle="published")
+    draft_deliv = SimpleNamespace(lifecycle="ready_to_upload")
+    pub_upload = SimpleNamespace(status="published", youtube_privacy_status="public")
+    priv_upload = SimpleNamespace(status="published", youtube_privacy_status="private")
+    unlisted_upload = SimpleNamespace(status="published", youtube_privacy_status="unlisted")
+    unknown_priv_upload = SimpleNamespace(status="published", youtube_privacy_status=None)
+
+    # Deliverable lifecycle published + explicit remote privacy private/unlisted => False
+    assert (
+        _is_video_published(upload=pub_upload, deliverable=pub_deliv, privacy_status="private")
+        is False
+    )
+    assert (
+        _is_video_published(upload=pub_upload, deliverable=pub_deliv, privacy_status="unlisted")
+        is False
+    )
+    assert (
+        _is_video_published(upload=None, deliverable=pub_deliv, privacy_status="private") is False
+    )
+    assert (
+        _is_video_published(upload=None, deliverable=pub_deliv, privacy_status="unlisted") is False
+    )
+
+    # Deliverable lifecycle published + remote privacy public => True
+    assert (
+        _is_video_published(upload=priv_upload, deliverable=pub_deliv, privacy_status="public")
+        is True
+    )
+    assert _is_video_published(upload=None, deliverable=pub_deliv, privacy_status="public") is True
+
+    # Remote privacy on upload record overrides local Deliverable lifecycle when privacy_status omitted
+    assert _is_video_published(upload=priv_upload, deliverable=pub_deliv) is False
+    assert _is_video_published(upload=unlisted_upload, deliverable=pub_deliv) is False
+
+    # Confirmed public upload => True even if local Deliverable lifecycle is not yet 'published'
+    assert _is_video_published(upload=pub_upload, deliverable=draft_deliv) is True
+
+    # Unknown remote privacy + confirmed published Deliverable/upload => preserves fallback
+    assert (
+        _is_video_published(upload=unknown_priv_upload, deliverable=pub_deliv, privacy_status=None)
+        is True
+    )
+    assert _is_video_published(upload=None, deliverable=pub_deliv, privacy_status=None) is True
+    assert _is_video_published(upload=None, deliverable=draft_deliv, privacy_status=None) is False
+    assert _is_video_published(upload=priv_upload, deliverable=pub_deliv, privacy_status="  ") is False
+
 

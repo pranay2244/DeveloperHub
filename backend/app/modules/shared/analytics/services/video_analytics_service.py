@@ -150,11 +150,22 @@ def _is_video_published(
     deliverable: Deliverable | None,
     privacy_status: str | None = None,
 ) -> bool:
-    if privacy_status == "public":
-        return True
-    if upload is not None and (
-        upload.status == "published" or upload.youtube_privacy_status == "public"
-    ):
+    """Determine whether a video is publicly published, letting remote privacy take precedence."""
+    if isinstance(privacy_status, str) and privacy_status.strip():
+        normalized = privacy_status.strip().lower()
+        if normalized == "public":
+            return True
+        if normalized in ("private", "unlisted"):
+            return False
+
+    if upload is not None and isinstance(upload.youtube_privacy_status, str):
+        upload_privacy = upload.youtube_privacy_status.strip().lower()
+        if upload_privacy == "public":
+            return True
+        if upload_privacy in ("private", "unlisted"):
+            return False
+
+    if upload is not None and upload.status == "published":
         return True
     if deliverable is not None and deliverable.lifecycle == "published":
         return True
