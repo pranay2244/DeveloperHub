@@ -1,0 +1,579 @@
+from __future__ import annotations
+
+import logging
+import os
+import random
+import socket
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.config import Settings
+from app.modules.gamecut.models import Production, ProductionJob, ProductionJobAttempt
+from app.modules.gamecut.worker.registry import (
+    HandlerRegistry,
+    JobContext,
+    JobHandlerError,
+    build_default_registry,
+)
+
+logger = logging.getLogger(__name__)
+
+_SQLITE_LOCK_RETRY_ATTEMPTS = 5
+
+
+def default_worker_id() -> str:
+    return f"{socket.gethostname()}-{os.getpid()}"
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _elapsed_ms(started_at: datetime | None, finished_at: datetime) -> int:
+    start_utc = _as_utc(started_at)
+    if start_utc is None:
+        return 0
+    return max(0, int((finished_at - start_utc).total_seconds() * 1000))
+
+
+def _is_sqlite_lock_error(exc: OperationalError) -> bool:
+    msg = str(exc).lower()
+    return "locked" in msg or "busy" in msg
+
+
+@dataclass(frozen=True)
+class WorkerPassSummary:
+    recovered_jobs: int = 0
+    claimed_jobs: int = 0
+    succeeded_jobs: int = 0
+    retried_jobs: int = 0
+    failed_jobs: int = 0
+
+
+def recover_stale_jobs(
+    session_factory: sessionmaker[Session],
+    *,
+    stale_timeout_seconds: float,
+    now: datetime | None = None,
+) -> list[int]:
+    """Recover jobs stuck in 'running' past stale_timeout_seconds.
+
+    Active running attempts are marked 'timed_out' (worker_stale_timeout). If the job
+    still has attempts remaining below max_attempts it is requeued; otherwise it is
+    marked 'failed' so attempt history is preserved intact.
+    """
+    current_time = _as_utc(now) or _utcnow()
+    cutoff = current_time - timedelta(seconds=stale_timeout_seconds)
+    recovered_ids: list[int] = []
+
+    with session_factory() as db:
+        candidate_ids = list(
+            db.execute(
+                select(ProductionJob.id)
+                .where(ProductionJob.status == "running")
+                .order_by(ProductionJob.started_at.asc(), ProductionJob.id.asc())
+            )
+            .scalars()
+            .all()
+        )
+
+    for job_id in candidate_ids:
+        with session_factory() as db:
+            job = db.get(ProductionJob, job_id)
+            if job is None or job.status != "running":
+                continue
+
+            running_attempts = list(
+                db.execute(
+                    select(ProductionJobAttempt)
+                    .where(
+                        ProductionJobAttempt.production_job_id == job_id,
+                        ProductionJobAttempt.status == "running",
+                    )
+                    .order_by(ProductionJobAttempt.attempt_number.asc())
+                )
+                .scalars()
+                .all()
+            )
+            reference_time = (
+                _as_utc(running_attempts[-1].started_at)
+                if running_attempts
+                else _as_utc(job.started_at)
+            )
+            if reference_time is not None and reference_time > cutoff:
+                continue
+
+            reason = (
+                f"Recovered stale running job after exceeding "
+                f"{stale_timeout_seconds:.1f}s timeout."
+            )
+            max_attempt = db.execute(
+                select(func.max(ProductionJobAttempt.attempt_number)).where(
+                    ProductionJobAttempt.production_job_id == job_id
+                )
+            ).scalar()
+            attempts_used = int(max_attempt) if max_attempt is not None else 0
+
+            if attempts_used < job.max_attempts:
+                new_status = "queued"
+                new_error = reason
+                claim_values: dict[str, object] = {
+                    "status": new_status,
+                    "progress_pct": 0,
+                    "started_at": None,
+                    "completed_at": None,
+                    "last_error": new_error,
+                    "updated_at": current_time,
+                }
+            else:
+                new_status = "failed"
+                new_error = f"{reason} Exhausted max_attempts ({job.max_attempts})."
+                claim_values = {
+                    "status": new_status,
+                    "completed_at": current_time,
+                    "last_error": new_error,
+                    "updated_at": current_time,
+                }
+
+            where_clauses = [
+                ProductionJob.id == job_id,
+                ProductionJob.status == "running",
+            ]
+            if job.started_at is not None:
+                where_clauses.append(ProductionJob.started_at == job.started_at)
+            else:
+                where_clauses.append(ProductionJob.started_at.is_(None))
+
+            try:
+                res = db.execute(
+                    update(ProductionJob).where(*where_clauses).values(**claim_values)
+                )
+                if res.rowcount != 1:
+                    db.rollback()
+                    continue
+
+                for attempt in running_attempts:
+                    attempt.status = "timed_out"
+                    attempt.error_code = "worker_stale_timeout"
+                    attempt.error_message = reason
+                    attempt.finished_at = current_time
+                    attempt.duration_ms = _elapsed_ms(attempt.started_at, current_time)
+
+                db.commit()
+                recovered_ids.append(job_id)
+                logger.warning(
+                    "Recovered stale job_id=%s attempts_used=%s/%s new_status=%s",
+                    job_id,
+                    attempts_used,
+                    job.max_attempts,
+                    new_status,
+                )
+            except OperationalError as exc:
+                db.rollback()
+                if not _is_sqlite_lock_error(exc):
+                    raise
+    return recovered_ids
+
+
+def claim_next_job(
+    session_factory: sessionmaker[Session],
+    *,
+    worker_id: str,
+    candidate_limit: int = 10,
+    now: datetime | None = None,
+) -> tuple[int, int] | None:
+    """Atomically claim one queued ProductionJob and create its running attempt."""
+    for retry_idx in range(_SQLITE_LOCK_RETRY_ATTEMPTS):
+        current_time = _as_utc(now) or _utcnow()
+        with session_factory() as db:
+            dialect_name = db.bind.dialect.name if db.bind is not None else "sqlite"
+            try:
+                candidate_stmt = (
+                    select(ProductionJob.id)
+                    .where(ProductionJob.status == "queued")
+                    .order_by(
+                        ProductionJob.priority.desc(),
+                        ProductionJob.sort_order.asc(),
+                        ProductionJob.id.asc(),
+                    )
+                    .limit(max(1, candidate_limit))
+                )
+                if dialect_name == "postgresql":
+                    candidate_stmt = candidate_stmt.with_for_update(skip_locked=True)
+
+                candidate_ids = list(db.execute(candidate_stmt).scalars().all())
+                if not candidate_ids:
+                    return None
+
+                for job_id in candidate_ids:
+                    claim_result = db.execute(
+                        update(ProductionJob)
+                        .where(ProductionJob.id == job_id, ProductionJob.status == "queued")
+                        .values(
+                            status="running",
+                            started_at=current_time,
+                            progress_pct=0,
+                            updated_at=current_time,
+                        )
+                    )
+                    if claim_result.rowcount != 1:
+                        continue
+
+                    job = db.get(ProductionJob, job_id)
+                    if job is None:
+                        db.rollback()
+                        continue
+
+                    current_max = db.execute(
+                        select(func.max(ProductionJobAttempt.attempt_number)).where(
+                            ProductionJobAttempt.production_job_id == job_id
+                        )
+                    ).scalar()
+                    next_attempt = (int(current_max) if current_max is not None else 0) + 1
+
+                    if next_attempt > job.max_attempts:
+                        job.status = "failed"
+                        job.completed_at = current_time
+                        job.last_error = f"Exceeded max_attempts ({job.max_attempts})."
+                        db.commit()
+                        logger.warning(
+                            "Marked exhausted job_id=%s failed (max_attempts=%s)",
+                            job_id,
+                            job.max_attempts,
+                        )
+                        continue
+
+                    attempt = ProductionJobAttempt(
+                        production_job_id=job_id,
+                        attempt_number=next_attempt,
+                        status="running",
+                        worker_id=worker_id,
+                        started_at=current_time,
+                    )
+                    db.add(attempt)
+                    db.commit()
+                    db.refresh(attempt)
+                    return job_id, attempt.id
+
+                db.rollback()
+                return None
+            except OperationalError as exc:
+                db.rollback()
+                if _is_sqlite_lock_error(exc) and retry_idx + 1 < _SQLITE_LOCK_RETRY_ATTEMPTS:
+                    time.sleep(0.02 * (retry_idx + 1) + random.uniform(0.0, 0.03))
+                    continue
+                raise
+    return None
+
+
+def execute_claimed_job(
+    session_factory: sessionmaker[Session],
+    *,
+    settings: Settings,
+    registry: HandlerRegistry,
+    job_id: int,
+    attempt_id: int,
+    worker_id: str,
+    command_timeout_seconds: float,
+) -> str:
+    """Execute an already-claimed job and persist its terminal attempt and job state.
+
+    Returns one of: ``'succeeded'``, ``'retried'``, or ``'failed'``.
+    """
+    started_mono = time.monotonic()
+    with session_factory() as db:
+        job = db.get(ProductionJob, job_id)
+        attempt = db.get(ProductionJobAttempt, attempt_id)
+        if job is None or attempt is None:
+            return "failed"
+        production = db.get(Production, job.production_id)
+        if production is None:
+            finished_at = _utcnow()
+            attempt.status = "failed"
+            attempt.error_code = "production_not_found"
+            attempt.error_message = f"Production {job.production_id} not found."
+            attempt.finished_at = finished_at
+            attempt.duration_ms = int((time.monotonic() - started_mono) * 1000)
+            job.status = "failed"
+            job.last_error = attempt.error_message
+            job.completed_at = finished_at
+            db.commit()
+            return "failed"
+
+        handler = registry.get(job.job_type)
+        try:
+            if handler is None:
+                raise JobHandlerError(
+                    "unsupported_job_type",
+                    f"Unsupported job type '{job.job_type}'. "
+                    f"Supported types: {', '.join(registry.supported_types()) or 'none'}.",
+                    retryable=False,
+                )
+
+            ctx = JobContext(
+                db=db,
+                settings=settings,
+                job=job,
+                attempt=attempt,
+                production=production,
+                worker_id=worker_id,
+                command_timeout_seconds=command_timeout_seconds,
+            )
+            result = handler(ctx)
+        except JobHandlerError as exc:
+            db.rollback()
+            return _persist_failure(
+                session_factory,
+                job_id=job_id,
+                attempt_id=attempt_id,
+                error_code=exc.error_code,
+                error_message=exc.message,
+                exit_code=exc.exit_code,
+                retryable=exc.retryable,
+                metrics_json=exc.metrics_json,
+                started_mono=started_mono,
+            )
+        except Exception as exc:  # noqa: BLE001 - worker must durably record unexpected errors
+            db.rollback()
+            logger.exception("Unhandled worker error for job_id=%s attempt_id=%s", job_id, attempt_id)
+            return _persist_failure(
+                session_factory,
+                job_id=job_id,
+                attempt_id=attempt_id,
+                error_code="unhandled_error",
+                error_message=f"{type(exc).__name__}: {exc}",
+                exit_code=None,
+                retryable=True,
+                metrics_json=None,
+                started_mono=started_mono,
+            )
+
+        finished_at = _utcnow()
+        elapsed = int((time.monotonic() - started_mono) * 1000)
+        refreshed_job = db.get(ProductionJob, job_id)
+        refreshed_attempt = db.get(ProductionJobAttempt, attempt_id)
+        if refreshed_job is None or refreshed_attempt is None:
+            db.rollback()
+            return "failed"
+
+        metrics = dict(result.metrics_json) if result.metrics_json else {}
+        metrics.setdefault("duration_ms", elapsed)
+
+        refreshed_attempt.status = "succeeded"
+        refreshed_attempt.exit_code = int(metrics.get("exit_code", 0))
+        refreshed_attempt.finished_at = finished_at
+        refreshed_attempt.duration_ms = int(metrics.get("duration_ms", elapsed))
+        refreshed_attempt.metrics_json = metrics
+        refreshed_attempt.log_path = result.log_path
+
+        refreshed_job.status = "succeeded"
+        refreshed_job.progress_pct = 100
+        refreshed_job.result_json = result.result_json
+        refreshed_job.last_error = None
+        refreshed_job.completed_at = finished_at
+        db.commit()
+        logger.info(
+            "Job succeeded job_id=%s job_type=%s attempt=%s worker_id=%s duration_ms=%s",
+            job_id,
+            refreshed_job.job_type,
+            refreshed_attempt.attempt_number,
+            worker_id,
+            refreshed_attempt.duration_ms,
+        )
+        return "succeeded"
+
+
+def _persist_failure(
+    session_factory: sessionmaker[Session],
+    *,
+    job_id: int,
+    attempt_id: int,
+    error_code: str,
+    error_message: str,
+    exit_code: int | None,
+    retryable: bool,
+    metrics_json: dict[str, object] | None,
+    started_mono: float,
+) -> str:
+    finished_at = _utcnow()
+    elapsed = int((time.monotonic() - started_mono) * 1000)
+    with session_factory() as db:
+        job = db.get(ProductionJob, job_id)
+        attempt = db.get(ProductionJobAttempt, attempt_id)
+        if job is None or attempt is None:
+            return "failed"
+
+        metrics = dict(metrics_json) if metrics_json else {}
+        metrics.setdefault("duration_ms", elapsed)
+
+        attempt.status = "timed_out" if "timeout" in error_code else "failed"
+        attempt.error_code = error_code[:64]
+        attempt.error_message = error_message[:4000]
+        attempt.exit_code = exit_code
+        attempt.finished_at = finished_at
+        attempt.duration_ms = int(metrics.get("duration_ms", elapsed))
+        attempt.metrics_json = metrics
+
+        should_retry = retryable and attempt.attempt_number < job.max_attempts
+        if should_retry:
+            job.status = "queued"
+            job.progress_pct = 0
+            job.started_at = None
+            job.completed_at = None
+            job.last_error = error_message[:4000]
+            outcome = "retried"
+        else:
+            job.status = "failed"
+            job.completed_at = finished_at
+            job.last_error = error_message[:4000]
+            outcome = "failed"
+
+        db.commit()
+        logger.warning(
+            "Job %s job_id=%s attempt=%s/%s error_code=%s error=%s",
+            outcome,
+            job_id,
+            attempt.attempt_number,
+            job.max_attempts,
+            error_code,
+            error_message,
+        )
+        return outcome
+
+
+class GameCutWorker:
+    """Separately runnable polling worker for GameCut ProductionJobs."""
+
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        settings: Settings,
+        *,
+        registry: HandlerRegistry | None = None,
+        worker_id: str | None = None,
+        poll_interval_seconds: float | None = None,
+        batch_size: int | None = None,
+        stale_job_timeout_seconds: float | None = None,
+        command_timeout_seconds: float | None = None,
+    ) -> None:
+        self.session_factory = session_factory
+        self.settings = settings
+        self.registry = registry or build_default_registry()
+        self.worker_id = (worker_id or settings.worker_id).strip() or default_worker_id()
+        self.poll_interval_seconds = (
+            float(poll_interval_seconds)
+            if poll_interval_seconds is not None
+            else settings.worker_poll_interval_seconds
+        )
+        self.batch_size = int(batch_size) if batch_size is not None else settings.worker_batch_size
+        self.stale_job_timeout_seconds = (
+            float(stale_job_timeout_seconds)
+            if stale_job_timeout_seconds is not None
+            else settings.worker_stale_job_timeout_seconds
+        )
+        self.command_timeout_seconds = (
+            float(command_timeout_seconds)
+            if command_timeout_seconds is not None
+            else settings.worker_command_timeout_seconds
+        )
+        self._stop_event = threading.Event()
+
+    @property
+    def stop_requested(self) -> bool:
+        return self._stop_event.is_set()
+
+    def request_stop(self) -> None:
+        """Signal the worker loop to exit cleanly after the current job completes."""
+        self._stop_event.set()
+
+    def run_once(self) -> WorkerPassSummary:
+        """Recover stale jobs, then claim and execute up to batch_size queued jobs."""
+        recovered = recover_stale_jobs(
+            self.session_factory,
+            stale_timeout_seconds=self.stale_job_timeout_seconds,
+        )
+        claimed = 0
+        succeeded = 0
+        retried = 0
+        failed = 0
+
+        for _ in range(self.batch_size):
+            if self._stop_event.is_set():
+                break
+            claim = claim_next_job(
+                self.session_factory,
+                worker_id=self.worker_id,
+                candidate_limit=self.batch_size,
+            )
+            if claim is None:
+                break
+            claimed += 1
+            job_id, attempt_id = claim
+            outcome = execute_claimed_job(
+                self.session_factory,
+                settings=self.settings,
+                registry=self.registry,
+                job_id=job_id,
+                attempt_id=attempt_id,
+                worker_id=self.worker_id,
+                command_timeout_seconds=self.command_timeout_seconds,
+            )
+            if outcome == "succeeded":
+                succeeded += 1
+            elif outcome == "retried":
+                retried += 1
+            else:
+                failed += 1
+
+        return WorkerPassSummary(
+            recovered_jobs=len(recovered),
+            claimed_jobs=claimed,
+            succeeded_jobs=succeeded,
+            retried_jobs=retried,
+            failed_jobs=failed,
+        )
+
+    def run_forever(self, *, max_iterations: int | None = None) -> WorkerPassSummary:
+        """Run polling passes until stopped or max_iterations is reached."""
+        totals = WorkerPassSummary()
+        iterations = 0
+        logger.info(
+            "Starting GameCut worker worker_id=%s poll_interval=%.2fs batch_size=%s "
+            "stale_timeout=%.1fs command_timeout=%.1fs supported_handlers=%s",
+            self.worker_id,
+            self.poll_interval_seconds,
+            self.batch_size,
+            self.stale_job_timeout_seconds,
+            self.command_timeout_seconds,
+            ",".join(self.registry.supported_types()),
+        )
+        while not self._stop_event.is_set():
+            summary = self.run_once()
+            totals = WorkerPassSummary(
+                recovered_jobs=totals.recovered_jobs + summary.recovered_jobs,
+                claimed_jobs=totals.claimed_jobs + summary.claimed_jobs,
+                succeeded_jobs=totals.succeeded_jobs + summary.succeeded_jobs,
+                retried_jobs=totals.retried_jobs + summary.retried_jobs,
+                failed_jobs=totals.failed_jobs + summary.failed_jobs,
+            )
+            iterations += 1
+            if max_iterations is not None and iterations >= max_iterations:
+                break
+            if self._stop_event.wait(self.poll_interval_seconds):
+                break
+        logger.info("Stopped GameCut worker worker_id=%s", self.worker_id)
+        return totals

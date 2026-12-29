@@ -100,3 +100,83 @@ See `.env.example` for all supported environment variables:
 | `SQLITE_BUSY_TIMEOUT_MS` | `5000` | SQLite `busy_timeout` in milliseconds |
 | `SQLITE_WAL_ENABLED` | `true` | Enable WAL journal mode for file-based SQLite DBs |
 | `CORS_ORIGINS` | `http://localhost:5173,http://localhost:3000` | Comma-separated or JSON array allowlist |
+| `VISION_REVIEW_MEDIA_ROOTS` | *(empty -> `backend/data/media`)* | Comma-separated or JSON array of approved media roots |
+| `WORKER_ID` | *(empty -> `<hostname>-<pid>`)* | Optional explicit identifier for a worker process |
+| `WORKER_POLL_INTERVAL_SECONDS` | `2.0` | Seconds between database polling cycles (`0.1`–`300`) |
+| `WORKER_BATCH_SIZE` | `5` | Maximum jobs claimed per polling cycle (`1`–`100`) |
+| `WORKER_STALE_JOB_TIMEOUT_SECONDS` | `600.0` | Seconds before a `running` job is recovered as stale |
+| `WORKER_COMMAND_TIMEOUT_SECONDS` | `120.0` | Per-command timeout for `ffprobe`/`ffmpeg` (`1`–`3600`) |
+
+## GameCut Background Worker
+
+The GameCut worker (`app.modules.gamecut.worker`) runs as a standalone process separate from FastAPI. It polls the existing `gamecut_production_jobs` table directly (no Redis, Celery, or extra database migrations required) and is never started automatically when FastAPI boots.
+
+### Prerequisites
+
+- `ffmpeg` and `ffprobe` available on `PATH` for the `thumbnail` and `probe` handlers.
+- Database migrated to `head` (`alembic upgrade head`).
+- Target media files located under an approved directory configured via `VISION_REVIEW_MEDIA_ROOTS` (defaults to `backend/data/media`).
+
+### Starting and Stopping
+
+From the `backend/` directory:
+
+```bash
+# Continuous polling loop (stops cleanly on Ctrl+C / SIGTERM after finishing the current job)
+python -m app.modules.gamecut.worker
+
+# Run a single recovery, claim, and execute cycle then exit
+python -m app.modules.gamecut.worker --once
+
+# Override defaults via CLI flags
+python -m app.modules.gamecut.worker \
+  --worker-id worker-local-1 \
+  --poll-interval 1.0 \
+  --batch-size 4 \
+  --stale-timeout 300 \
+  --command-timeout 90 \
+  --log-level INFO
+```
+
+Send `SIGINT` (`Ctrl+C`) or `SIGTERM` to shut down gracefully. The worker finishes its active job and disposes the SQLAlchemy engine before exiting.
+
+### Supported Handlers
+
+| `job_type` | Binary | Purpose | Key `payload_json` fields |
+| --- | --- | --- | --- |
+| `probe` | `ffprobe` | Inspects media container/streams and stores structured metadata in `result_json`. | `recording_id` or `relative_path`, optional `storage_volume_id`, `timeout_seconds` |
+| `thumbnail` | `ffmpeg` | Extracts one frame inside approved media roots (no traversal or accidental overwrite) and registers a `ChannelAsset` with SHA-256 and byte size. | `recording_id` or `relative_path`, optional `output_path`, `storage_volume_id`, `output_storage_volume_id`, `timestamp_seconds`, `width`, `height`, `quality` (`2`–`31`), `overwrite`, `is_primary`, `platform`, `label`, `timeout_seconds` |
+
+Any other `job_type` fails immediately as non-retryable with error code `unsupported_job_type` and is recorded in `gamecut_production_job_attempts`.
+
+All subprocess calls use explicit argument arrays (`shell=False`), enforce `WORKER_COMMAND_TIMEOUT_SECONDS`, validate input/output paths against approved media roots, and capture exit codes, durations, and truncated stderr.
+
+### Claiming, Retries, and Stale Recovery
+
+- **Safe claiming:** Workers claim queued jobs with an atomic conditional `UPDATE ... WHERE status = 'queued'` (plus `FOR UPDATE SKIP LOCKED` on PostgreSQL) and create a corresponding `gamecut_production_job_attempts` row with `attempt_number`, `worker_id`, timestamps, status, error details, and metrics.
+- **Retries:** Retryable failures (e.g., command timeouts, transient execution errors) re-queue the job until `attempts_used >= max_attempts`, after which the job is marked `failed`. Non-retryable errors (e.g., `unsupported_job_type`, invalid payload, path traversal, `output_exists`) fail immediately.
+- **Stale recovery:** At the start of each poll cycle, `running` jobs whose latest attempt (or `job.started_at`) exceeds `WORKER_STALE_JOB_TIMEOUT_SECONDS` are marked `timed_out` (`worker_stale_timeout`) and either re-queued (if below `max_attempts`) or marked `failed` (if exhausted).
+- **Idempotency (`thumbnail`):** If `output_path` already exists with a matching `ChannelAsset` and `overwrite` is `false`, the handler skips re-running FFmpeg and returns the existing asset metadata. If an untracked file exists at `output_path` and `overwrite` is `false`, it fails with `output_exists`.
+
+### Safe Local Example
+
+1. Place a sample video at `backend/data/media/samples/demo.mp4`.
+2. Queue a `probe` job against an existing `production_id` (replace `1` with your production ID):
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/gamecut/productions/1/jobs \
+  -H "Content-Type: application/json" \
+  -d '{
+    "job_key": "probe-demo-1",
+    "job_type": "probe",
+    "max_attempts": 2,
+    "payload_json": { "relative_path": "samples/demo.mp4" }
+  }'
+```
+
+3. Run one worker cycle and inspect the persisted result and attempt history:
+
+```bash
+python -m app.modules.gamecut.worker --once
+```
+

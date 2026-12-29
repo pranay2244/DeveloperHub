@@ -59,6 +59,13 @@ class Settings(BaseSettings):
     # [{"channel_key":"gamecut-main","service_scope":"gamecut","channel_id":"UC...","label":"GameCut","refresh_token":"..."}]
     youtube_channels_json: str = ""
 
+    # Standalone GameCut background worker settings (never started inside FastAPI).
+    worker_id: str = ""
+    worker_poll_interval_seconds: float = Field(default=2.0, ge=0.1, le=300.0)
+    worker_batch_size: int = Field(default=5, ge=1, le=100)
+    worker_stale_job_timeout_seconds: float = Field(default=600.0, ge=1.0)
+    worker_command_timeout_seconds: float = Field(default=120.0, ge=1.0, le=3600.0)
+
     @property
     def effective_database_url(self) -> str:
         raw = self.database_url.strip()
