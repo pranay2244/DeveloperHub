@@ -1265,6 +1265,40 @@ def test_retryable_vs_permanent_errors_and_secret_redaction(
     settings = _make_publishing_settings(test_db_path, test_media_root, test_vision_review_dir)
     _, sha, size = _write_video(test_media_root, "exports/errors.mp4", size=CHUNK_256K)
 
+    # Permanent errors: quota (non-retryable), auth, missing scope
+    # (run first because each terminates in 'failed', leaving no queued job for later passes)
+    for exc, key in [
+        (YouTubeQuotaError("Quota exceeded", retryable=False), "upload-perm-quota"),
+        (YouTubeAuthError(f"Bad refresh token {FAKE_REFRESH_TOKEN}"), "upload-perm-auth"),
+        (YouTubeMissingScopeError("Missing youtube.upload scope"), "upload-perm-scope"),
+    ]:
+        client_p = _FakeYouTubeUploadClient()
+        client_p.initiate_side_effects.append(exc)
+        with db_session_factory() as db:
+            ids_p = _seed_upload_fixture(
+                db,
+                source_rel_path="exports/errors.mp4",
+                source_sha256=sha,
+                source_size_bytes=size,
+                max_attempts=3,
+                job_key=key,
+            )
+        sp = GameCutWorker(db_session_factory, settings, youtube_client=client_p).run_once()
+        assert sp.claimed_jobs == 1
+        assert sp.failed_jobs == 1
+        with db_session_factory() as db:
+            job_p = db.get(ProductionJob, ids_p["job_id"])
+            up_p = db.get(YouTubeUpload, ids_p["upload_id"])
+            att_p = db.execute(
+                select(ProductionJobAttempt).where(ProductionJobAttempt.production_job_id == ids_p["job_id"])
+            ).scalar_one()
+            assert job_p.status == "failed"
+            assert up_p.status == "failed"
+            assert up_p.last_error_retryable is False
+            _assert_no_secrets_leaked(job_p.last_error)
+            _assert_no_secrets_leaked(att_p.error_message)
+            _assert_no_secrets_leaked(up_p.last_error_message)
+
     # Retryable upstream 503 with secret text inside error message
     c_retry = _FakeYouTubeUploadClient()
     c_retry.chunk_side_effects.append(
@@ -1283,39 +1317,8 @@ def test_retryable_vs_permanent_errors_and_secret_redaction(
             job_key="upload-retryable-503",
         )
     s1 = GameCutWorker(db_session_factory, settings, youtube_client=c_retry).run_once()
+    assert s1.claimed_jobs == 1
     assert s1.retried_jobs == 1
-
-    # Permanent errors: quota (non-retryable), auth, missing scope
-    for exc, key in [
-        (YouTubeQuotaError("Quota exceeded", retryable=False), "upload-perm-quota"),
-        (YouTubeAuthError(f"Bad refresh token {FAKE_REFRESH_TOKEN}"), "upload-perm-auth"),
-        (YouTubeMissingScopeError("Missing youtube.upload scope"), "upload-perm-scope"),
-    ]:
-        client_p = _FakeYouTubeUploadClient()
-        client_p.initiate_side_effects.append(exc)
-        with db_session_factory() as db:
-            ids_p = _seed_upload_fixture(
-                db,
-                source_rel_path="exports/errors.mp4",
-                source_sha256=sha,
-                source_size_bytes=size,
-                max_attempts=3,
-                job_key=key,
-            )
-        sp = GameCutWorker(db_session_factory, settings, youtube_client=client_p).run_once()
-        assert sp.failed_jobs == 1
-        with db_session_factory() as db:
-            job_p = db.get(ProductionJob, ids_p["job_id"])
-            up_p = db.get(YouTubeUpload, ids_p["upload_id"])
-            att_p = db.execute(
-                select(ProductionJobAttempt).where(ProductionJobAttempt.production_job_id == ids_p["job_id"])
-            ).scalar_one()
-            assert job_p.status == "failed"
-            assert up_p.status == "failed"
-            assert up_p.last_error_retryable is False
-            _assert_no_secrets_leaked(job_p.last_error)
-            _assert_no_secrets_leaked(att_p.error_message)
-            _assert_no_secrets_leaked(up_p.last_error_message)
 
     with db_session_factory() as db:
         rj = db.get(ProductionJob, ids_retry["job_id"])
