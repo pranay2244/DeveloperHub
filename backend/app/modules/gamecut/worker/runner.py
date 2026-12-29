@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings
 from app.modules.gamecut.models import Production, ProductionJob, ProductionJobAttempt
+from app.modules.gamecut.worker.ai_client import AIClient, redact_sensitive_text
 from app.modules.gamecut.worker.registry import (
     HandlerRegistry,
     JobContext,
@@ -294,6 +295,7 @@ def execute_claimed_job(
     attempt_id: int,
     worker_id: str,
     command_timeout_seconds: float,
+    ai_client: AIClient | None = None,
 ) -> str:
     """Execute an already-claimed job and persist its terminal attempt and job state.
 
@@ -337,12 +339,14 @@ def execute_claimed_job(
                 production=production,
                 worker_id=worker_id,
                 command_timeout_seconds=command_timeout_seconds,
+                ai_client=ai_client,
             )
             result = handler(ctx)
         except JobHandlerError as exc:
             db.rollback()
             return _persist_failure(
                 session_factory,
+                settings=settings,
                 job_id=job_id,
                 attempt_id=attempt_id,
                 error_code=exc.error_code,
@@ -357,6 +361,7 @@ def execute_claimed_job(
             logger.exception("Unhandled worker error for job_id=%s attempt_id=%s", job_id, attempt_id)
             return _persist_failure(
                 session_factory,
+                settings=settings,
                 job_id=job_id,
                 attempt_id=attempt_id,
                 error_code="unhandled_error",
@@ -402,9 +407,87 @@ def execute_claimed_job(
         return "succeeded"
 
 
+def _sync_ai_plan_failure_state(
+    session_factory: sessionmaker[Session],
+    *,
+    job_id: int,
+    job_type: str,
+    payload_json: dict[str, object] | None,
+    should_retry: bool,
+    error_code: str,
+    safe_error: str,
+) -> None:
+    if job_type != "plan" or not isinstance(payload_json, dict):
+        return
+
+    review_id = payload_json.get("vision_review_id")
+    workflow_id = payload_json.get("workflow_instance_id")
+    stage_id = payload_json.get("stage_instance_id")
+
+    if isinstance(review_id, int) and not isinstance(review_id, bool) and review_id >= 1:
+        try:
+            from app.modules.gamecut.services import review_service
+
+            with session_factory() as db:
+                if should_retry:
+                    review_service.set_ai_analysis_state(db, review_id, status="queued")
+                else:
+                    review_service.set_ai_analysis_state(
+                        db,
+                        review_id,
+                        status="failed",
+                        error=f"[{error_code}] {safe_error}",
+                    )
+        except Exception:
+            logger.exception("Failed to sync VisionReview %s AI error state for job_id=%s", review_id, job_id)
+
+    if (
+        not should_retry
+        and isinstance(workflow_id, int)
+        and not isinstance(workflow_id, bool)
+        and workflow_id >= 1
+    ):
+        try:
+            from app.modules.codeacademy.models import WorkflowActivityEvent, WorkflowStageInstance
+            from app.modules.codeacademy.schemas.workflow import WorkflowStageInstanceUpdate
+            from app.modules.codeacademy.services import workflow_service
+
+            with session_factory() as db:
+                message = f"[job:{job_id}] AI plan failed ({error_code}): {safe_error}"
+                if isinstance(stage_id, int) and not isinstance(stage_id, bool) and stage_id >= 1:
+                    stage = db.get(WorkflowStageInstance, stage_id)
+                    if stage is not None and stage.workflow_instance_id == workflow_id and stage.status == "in_progress":
+                        workflow_service.update_stage_instance(
+                            db,
+                            workflow_id,
+                            stage_id,
+                            WorkflowStageInstanceUpdate(
+                                status="failed",
+                                actor_type="ai",
+                                actor_name="ai_worker",
+                                message=message,
+                            ),
+                        )
+                        return
+                db.add(
+                    WorkflowActivityEvent(
+                        workflow_instance_id=workflow_id,
+                        stage_instance_id=stage_id if isinstance(stage_id, int) and stage_id >= 1 else None,
+                        event_type="ai_plan_failed",
+                        actor_type="ai",
+                        actor_name="ai_worker",
+                        message=message,
+                    )
+                )
+                db.commit()
+        except Exception:
+            logger.exception("Failed to sync workflow %s failure state for job_id=%s", workflow_id, job_id)
+
+
 def _persist_failure(
     session_factory: sessionmaker[Session],
     *,
+    settings: Settings | None = None,
     job_id: int,
     attempt_id: int,
     error_code: str,
@@ -416,6 +499,11 @@ def _persist_failure(
 ) -> str:
     finished_at = _utcnow()
     elapsed = int((time.monotonic() - started_mono) * 1000)
+    secrets = (settings.ai_api_key,) if settings is not None and settings.ai_api_key else ()
+    safe_message = redact_sensitive_text(error_message, secrets=secrets, max_length=4000)
+
+    job_type = ""
+    payload_snapshot: dict[str, object] | None = None
     with session_factory() as db:
         job = db.get(ProductionJob, job_id)
         attempt = db.get(ProductionJobAttempt, attempt_id)
@@ -427,7 +515,7 @@ def _persist_failure(
 
         attempt.status = "timed_out" if "timeout" in error_code else "failed"
         attempt.error_code = error_code[:64]
-        attempt.error_message = error_message[:4000]
+        attempt.error_message = safe_message
         attempt.exit_code = exit_code
         attempt.finished_at = finished_at
         attempt.duration_ms = int(metrics.get("duration_ms", elapsed))
@@ -439,14 +527,16 @@ def _persist_failure(
             job.progress_pct = 0
             job.started_at = None
             job.completed_at = None
-            job.last_error = error_message[:4000]
+            job.last_error = safe_message
             outcome = "retried"
         else:
             job.status = "failed"
             job.completed_at = finished_at
-            job.last_error = error_message[:4000]
+            job.last_error = safe_message
             outcome = "failed"
 
+        job_type = job.job_type
+        payload_snapshot = dict(job.payload_json) if isinstance(job.payload_json, dict) else None
         db.commit()
         logger.warning(
             "Job %s job_id=%s attempt=%s/%s error_code=%s error=%s",
@@ -455,9 +545,19 @@ def _persist_failure(
             attempt.attempt_number,
             job.max_attempts,
             error_code,
-            error_message,
+            safe_message,
         )
-        return outcome
+
+    _sync_ai_plan_failure_state(
+        session_factory,
+        job_id=job_id,
+        job_type=job_type,
+        payload_json=payload_snapshot,
+        should_retry=should_retry,
+        error_code=error_code,
+        safe_error=safe_message,
+    )
+    return outcome
 
 
 class GameCutWorker:
@@ -469,6 +569,7 @@ class GameCutWorker:
         settings: Settings,
         *,
         registry: HandlerRegistry | None = None,
+        ai_client: AIClient | None = None,
         worker_id: str | None = None,
         poll_interval_seconds: float | None = None,
         batch_size: int | None = None,
@@ -478,6 +579,7 @@ class GameCutWorker:
         self.session_factory = session_factory
         self.settings = settings
         self.registry = registry or build_default_registry()
+        self.ai_client = ai_client
         self.worker_id = (worker_id or settings.worker_id).strip() or default_worker_id()
         self.poll_interval_seconds = (
             float(poll_interval_seconds)
@@ -539,6 +641,7 @@ class GameCutWorker:
                 attempt_id=attempt_id,
                 worker_id=self.worker_id,
                 command_timeout_seconds=self.command_timeout_seconds,
+                ai_client=self.ai_client,
             )
             if outcome == "succeeded":
                 succeeded += 1

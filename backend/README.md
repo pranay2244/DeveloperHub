@@ -106,6 +106,16 @@ See `.env.example` for all supported environment variables:
 | `WORKER_BATCH_SIZE` | `5` | Maximum jobs claimed per polling cycle (`1`–`100`) |
 | `WORKER_STALE_JOB_TIMEOUT_SECONDS` | `600.0` | Seconds before a `running` job is recovered as stale |
 | `WORKER_COMMAND_TIMEOUT_SECONDS` | `120.0` | Per-command timeout for `ffprobe`/`ffmpeg` (`1`–`3600`) |
+| `AI_ENABLED` | `false` | Enable server-side AI-assisted worker jobs (`false` fails closed with HTTP `503`) |
+| `AI_PROVIDER` | `ollama` | AI provider name (currently `ollama`) |
+| `AI_BASE_URL` | `http://127.0.0.1:11434` | Native Ollama HTTP base URL (server-side only; never returned to clients) |
+| `AI_MODEL` | *(empty — required)* | Explicit Ollama model tag (e.g. `qwen2.5:7b-instruct`); never auto-selected |
+| `AI_API_KEY` | *(empty)* | Optional bearer token for proxied Ollama endpoints (never logged or returned) |
+| `AI_REQUEST_TIMEOUT_SECONDS` | `60.0` | HTTP timeout for AI provider requests (`1`–`600`) |
+| `AI_MAX_INPUT_CHARS` | `24000` | Maximum prompt size sent to the AI model before trimming/failing |
+| `AI_MAX_OUTPUT_TOKENS` | `2048` | Maximum tokens requested from the model (`num_predict`) |
+| `AI_MAX_COST_PER_JOB_USD` | `0.0` | Per-job cost cap (local Ollama defaults to `0.0`) |
+| `AI_MAX_PROPOSED_EDITS` | `25` | Maximum AI-proposed edits accepted per plan (`1`–`50`) |
 
 ## GameCut Background Worker
 
@@ -114,6 +124,7 @@ The GameCut worker (`app.modules.gamecut.worker`) runs as a standalone process s
 ### Prerequisites
 
 - `ffmpeg` and `ffprobe` available on `PATH` for the `thumbnail` and `probe` handlers.
+- Local Ollama server running (with an explicitly pulled model) if using the `plan` AI handler.
 - Database migrated to `head` (`alembic upgrade head`).
 - Target media files located under an approved directory configured via `VISION_REVIEW_MEDIA_ROOTS` (defaults to `backend/data/media`).
 
@@ -142,10 +153,11 @@ Send `SIGINT` (`Ctrl+C`) or `SIGTERM` to shut down gracefully. The worker finish
 
 ### Supported Handlers
 
-| `job_type` | Binary | Purpose | Key `payload_json` fields |
+| `job_type` | Binary / Service | Purpose | Key `payload_json` fields |
 | --- | --- | --- | --- |
 | `probe` | `ffprobe` | Inspects media container/streams and stores structured metadata in `result_json`. | `recording_id` or `relative_path`, optional `storage_volume_id`, `timeout_seconds` |
 | `thumbnail` | `ffmpeg` | Extracts one frame inside approved media roots (no traversal or accidental overwrite) and registers a `ChannelAsset` with SHA-256 and byte size. | `recording_id` or `relative_path`, optional `output_path`, `storage_volume_id`, `output_storage_volume_id`, `timestamp_seconds`, `width`, `height`, `quality` (`2`–`31`), `overwrite`, `is_primary`, `platform`, `label`, `timeout_seconds` |
+| `plan` | Ollama (`/api/chat`) | Generates a draft `AnalysisPlan(mode="ai_generate")` and pending `VisionReviewProposedEdit` proposals with one hash-chained revision. Never approves edits, renders, or publishes. | `recording_id`, optional `content_piece_id`, `production_run_id`, `workflow_instance_id`, `stage_instance_id`, `vision_review_id`, `instructions`, `target_duration_seconds`, `max_output_tokens`, `input_snapshot_sha256` |
 
 Any other `job_type` fails immediately as non-retryable with error code `unsupported_job_type` and is recorded in `gamecut_production_job_attempts`.
 
@@ -154,9 +166,53 @@ All subprocess calls use explicit argument arrays (`shell=False`), enforce `WORK
 ### Claiming, Retries, and Stale Recovery
 
 - **Safe claiming:** Workers claim queued jobs with an atomic conditional `UPDATE ... WHERE status = 'queued'` (plus `FOR UPDATE SKIP LOCKED` on PostgreSQL) and create a corresponding `gamecut_production_job_attempts` row with `attempt_number`, `worker_id`, timestamps, status, error details, and metrics.
-- **Retries:** Retryable failures (e.g., command timeouts, transient execution errors) re-queue the job until `attempts_used >= max_attempts`, after which the job is marked `failed`. Non-retryable errors (e.g., `unsupported_job_type`, invalid payload, path traversal, `output_exists`) fail immediately.
+- **Retries:** Retryable failures (e.g., command timeouts, transient execution errors, AI timeouts/connection errors/429/5xx) re-queue the job until `attempts_used >= max_attempts`, after which the job is marked `failed`. Non-retryable errors (e.g., `unsupported_job_type`, invalid payload, path traversal, `output_exists`, `ai_not_configured`, `ai_model_not_found`, `ai_invalid_output`, `ai_budget_exceeded`) fail immediately.
 - **Stale recovery:** At the start of each poll cycle, `running` jobs whose latest attempt (or `job.started_at`) exceeds `WORKER_STALE_JOB_TIMEOUT_SECONDS` are marked `timed_out` (`worker_stale_timeout`) and either re-queued (if below `max_attempts`) or marked `failed` (if exhausted).
-- **Idempotency (`thumbnail`):** If `output_path` already exists with a matching `ChannelAsset` and `overwrite` is `false`, the handler skips re-running FFmpeg and returns the existing asset metadata. If an untracked file exists at `output_path` and `overwrite` is `false`, it fails with `output_exists`.
+- **Idempotency (`thumbnail` & `plan`):** If `output_path` already exists with a matching `ChannelAsset` and `overwrite` is `false`, `thumbnail` skips re-running FFmpeg and returns the existing asset metadata. For `plan`, if an `AnalysisPlan` already exists for `source_job_id`, retries reuse it without calling Ollama again or duplicating proposed edits/revisions.
+
+### Ollama AI-Assisted Editing Plan Setup
+
+1. Install Ollama locally and pull an instruction-following model that supports structured JSON output:
+
+```bash
+ollama serve
+ollama pull qwen2.5:7b-instruct
+```
+
+2. Configure `backend/.env` (AI stays disabled by default until explicitly enabled with a model):
+
+```env
+AI_ENABLED=true
+AI_PROVIDER=ollama
+AI_BASE_URL=http://127.0.0.1:11434
+AI_MODEL=qwen2.5:7b-instruct
+AI_REQUEST_TIMEOUT_SECONDS=60
+AI_MAX_INPUT_CHARS=24000
+AI_MAX_OUTPUT_TOKENS=2048
+AI_MAX_COST_PER_JOB_USD=0.0
+AI_MAX_PROPOSED_EDITS=25
+```
+
+3. Queue an AI editing-plan job for an initiated pipeline run (requires an attached project recording and, if `stage_instance_id` is supplied, an `ai_assisted` stage):
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/pipeline/runs/1/ai-plan \
+  -H "Content-Type: application/json" \
+  -d '{
+    "stage_instance_id": 1,
+    "instructions": "Prioritize high-energy gameplay moments and trim dead air.",
+    "target_duration_seconds": 300,
+    "max_attempts": 3
+  }'
+```
+
+4. Execute one worker pass (no inference runs inside FastAPI request handlers):
+
+```bash
+python -m app.modules.gamecut.worker --once
+```
+
+Generated proposals remain `pending` on the linked Vision Review (`lifecycle_status="in_review"`), and any `requires_approval` stage moves to `awaiting_approval` until a human reviews and approves them.
 
 ### Safe Local Example
 
@@ -179,4 +235,5 @@ curl -X POST http://127.0.0.1:8000/api/gamecut/productions/1/jobs \
 ```bash
 python -m app.modules.gamecut.worker --once
 ```
+
 

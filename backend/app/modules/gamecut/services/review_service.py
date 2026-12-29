@@ -749,3 +749,202 @@ def get_review_revision(
     if revision is None:
         raise NotFoundError(f"Revision {revision_number} for Review {review.id} not found.")
     return revision
+
+
+_VALID_AI_ANALYSIS_STATUSES = frozenset({"disabled", "queued", "running", "completed", "failed"})
+
+
+def set_ai_analysis_state(
+    db: Session,
+    review_id: int,
+    *,
+    status: str,
+    error: str | None = None,
+    production_id: int | None = None,
+) -> VisionReview:
+    """Internal helper to update AI analysis lifecycle state without bypassing human approval."""
+    if status not in _VALID_AI_ANALYSIS_STATUSES:
+        raise ValidationError(f"Invalid AI analysis status '{status}'.")
+    review = _get_review_for_write(db, review_id)
+    review.ai_analysis_status = status
+    if status == "failed":
+        cleaned = (error or "").strip()[:2000]
+        review.ai_analysis_error = cleaned or "AI analysis failed."
+    else:
+        review.ai_analysis_error = None
+    if production_id is not None and review.production_id is None:
+        review.production_id = production_id
+    commit_or_conflict(db, f"Failed to update AI analysis status for Review {review_id}.")
+    return get_review(db, review_id)
+
+
+def add_ai_proposed_edits_batch(
+    db: Session,
+    review_id: int,
+    *,
+    edits: list[dict[str, Any]],
+    source_job_id: int,
+    source_plan_id: int | None = None,
+    recording_id: int | None = None,
+    provider: str | None = None,
+    model_name: str | None = None,
+    schema_version: str = "1.0",
+    production_id: int | None = None,
+    summary_note: str | None = None,
+) -> tuple[list[VisionReviewProposedEdit], bool]:
+    """Atomically append AI-proposed edits (always pending) with one hash-chained revision.
+
+    Idempotent per ``source_job_id``: retrying after persistence does not duplicate
+    proposed edits or append extra revisions.
+    """
+    from sqlalchemy.exc import IntegrityError, OperationalError
+
+    for attempt in range(_MAX_CONCURRENT_RETRIES):
+        review = _get_review_for_write(db, review_id)
+        if review.lifecycle_status in _PROTECTED_EDIT_LIFECYCLES:
+            raise ValidationError(
+                f"Cannot add AI proposed edits while Review is '{review.lifecycle_status}'."
+            )
+
+        if recording_id is not None:
+            attached_ids = {link.recording_id for link in review.recording_links}
+            if recording_id not in attached_ids:
+                raise ValidationError(
+                    f"Recording {recording_id} is not attached to Review {review_id}."
+                )
+
+        existing_edits = list(
+            db.execute(
+                select(VisionReviewProposedEdit)
+                .where(VisionReviewProposedEdit.review_id == review.id)
+                .order_by(VisionReviewProposedEdit.sort_order.asc(), VisionReviewProposedEdit.id.asc())
+            )
+            .scalars()
+            .all()
+        )
+        matching_edits = [
+            e
+            for e in existing_edits
+            if isinstance(e.metadata_json, dict) and e.metadata_json.get("source_job_id") == source_job_id
+        ]
+        if matching_edits:
+            return matching_edits, False
+
+        existing_revisions = list(
+            db.execute(
+                select(VisionReviewEditPlanRevision.plan_json).where(
+                    VisionReviewEditPlanRevision.review_id == review.id
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for rev_plan in existing_revisions:
+            if (
+                isinstance(rev_plan, dict)
+                and isinstance(rev_plan.get("change_event"), dict)
+                and rev_plan["change_event"].get("source_job_id") == source_job_id
+            ):
+                return [], False
+
+        base_sort = len(existing_edits)
+        inserted: list[VisionReviewProposedEdit] = []
+        for idx, item in enumerate(edits):
+            metadata: dict[str, Any] = {
+                "source_job_id": source_job_id,
+                "source_plan_id": source_plan_id,
+                "provider": provider,
+                "model_name": model_name,
+                "schema_version": schema_version,
+            }
+            rationale_raw = item.get("rationale")
+            rationale = (
+                str(rationale_raw).strip()
+                if isinstance(rationale_raw, str) and rationale_raw.strip()
+                else None
+            )
+            edit = VisionReviewProposedEdit(
+                review_id=review.id,
+                recording_id=recording_id,
+                candidate_id=None,
+                # Hardcoded: AI output can never override source or approval_status.
+                source="ai_proposal",
+                action=str(item["action"]),
+                title=str(item["title"]).strip()[:200],
+                rationale=rationale,
+                start_seconds=item.get("start_seconds"),
+                end_seconds=item.get("end_seconds"),
+                approval_status="pending",
+                alternative_group_key=None,
+                is_selected_alternative=False,
+                sort_order=base_sort + idx,
+                metadata_json=metadata,
+            )
+            db.add(edit)
+            inserted.append(edit)
+
+        if inserted:
+            db.flush()
+
+        if production_id is not None and review.production_id is None:
+            review.production_id = production_id
+
+        all_edits = [*existing_edits, *inserted]
+        prev_lc = review.lifecycle_status
+        if inserted:
+            prev_lc, next_lc = _reconcile_review_lifecycle(review, all_edits)
+        else:
+            next_lc = prev_lc
+            if review.lifecycle_status == "queued_for_ai":
+                review.lifecycle_status = "manual_review"
+                next_lc = "manual_review"
+
+        review.ai_analysis_status = "completed"
+        review.ai_analysis_error = None
+
+        note = summary_note or (
+            f"Added {len(inserted)} AI-proposed edit(s) pending human approval."
+            if inserted
+            else "AI analysis completed with 0 proposed edits."
+        )
+        _append_revision(
+            db,
+            review,
+            source="ai_proposal",
+            summary_note=note,
+            edits=all_edits,
+            change_event={
+                "event_type": "ai_plan_proposals_added",
+                "source_job_id": source_job_id,
+                "source_plan_id": source_plan_id,
+                "proposal_count": len(inserted),
+                "provider": provider,
+                "model_name": model_name,
+                "previous_lifecycle_status": prev_lc,
+                "new_lifecycle_status": next_lc,
+            },
+        )
+
+        try:
+            db.commit()
+            for edit in inserted:
+                db.refresh(edit)
+            return inserted, True
+        except (IntegrityError, OperationalError) as exc:
+            db.rollback()
+            if attempt < _MAX_CONCURRENT_RETRIES - 1 and _is_retryable_sqlite_conflict(exc):
+                continue
+            raise RevisionConflictError(
+                "Concurrent Review update conflict while saving AI proposals.",
+                current_sha256=None,
+                current_revision_number=None,
+                expected_sha256=None,
+            ) from exc
+
+    raise RevisionConflictError(
+        "Concurrent Review update conflict while saving AI proposals.",
+        current_sha256=None,
+        current_revision_number=None,
+        expected_sha256=None,
+    )
+

@@ -66,6 +66,42 @@ class Settings(BaseSettings):
     worker_stale_job_timeout_seconds: float = Field(default=600.0, ge=1.0)
     worker_command_timeout_seconds: float = Field(default=120.0, ge=1.0, le=3600.0)
 
+    # Server-side AI assistance settings (Ollama default; disabled until explicitly configured).
+    # Never expose AI_API_KEY or internal provider configuration to browser clients.
+    ai_enabled: bool = False
+    ai_provider: str = "ollama"
+    ai_base_url: str = "http://127.0.0.1:11434"
+    ai_model: str = ""
+    ai_api_key: str = ""
+    ai_request_timeout_seconds: float = Field(default=60.0, ge=1.0, le=600.0)
+    ai_max_input_chars: int = Field(default=24000, ge=500, le=200000)
+    ai_max_output_tokens: int = Field(default=2048, ge=64, le=16384)
+    ai_max_cost_per_job_usd: float = Field(default=0.0, ge=0.0)
+    ai_max_proposed_edits: int = Field(default=25, ge=1, le=50)
+
+    @property
+    def effective_ai_provider(self) -> str:
+        return self.ai_provider.strip().lower()
+
+    def ai_configuration_error(self) -> str | None:
+        """Return a safe configuration error message when AI is disabled or misconfigured."""
+        if not self.ai_enabled:
+            return "AI assistance is disabled (AI_ENABLED=false)."
+        provider = self.effective_ai_provider
+        if provider != "ollama":
+            return f"Unsupported AI provider '{provider or '(empty)'}'. Supported providers: ollama."
+        base_url = self.ai_base_url.strip()
+        if not base_url:
+            return "AI_BASE_URL must be configured."
+        from urllib.parse import urlparse
+
+        parsed = urlparse(base_url)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+            return "AI_BASE_URL must be a valid http:// or https:// URL."
+        if not self.ai_model.strip():
+            return "AI_MODEL must be explicitly configured."
+        return None
+
     @property
     def effective_database_url(self) -> str:
         raw = self.database_url.strip()

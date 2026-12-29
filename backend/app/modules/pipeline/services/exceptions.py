@@ -19,3 +19,7 @@ class PipelineConflictError(PipelineServiceError):
 
 class PipelineValidationError(PipelineServiceError):
     """Raised when a pipeline precondition, approval gate, or input is invalid (422)."""
+
+
+class PipelineServiceUnavailableError(PipelineServiceError):
+    """Raised when a required server-side capability (such as AI) is disabled or unconfigured (503)."""

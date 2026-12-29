@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.modules.gamecut.models import Production, ProductionJob, ProductionJobAttempt
+from app.modules.gamecut.worker.ai_client import AIClient
 
 
 class JobHandlerError(Exception):
@@ -41,6 +42,7 @@ class JobContext:
     production: Production
     worker_id: str
     command_timeout_seconds: float
+    ai_client: AIClient | None = None
 
 
 @dataclass(frozen=True)
@@ -75,10 +77,11 @@ class HandlerRegistry:
 
 
 def build_default_registry() -> HandlerRegistry:
-    """Build the default GameCut worker registry with supported initial handlers."""
-    from app.modules.gamecut.worker.handlers import probe_handler, thumbnail_handler
+    """Build the default GameCut worker registry with supported handlers."""
+    from app.modules.gamecut.worker.handlers import plan_handler, probe_handler, thumbnail_handler
 
     registry = HandlerRegistry()
+    registry.register("plan", plan_handler)
     registry.register("probe", probe_handler)
     registry.register("thumbnail", thumbnail_handler)
     return registry

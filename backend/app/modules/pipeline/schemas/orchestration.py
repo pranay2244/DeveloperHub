@@ -11,6 +11,7 @@ from app.modules.calendar.schemas.event import CalendarEventResponse
 from app.modules.codeacademy.schemas.common import ActorType, OrmSchema
 from app.modules.codeacademy.schemas.content import ContentPieceResponse, ProductionRunResponse
 from app.modules.codeacademy.schemas.workflow import WorkflowInstanceResponse
+from app.modules.gamecut.schemas.production import ProductionJobResponse
 from app.modules.gamecut.schemas.projects import DeliverableResponse, ProjectResponse
 from app.modules.gamecut.schemas.reviews import VisionReviewSummaryResponse
 
@@ -155,3 +156,29 @@ class PipelineContentPieceViewResponse(BaseModel):
     content_piece: ContentPieceResponse
     runs: list[PipelineRunViewResponse] = Field(default_factory=list)
     total_runs: int
+
+
+class PipelineAiPlanRequest(BaseModel):
+    """Request body for queueing an AI-assisted editing plan job for a production run."""
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    recording_id: int | None = Field(default=None, ge=1)
+    stage_instance_id: int | None = Field(default=None, ge=1)
+    vision_review_id: int | None = Field(default=None, ge=1)
+    instructions: str | None = Field(default=None, max_length=2000)
+    target_duration_seconds: int | None = Field(default=None, gt=0, le=86400)
+    max_output_tokens: int | None = Field(default=None, ge=64, le=16384)
+    job_key: str | None = Field(default=None, min_length=1, max_length=120)
+    max_attempts: int = Field(default=3, ge=1, le=10)
+    actor_type: ActorType = "human"
+    actor_name: str | None = Field(default=None, max_length=120)
+
+
+class PipelineAiPlanResponse(BaseModel):
+    """Response returned when queueing (202) or replaying (200) an AI plan job."""
+
+    run: PipelineRunViewResponse
+    production_id: int
+    job: ProductionJobResponse
+    queued: bool

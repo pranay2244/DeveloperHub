@@ -7,6 +7,7 @@ from app.modules.pipeline.services.exceptions import (
     PipelineConflictError,
     PipelineNotFoundError,
     PipelineServiceError,
+    PipelineServiceUnavailableError,
     PipelineValidationError,
 )
 
@@ -37,6 +38,16 @@ def register_pipeline_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=422,
             content=_error_payload("validation_error", exc.message),
+        )
+
+    @app.exception_handler(PipelineServiceUnavailableError)
+    async def _handle_unavailable(
+        _request: Request,
+        exc: PipelineServiceUnavailableError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=_error_payload("service_unavailable", exc.message),
         )
 
     @app.exception_handler(PipelineServiceError)

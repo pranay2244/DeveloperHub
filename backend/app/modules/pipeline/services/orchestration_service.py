@@ -2,12 +2,15 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime, timezone
+import hashlib
+import json
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings
 from app.modules.calendar.models.event import CalendarEvent, normalize_utc
 from app.modules.calendar.services import event_service as calendar_event_service
 from app.modules.codeacademy.models import (
@@ -27,16 +30,18 @@ from app.modules.codeacademy.services.exceptions import (
     ConflictError as CodeAcademyConflictError,
     NotFoundError as CodeAcademyNotFoundError,
 )
-from app.modules.gamecut.models import Deliverable, Project, VisionReview
+from app.modules.gamecut.models import Deliverable, Production, ProductionJob, Project, VisionReview
+from app.modules.gamecut.schemas.production import ProductionCreate, ProductionJobCreate
 from app.modules.gamecut.schemas.projects import (
     DeliverableUpdate,
     ProjectUpdate,
 )
 from app.modules.gamecut.schemas.reviews import VisionReviewCreate
-from app.modules.gamecut.services import project_service, review_service
+from app.modules.gamecut.services import production_service, project_service, review_service
 from app.modules.gamecut.services.exceptions import NotFoundError as GameCutNotFoundError
 from app.modules.pipeline.models import PipelineLink
 from app.modules.pipeline.schemas.orchestration import (
+    PipelineAiPlanRequest,
     PipelineInitiateRequest,
     PipelinePublishRequest,
     PipelineVisionReviewCreateRequest,
@@ -44,6 +49,7 @@ from app.modules.pipeline.schemas.orchestration import (
 from app.modules.pipeline.services.exceptions import (
     PipelineConflictError,
     PipelineNotFoundError,
+    PipelineServiceUnavailableError,
     PipelineValidationError,
 )
 
@@ -859,6 +865,14 @@ def create_vision_review_for_run(
     primary_link.vision_review_id = review.id
     db.commit()
 
+    if primary_link.gamecut_production_id is not None and review.production_id is None:
+        review_service.set_ai_analysis_state(
+            db,
+            review.id,
+            status=review.ai_analysis_status,
+            production_id=primary_link.gamecut_production_id,
+        )
+
     project = _get_project_or_none(db, project_id)
     if project is not None and project.status in {"draft", "active"}:
         project_service.update_project(db, project_id, ProjectUpdate(status="in_review"))
@@ -1167,3 +1181,239 @@ def publish_run_deliverable(
 
     refreshed_run = _get_run_or_404(db, run.id)
     return _build_run_view_dict(db, piece=piece, run=refreshed_run)
+
+
+_PROTECTED_REVIEW_LIFECYCLES_FOR_AI = frozenset({"rendering", "rendered", "archived"})
+
+
+def enqueue_ai_plan_for_run(
+    db: Session,
+    run_id: int,
+    payload: PipelineAiPlanRequest,
+    *,
+    settings: Settings,
+) -> tuple[dict[str, Any], bool]:
+    """Queue an idempotent AI editing-plan ProductionJob for a ProductionRun.
+
+    Fails closed with HTTP 503 when AI is disabled or misconfigured. Never runs
+    inference inside the API request handler and never approves or publishes.
+    Returns ``(response_dict, queued)`` where ``queued`` is ``False`` on replay.
+    """
+    config_error = settings.ai_configuration_error()
+    if config_error is not None:
+        raise PipelineServiceUnavailableError(config_error)
+
+    run = _get_run_or_404(db, run_id)
+    piece = _get_content_piece_or_404(db, run.content_piece_id)
+    links = _list_run_links(db, run.id)
+    primary_link = _find_primary_link(links)
+
+    if primary_link is None or primary_link.gamecut_project_id is None:
+        raise PipelineValidationError(
+            f"Production run {run.id} is not linked to a GameCut project."
+        )
+    if primary_link.gamecut_deliverable_id is None:
+        raise PipelineValidationError(
+            f"Production run {run.id} is not linked to a GameCut deliverable."
+        )
+
+    project = _get_project_or_none(db, primary_link.gamecut_project_id)
+    if project is None:
+        raise PipelineNotFoundError(f"GameCut project {primary_link.gamecut_project_id} not found.")
+    deliverable = _get_deliverable_or_none(db, primary_link.gamecut_deliverable_id)
+    if deliverable is None:
+        raise PipelineNotFoundError(
+            f"GameCut deliverable {primary_link.gamecut_deliverable_id} not found."
+        )
+
+    project_recordings = project_service.list_project_recordings(db, project.id)
+    if not project_recordings:
+        raise PipelineValidationError(
+            f"Project {project.id} has no attached recordings to plan."
+        )
+    attached_recording_ids = [rec_link.recording_id for rec_link in project_recordings]
+    if payload.recording_id is not None:
+        if payload.recording_id not in attached_recording_ids:
+            raise PipelineValidationError(
+                f"Recording {payload.recording_id} is not attached to project {project.id}."
+            )
+        recording_id = payload.recording_id
+    else:
+        recording_id = attached_recording_ids[0]
+
+    # Validate optional linked Vision Review.
+    review: VisionReview | None = None
+    if payload.vision_review_id is not None:
+        review = _get_review_or_none(db, payload.vision_review_id)
+        if review is None:
+            raise PipelineNotFoundError(f"Vision Review {payload.vision_review_id} not found.")
+        if review.project_id is not None and review.project_id != project.id:
+            raise PipelineValidationError(
+                f"Vision Review {review.id} does not belong to project {project.id}."
+            )
+        if review.deliverable_id is not None and review.deliverable_id != deliverable.id:
+            raise PipelineValidationError(
+                f"Vision Review {review.id} does not belong to deliverable {deliverable.id}."
+            )
+    else:
+        review = _get_review_or_none(db, primary_link.vision_review_id)
+        if review is None:
+            review = _find_review_for_deliverable(db, deliverable.id)
+
+    if review is not None and review.lifecycle_status in _PROTECTED_REVIEW_LIFECYCLES_FOR_AI:
+        raise PipelineValidationError(
+            f"Cannot queue AI planning while Vision Review {review.id} is '{review.lifecycle_status}'."
+        )
+
+    # Validate optional AI-assisted workflow stage.
+    workflow = _get_workflow_or_none(db, run.id)
+    stage_instance = None
+    if payload.stage_instance_id is not None:
+        if workflow is None:
+            raise PipelineNotFoundError(f"No workflow instance found for production run {run.id}.")
+        try:
+            stage_instance = workflow_service.get_stage_instance(
+                db, workflow.id, payload.stage_instance_id
+            )
+        except CodeAcademyNotFoundError as exc:
+            raise PipelineNotFoundError(exc.message) from exc
+        if stage_instance.execution_type != "ai_assisted":
+            raise PipelineValidationError(
+                f"Stage '{stage_instance.stage_key}' has execution_type "
+                f"'{stage_instance.execution_type}', expected 'ai_assisted'."
+            )
+        if stage_instance.status not in {"pending", "in_progress", "failed"}:
+            raise PipelineValidationError(
+                f"Stage '{stage_instance.stage_key}' is in status '{stage_instance.status}' "
+                "and cannot start an AI planning job."
+            )
+
+    # Reuse or create the GameCut Production bound to this pipeline link.
+    production: Production | None = None
+    if primary_link.gamecut_production_id is not None:
+        production = db.get(Production, primary_link.gamecut_production_id)
+    if production is None:
+        production = production_service.create_production(
+            db,
+            ProductionCreate(
+                project_id=project.id,
+                deliverable_id=deliverable.id,
+                name=f"{piece.title} — Production Run {run.run_number}",
+                status="queued",
+            ),
+        )
+        primary_link.gamecut_production_id = production.id
+        db.commit()
+
+    snapshot_material = {
+        "production_run_id": run.id,
+        "project_id": project.id,
+        "deliverable_id": deliverable.id,
+        "recording_id": recording_id,
+        "vision_review_id": review.id if review is not None else None,
+        "stage_instance_id": stage_instance.id if stage_instance is not None else None,
+        "instructions": payload.instructions,
+        "target_duration_seconds": payload.target_duration_seconds,
+        "provider": settings.effective_ai_provider,
+        "model": settings.ai_model.strip(),
+    }
+    input_snapshot_sha256 = hashlib.sha256(
+        json.dumps(snapshot_material, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    job_key = payload.job_key or f"ai-plan-r{run.id}-{input_snapshot_sha256[:16]}"
+
+    existing_job = db.execute(
+        select(ProductionJob).where(
+            ProductionJob.production_id == production.id,
+            ProductionJob.job_key == job_key,
+        )
+    ).scalar_one_or_none()
+    if existing_job is not None:
+        refreshed_run = _get_run_or_404(db, run.id)
+        return (
+            {
+                "run": _build_run_view_dict(db, piece=piece, run=refreshed_run),
+                "production_id": production.id,
+                "job": existing_job,
+                "queued": False,
+            },
+            False,
+        )
+
+    # Keep credentials and internal endpoint URLs strictly out of job payloads.
+    job_payload: dict[str, Any] = {
+        "content_piece_id": piece.id,
+        "production_run_id": run.id,
+        "workflow_instance_id": workflow.id if workflow is not None else None,
+        "stage_instance_id": stage_instance.id if stage_instance is not None else None,
+        "recording_id": recording_id,
+        "vision_review_id": review.id if review is not None else None,
+        "instructions": payload.instructions,
+        "target_duration_seconds": payload.target_duration_seconds,
+        "max_output_tokens": payload.max_output_tokens,
+        "input_snapshot_sha256": input_snapshot_sha256,
+    }
+    job = production_service.create_production_job(
+        db,
+        production.id,
+        ProductionJobCreate(
+            job_key=job_key,
+            job_type="plan",
+            status="queued",
+            max_attempts=payload.max_attempts,
+            payload_json=job_payload,
+        ),
+    )
+
+    if review is not None:
+        review_service.set_ai_analysis_state(
+            db,
+            review.id,
+            status="queued",
+            production_id=production.id,
+        )
+
+    if workflow is not None:
+        if stage_instance is not None and stage_instance.status in {"pending", "failed"}:
+            workflow_service.update_stage_instance(
+                db,
+                workflow.id,
+                stage_instance.id,
+                WorkflowStageInstanceUpdate(
+                    status="in_progress",
+                    actor_type=payload.actor_type,
+                    actor_name=payload.actor_name,
+                    message=(
+                        f"[job:{job.id}] Queued AI editing-plan job '{job.job_key}' "
+                        f"for recording {recording_id}."
+                    ),
+                ),
+            )
+            refreshed_workflow = workflow_service.get_workflow_instance(db, workflow.id)
+            refreshed_run = _get_run_or_404(db, run.id)
+            _sync_workflow_and_run_status(db, run=refreshed_run, workflow=refreshed_workflow)
+        else:
+            _append_activity(
+                db,
+                workflow_id=workflow.id,
+                stage_instance_id=stage_instance.id if stage_instance is not None else None,
+                event_type="ai_plan_queued",
+                actor_type=payload.actor_type,
+                actor_name=payload.actor_name,
+                message=(
+                    f"[job:{job.id}] Queued AI editing-plan job '{job.job_key}' "
+                    f"for recording {recording_id}."
+                ),
+            )
+            db.commit()
+
+    refreshed_run = _get_run_or_404(db, run.id)
+    return (
+        {
+            "run": _build_run_view_dict(db, piece=piece, run=refreshed_run),
+            "production_id": production.id,
+            "job": job,
+            "queued": True,
+        },
+        True,
+    )

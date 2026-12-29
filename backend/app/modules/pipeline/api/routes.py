@@ -5,9 +5,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Response, status
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.modules.codeacademy.schemas.workflow import WorkflowStageInstanceUpdate
 from app.modules.pipeline.schemas import (
+    PipelineAiPlanRequest,
+    PipelineAiPlanResponse,
     PipelineContentPieceViewResponse,
     PipelineInitiateRequest,
     PipelinePublishRequest,
@@ -18,6 +21,7 @@ from app.modules.pipeline.services import (
     build_content_piece_view,
     build_run_view,
     create_vision_review_for_run,
+    enqueue_ai_plan_for_run,
     initiate_production,
     publish_run_deliverable,
     update_run_stage,
@@ -115,3 +119,21 @@ def publish_pipeline_run(
 ) -> dict[str, object]:
     """Manually record publishing completion after enforcing approval and review gates."""
     return publish_run_deliverable(db, run_id, payload)
+
+
+@router.post(
+    "/runs/{run_id}/ai-plan",
+    response_model=PipelineAiPlanResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def queue_run_ai_plan(
+    run_id: Annotated[int, Path(ge=1)],
+    payload: PipelineAiPlanRequest,
+    response: Response,
+    db: DbSession,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> dict[str, object]:
+    """Queue an idempotent AI editing-plan job for a production run (202 new, 200 replay)."""
+    result, queued = enqueue_ai_plan_for_run(db, run_id, payload, settings=settings)
+    response.status_code = status.HTTP_202_ACCEPTED if queued else status.HTTP_200_OK
+    return result
