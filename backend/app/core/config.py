@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Resolve backend root dynamically so no machine-specific paths are hardcoded.
@@ -58,6 +58,29 @@ class Settings(BaseSettings):
     # JSON array of channel configurations:
     # [{"channel_key":"gamecut-main","service_scope":"gamecut","channel_id":"UC...","label":"GameCut","refresh_token":"..."}]
     youtube_channels_json: str = ""
+    # Publishing kill switch (disabled by default; separate from read-only Analytics).
+    youtube_publishing_enabled: bool = False
+    # Resumable upload chunk size in bytes (default 8 MiB; must be a multiple of 256 KiB).
+    youtube_upload_chunk_bytes: int = Field(
+        default=8 * 1024 * 1024,
+        ge=256 * 1024,
+        le=128 * 1024 * 1024,
+    )
+    # Per-request timeout for YouTube upload initiation/chunk/thumbnail requests (seconds).
+    youtube_upload_timeout_seconds: float = Field(default=120.0, ge=5.0, le=3600.0)
+    # Optional comma-separated or JSON array allowlist of channel_key values allowed to publish.
+    # Leave blank to allow any channel configured in YOUTUBE_CHANNELS_JSON when publishing is enabled.
+    youtube_allowed_channel_keys: str = ""
+
+    @field_validator("youtube_upload_chunk_bytes")
+    @classmethod
+    def _validate_youtube_chunk_bytes(cls, value: int) -> int:
+        granularity = 256 * 1024
+        if value % granularity != 0:
+            raise ValueError(
+                f"YOUTUBE_UPLOAD_CHUNK_BYTES ({value}) must be an exact multiple of {granularity} bytes (256 KiB)."
+            )
+        return value
 
     # Standalone GameCut background worker settings (never started inside FastAPI).
     worker_id: str = ""
@@ -169,6 +192,44 @@ class Settings(BaseSettings):
                 }
             )
         return valid
+
+    @property
+    def allowed_youtube_channel_keys(self) -> frozenset[str]:
+        return frozenset(_parse_list_setting(self.youtube_allowed_channel_keys))
+
+    def is_youtube_channel_allowed_for_publishing(self, channel_key: str) -> bool:
+        cleaned = channel_key.strip()
+        if not cleaned:
+            return False
+        allowlist = self.allowed_youtube_channel_keys
+        if allowlist and cleaned not in allowlist:
+            return False
+        return any(c["channel_key"] == cleaned for c in self.parsed_youtube_channels)
+
+    def youtube_publishing_configuration_error(self, channel_key: str | None = None) -> str | None:
+        """Return a safe error message when YouTube publishing cannot run (never exposes secrets)."""
+        if not self.youtube_publishing_enabled:
+            return "YouTube publishing is disabled (YOUTUBE_PUBLISHING_ENABLED=false)."
+        if not self.youtube_credentials_configured:
+            return "Missing YOUTUBE_OAUTH_CLIENT_ID or YOUTUBE_OAUTH_CLIENT_SECRET."
+        channels = self.parsed_youtube_channels
+        if not channels:
+            return "No YouTube channels are configured in YOUTUBE_CHANNELS_JSON."
+        if channel_key is not None:
+            cleaned = channel_key.strip()
+            if not cleaned:
+                return "Target YouTube channel_key is required."
+            cfg = next((c for c in channels if c["channel_key"] == cleaned), None)
+            if cfg is None:
+                return f"YouTube channel '{cleaned}' is not configured in YOUTUBE_CHANNELS_JSON."
+            allowlist = self.allowed_youtube_channel_keys
+            if allowlist and cleaned not in allowlist:
+                return (
+                    f"YouTube channel '{cleaned}' is not permitted by YOUTUBE_ALLOWED_CHANNEL_KEYS."
+                )
+            if not cfg.get("refresh_token"):
+                return f"No OAuth refresh token is configured for channel '{cleaned}'."
+        return None
 
 
 def _parse_list_setting(raw_value: str) -> list[str]:

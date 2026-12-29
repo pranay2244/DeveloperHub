@@ -116,6 +116,10 @@ See `.env.example` for all supported environment variables:
 | `AI_MAX_OUTPUT_TOKENS` | `2048` | Maximum tokens requested from the model (`num_predict`) |
 | `AI_MAX_COST_PER_JOB_USD` | `0.0` | Per-job cost cap (local Ollama defaults to `0.0`) |
 | `AI_MAX_PROPOSED_EDITS` | `25` | Maximum AI-proposed edits accepted per plan (`1`–`50`) |
+| `YOUTUBE_PUBLISHING_ENABLED` | `false` | Publishing kill switch (separate from read-only Analytics; disabled by default) |
+| `YOUTUBE_UPLOAD_CHUNK_BYTES` | `8388608` | Resumable upload chunk size in bytes (default `8 MiB`; must be an exact multiple of `262144` / `256 KiB`, range `256 KiB`–`128 MiB`) |
+| `YOUTUBE_UPLOAD_TIMEOUT_SECONDS` | `120.0` | Per-request timeout for YouTube upload initiation, chunk, and thumbnail calls (`5`–`3600`) |
+| `YOUTUBE_ALLOWED_CHANNEL_KEYS` | *(empty)* | Optional comma-separated or JSON array allowlist of `channel_key` values permitted to publish |
 
 ## GameCut Background Worker
 
@@ -236,4 +240,28 @@ curl -X POST http://127.0.0.1:8000/api/gamecut/productions/1/jobs \
 python -m app.modules.gamecut.worker --once
 ```
 
+## YouTube Publishing Prerequisites (Step 8.1)
 
+YouTube publishing remains disabled by default (`YOUTUBE_PUBLISHING_ENABLED=false`) and is separate from read-only YouTube Analytics. Existing Analytics refresh tokens configured with only `yt-analytics.readonly` will fail closed with `missing_upload_scope` or `missing_video_read_scope` when used for publishing or video status checks.
+
+### Required OAuth 2.0 Scopes
+
+| Operation | Accepted Google Scopes | Minimal Recommended Scope |
+| --- | --- | --- |
+| Upload video (`videos.insert`) | `youtube.upload`, `youtube.force-ssl`, `youtube`, `youtubepartner` | `https://www.googleapis.com/auth/youtube.upload` |
+| Set custom thumbnail (`thumbnails.set`) | `youtube.upload`, `youtube.force-ssl`, `youtube`, `youtubepartner` | `https://www.googleapis.com/auth/youtube.upload` |
+| Read video status/processing/details (`videos.list`) | `youtube.readonly`, `youtube.force-ssl`, `youtube`, `youtubepartner` | `https://www.googleapis.com/auth/youtube.readonly` |
+| Channel analytics reports (`reports.query`) | `yt-analytics.readonly` | `https://www.googleapis.com/auth/yt-analytics.readonly` |
+
+> **Important:** `youtube.upload` alone is **not** sufficient for `videos.list`. Request the minimal combined scope set (`youtube.upload`, `youtube.readonly`, `yt-analytics.readonly`) instead of broader `youtube` or `youtube.force-ssl` scopes that grant delete/edit access.
+
+### Re-consenting Existing Read-Only Refresh Tokens
+
+1. In Google Cloud Console, ensure the YouTube Data API v3 (and YouTube Analytics API) are enabled for your OAuth client project, and add the target Google account as a test user if the consent screen is in Testing mode.
+2. Run a one-time OAuth 2.0 authorization code flow with `access_type=offline`, `prompt=consent`, and the combined scope string:
+   ```text
+   https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/yt-analytics.readonly
+   ```
+3. Exchange the authorization code for a new `refresh_token` and update that channel's entry in `YOUTUBE_CHANNELS_JSON` (never commit tokens or expose them to browser clients).
+4. Set `YOUTUBE_PUBLISHING_ENABLED=true` and optionally restrict target channels with `YOUTUBE_ALLOWED_CHANNEL_KEYS` (for example, `gamecut-main`).
+5. Verify granted capabilities server-side with `GoogleYouTubeApiClient.inspect_token_capabilities(refresh_token)` (returns boolean capability flags without exposing token values).
