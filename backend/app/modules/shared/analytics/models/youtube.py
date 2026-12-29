@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     BigInteger,
@@ -18,6 +18,9 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
+
+if TYPE_CHECKING:
+    from app.modules.gamecut.models.publishing import YouTubeUpload
 
 
 def utcnow() -> datetime:
@@ -64,6 +67,10 @@ class YouTubeChannel(Base):
         "YouTubeAnalyticsSnapshot",
         back_populates="channel",
         cascade="all, delete-orphan",
+    )
+    youtube_uploads: Mapped[list[YouTubeUpload]] = relationship(
+        "YouTubeUpload",
+        back_populates="youtube_channel",
     )
 
 

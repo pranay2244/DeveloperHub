@@ -56,6 +56,7 @@ EXPECTED_GAMECUT_TABLES: set[str] = {
     "gamecut_vision_review_recordings",
     "gamecut_vision_review_proposed_edits",
     "gamecut_vision_review_edit_plan_revisions",
+    "gamecut_youtube_uploads",
 }
 
 EXPECTED_OTHER_MODULE_TABLES: set[str] = {
@@ -77,7 +78,7 @@ EXPECTED_OTHER_MODULE_TABLES: set[str] = {
 }
 
 ALL_EXPECTED_TABLES: set[str] = EXPECTED_GAMECUT_TABLES | EXPECTED_OTHER_MODULE_TABLES
-CURRENT_MIGRATION_HEAD = "0008_pipeline_links"
+CURRENT_MIGRATION_HEAD = "0009_youtube_uploads"
 
 
 def test_all_gamecut_tables_registered_on_shared_base() -> None:

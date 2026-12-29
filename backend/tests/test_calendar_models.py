@@ -69,6 +69,7 @@ EXPECTED_ANALYTICS_TABLES: set[str] = {
 }
 
 EXPECTED_PIPELINE_TABLES: set[str] = {"pipeline_links"}
+EXPECTED_YOUTUBE_UPLOAD_TABLES: set[str] = {"gamecut_youtube_uploads"}
 
 EXPECTED_PRE_CALENDAR_TABLES: set[str] = EXPECTED_GAMECUT_TABLES | EXPECTED_CODEACADEMY_TABLES
 ALL_EXPECTED_TABLES: set[str] = (
@@ -77,8 +78,9 @@ ALL_EXPECTED_TABLES: set[str] = (
     | EXPECTED_VISION_REVIEW_TABLES
     | EXPECTED_ANALYTICS_TABLES
     | EXPECTED_PIPELINE_TABLES
+    | EXPECTED_YOUTUBE_UPLOAD_TABLES
 )
-CURRENT_MIGRATION_HEAD = "0008_pipeline_links"
+CURRENT_MIGRATION_HEAD = "0009_youtube_uploads"
 
 
 def _base_event_kwargs(**overrides: object) -> dict[str, object]:
@@ -137,6 +139,7 @@ def test_alembic_upgrade_downgrade_and_reupgrade(
         assert EXPECTED_VISION_REVIEW_TABLES.isdisjoint(tables_after_down)
         assert EXPECTED_ANALYTICS_TABLES.isdisjoint(tables_after_down)
         assert EXPECTED_PIPELINE_TABLES.isdisjoint(tables_after_down)
+        assert EXPECTED_YOUTUBE_UPLOAD_TABLES.isdisjoint(tables_after_down)
         assert tables_after_down == EXPECTED_PRE_CALENDAR_TABLES | {"alembic_version"}
     finally:
         engine.dispose()

@@ -22,6 +22,7 @@ from app.modules.gamecut.models.common import TimestampMixin, utcnow
 if TYPE_CHECKING:
     from app.modules.gamecut.models.analysis import AnalysisPlan
     from app.modules.gamecut.models.projects import ChannelAsset, Deliverable, Project
+    from app.modules.gamecut.models.publishing import YouTubeUpload
 
 
 class Production(TimestampMixin, Base):
@@ -125,6 +126,11 @@ class ProductionJob(TimestampMixin, Base):
         back_populates="job",
         cascade="all, delete-orphan",
         order_by="ProductionJobAttempt.attempt_number",
+    )
+    youtube_upload: Mapped[YouTubeUpload | None] = relationship(
+        "YouTubeUpload",
+        back_populates="production_job",
+        uselist=False,
     )
 
 

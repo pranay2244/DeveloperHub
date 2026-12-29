@@ -28,6 +28,14 @@ from app.modules.gamecut.models.projects import (
     Project,
     ProjectRecording,
 )
+from app.modules.gamecut.models.publishing import (
+    SENSITIVE_YOUTUBE_UPLOAD_COLUMNS,
+    YOUTUBE_UPLOAD_ACTIVE_STATUSES,
+    YOUTUBE_UPLOAD_PRIVACY_STATUSES,
+    YOUTUBE_UPLOAD_STATUSES,
+    YOUTUBE_UPLOAD_THUMBNAIL_STATUSES,
+    YouTubeUpload,
+)
 from app.modules.gamecut.models.reviews import (
     VisionReview,
     VisionReviewEditPlanRevision,
@@ -63,4 +71,10 @@ __all__ = [
     "VisionReviewRecording",
     "VisionReviewProposedEdit",
     "VisionReviewEditPlanRevision",
+    "YouTubeUpload",
+    "YOUTUBE_UPLOAD_STATUSES",
+    "YOUTUBE_UPLOAD_ACTIVE_STATUSES",
+    "YOUTUBE_UPLOAD_PRIVACY_STATUSES",
+    "YOUTUBE_UPLOAD_THUMBNAIL_STATUSES",
+    "SENSITIVE_YOUTUBE_UPLOAD_COLUMNS",
 ]

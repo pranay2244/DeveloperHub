@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from app.modules.gamecut.models.analysis import AnalysisPlan
     from app.modules.gamecut.models.catalog import Game, Recording
     from app.modules.gamecut.models.production import Production
+    from app.modules.gamecut.models.publishing import YouTubeUpload
 
 
 class Project(TimestampMixin, Base):
@@ -184,6 +185,11 @@ class Deliverable(TimestampMixin, Base):
     channel_assets: Mapped[list[ChannelAsset]] = relationship(
         "ChannelAsset",
         back_populates="deliverable",
+    )
+    youtube_uploads: Mapped[list[YouTubeUpload]] = relationship(
+        "YouTubeUpload",
+        back_populates="deliverable",
+        order_by="YouTubeUpload.created_at.desc(), YouTubeUpload.id.desc()",
     )
 
 

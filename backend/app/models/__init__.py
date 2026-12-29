@@ -43,6 +43,7 @@ from app.modules.gamecut.models import (
     VisionReviewRecording,
     VisionReviewRevision,
     VisualSampling,
+    YouTubeUpload,
 )
 from app.modules.pipeline.models import PipelineLink
 from app.modules.shared.analytics.models import (
@@ -77,6 +78,7 @@ __all__ = [
     "VisionReviewRecording",
     "VisionReviewProposedEdit",
     "VisionReviewEditPlanRevision",
+    "YouTubeUpload",
     # CodeAcademy
     "Topic",
     "ContentPiece",
