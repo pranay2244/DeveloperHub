@@ -38,6 +38,7 @@ from app.modules.shared.analytics.services.youtube_client import (
     YouTubeAuthError,
     YouTubeMissingScopeError,
     YouTubeQuotaError,
+    YouTubeUpstreamError,
     YouTubeVideoAnalyticsBatchResult,
     YouTubeVideoAnalyticsResult,
     YouTubeVideoDailyMetric,
@@ -827,3 +828,164 @@ def test_alembic_0010_upgrade_downgrade_and_constraints(
         tables_reup = set(inspector.get_table_names())
         assert "analytics_youtube_video_cache" in tables_reup
         assert "analytics_youtube_video_snapshots" in tables_reup
+
+
+def test_api_refresh_snapshots_date_filter_and_error_variants(
+    client: TestClient,
+    test_settings: Settings,
+    db_session_factory: sessionmaker[Session],
+) -> None:
+    settings = _configured_settings(test_settings, ttl_seconds=7200)
+    client.app.state.settings = settings  # type: ignore[attr-defined]
+
+    with db_session_factory() as db:
+        ch = _seed_channel(db)
+        d_pub_old = _seed_deliverable(
+            db,
+            title="Published Old",
+            lifecycle="published",
+            external_video_id="vidOLD11111",
+            published_at=datetime(2026, 12, 10, 10, 0, 0, tzinfo=timezone.utc),
+        )
+        _seed_upload(
+            db,
+            channel=ch,
+            deliverable=d_pub_old,
+            video_id="vidOLD11111",
+            status="published",
+            privacy_status="public",
+            youtube_published_at=datetime(2026, 12, 10, 10, 0, 0, tzinfo=timezone.utc),
+        )
+        d_pub_new = _seed_deliverable(
+            db,
+            title="Published New",
+            lifecycle="published",
+            external_video_id="vidNEW22222",
+            published_at=datetime(2026, 12, 22, 10, 0, 0, tzinfo=timezone.utc),
+        )
+        _seed_upload(
+            db,
+            channel=ch,
+            deliverable=d_pub_new,
+            video_id="vidNEW22222",
+            status="published",
+            privacy_status="public",
+            youtube_published_at=datetime(2026, 12, 22, 10, 0, 0, tzinfo=timezone.utc),
+        )
+        # Confirmed upload transfer that is STILL private (must NOT be treated as published)
+        d_priv = _seed_deliverable(
+            db,
+            title="Private Uploaded Only",
+            lifecycle="ready_to_upload",
+            external_video_id="vidPRV33333",
+        )
+        _seed_upload(
+            db,
+            channel=ch,
+            deliverable=d_priv,
+            video_id="vidPRV33333",
+            status="uploaded",
+            privacy_status="private",
+            youtube_published_at=None,
+        )
+        db.commit()
+
+    fake_client = _FakeVideoYouTubeClient()
+    with patch(
+        "app.modules.shared.analytics.services.video_analytics_service._build_client",
+        return_value=fake_client,
+    ):
+        # published_only=true excludes private uploaded-only record
+        pub_resp = client.get("/api/analytics/youtube/videos?published_only=true")
+        assert pub_resp.status_code == 200
+        pub_body = pub_resp.json()
+        assert pub_body["total"] == 2
+        assert {it["video_id"] for it in pub_body["items"]} == {"vidOLD11111", "vidNEW22222"}
+
+        # Date range filter returns only vidNEW22222
+        filtered_resp = client.get(
+            "/api/analytics/youtube/videos?published_after=2026-12-15&published_before=2026-12-28"
+        )
+        assert filtered_resp.status_code == 200
+        filtered_body = filtered_resp.json()
+        assert filtered_body["total"] == 1
+        assert filtered_body["items"][0]["video_id"] == "vidNEW22222"
+
+        # Single-video POST refresh updates metrics and writes daily snapshots
+        fake_client.views_multiplier = 2
+        refresh_one = client.post(
+            "/api/analytics/youtube/videos/vidNEW22222/refresh",
+            json={"period_days": 28, "include_daily": True},
+        )
+        assert refresh_one.status_code == 200
+        assert refresh_one.json()["cache_status"] == "refreshed"
+        assert refresh_one.json()["metrics"]["views"] == 2400
+
+        # Batch POST refresh works and avoids leaking secrets/paths
+        fake_client.views_multiplier = 3
+        refresh_batch = client.post(
+            "/api/analytics/youtube/videos/refresh",
+            json={
+                "video_ids": ["vidOLD11111", "vidNEW22222"],
+                "channel_key": "gamecut-main",
+                "period_days": 28,
+            },
+        )
+        assert refresh_batch.status_code == 200
+        batch_body = refresh_batch.json()
+        assert batch_body["requested_count"] == 2
+        assert batch_body["refreshed_count"] == 2
+        raw_json = refresh_batch.text
+        assert "1//test-refresh-secret-gc" not in raw_json
+        assert "GOCSPX-test-secret-value-12345" not in raw_json
+        assert "SECRET_URI_TOKEN" not in raw_json
+        assert "/secret/local/media/export.mp4" not in raw_json
+
+        # Daily snapshots retrieval with date bounds & invalid range check
+        snaps_resp = client.get(
+            "/api/analytics/youtube/videos/vidNEW22222/snapshots"
+            "?start_date=2026-12-22&end_date=2026-12-22"
+        )
+        assert snaps_resp.status_code == 200
+        snaps_body = snaps_resp.json()
+        assert snaps_body["total"] == 1
+        assert snaps_body["items"][0]["report_date"] == "2026-12-22"
+        assert snaps_body["items"][0]["views"] == 1800
+
+        bad_snap_range = client.get(
+            "/api/analytics/youtube/videos/vidNEW22222/snapshots"
+            "?start_date=2026-12-30&end_date=2026-12-01"
+        )
+        assert bad_snap_range.status_code == 422
+
+        # Missing analytics scope returns stale cache with redacted safe error
+        fake_client.error_to_raise = YouTubeMissingScopeError(
+            "Missing yt-analytics.readonly for Bearer ya29.secret_scope_tok",
+            code="missing_analytics_scope",
+        )
+        scope_err = client.post(
+            "/api/analytics/youtube/videos/vidNEW22222/refresh",
+            json={"period_days": 28},
+        )
+        assert scope_err.status_code == 200
+        scope_body = scope_err.json()
+        assert scope_body["cache_status"] == "stale"
+        assert scope_body["is_stale"] is True
+        assert scope_body["error_code"] == "missing_analytics_scope"
+        assert "ya29.secret_scope_tok" not in (scope_body["error_message"] or "")
+
+        # Generic upstream API error preserves stale cache with safe error text
+        fake_client.error_to_raise = YouTubeUpstreamError(
+            "Upstream 503 with GOCSPX-test-secret-value-12345",
+            retryable=True,
+        )
+        upstream_err = client.post(
+            "/api/analytics/youtube/videos/vidOLD11111/refresh",
+            json={"period_days": 28},
+        )
+        assert upstream_err.status_code == 200
+        upstream_body = upstream_err.json()
+        assert upstream_body["cache_status"] == "stale"
+        assert upstream_body["is_stale"] is True
+        assert "GOCSPX-" not in (upstream_body["error_message"] or "")
+
