@@ -23,12 +23,13 @@ from app.modules.codeacademy.schemas.content import (
 )
 from app.modules.codeacademy.schemas.workflow import WorkflowStageInstanceUpdate
 from app.modules.codeacademy.services import content_service, workflow_service
-from app.modules.codeacademy.services.exceptions import NotFoundError as CodeAcademyNotFoundError
+from app.modules.codeacademy.services.exceptions import (
+    ConflictError as CodeAcademyConflictError,
+    NotFoundError as CodeAcademyNotFoundError,
+)
 from app.modules.gamecut.models import Deliverable, Project, VisionReview
 from app.modules.gamecut.schemas.projects import (
     DeliverableUpdate,
-    ProjectCreate,
-    ProjectDeliverableCreate,
     ProjectUpdate,
 )
 from app.modules.gamecut.schemas.reviews import VisionReviewCreate
@@ -140,6 +141,18 @@ def _find_primary_link(links: list[PipelineLink]) -> PipelineLink | None:
         if link.role == "primary":
             return link
     return None
+
+
+def _has_activity_event(db: Session, *, workflow_id: int, event_type: str) -> bool:
+    stmt = (
+        select(WorkflowActivityEvent.id)
+        .where(
+            WorkflowActivityEvent.workflow_instance_id == workflow_id,
+            WorkflowActivityEvent.event_type == event_type,
+        )
+        .limit(1)
+    )
+    return db.execute(stmt).scalar_one_or_none() is not None
 
 
 def _append_activity(
@@ -421,15 +434,180 @@ def _resolve_workflow_template_id(
     return templates[0].id
 
 
-def _create_optional_calendar_events(
+def _find_project_by_slug(db: Session, slug: str) -> Project | None:
+    return db.execute(select(Project).where(Project.slug == slug)).scalar_one_or_none()
+
+
+def _find_reusable_deliverable(
+    db: Session,
+    *,
+    project_id: int,
+    deliverable_type: str,
+    aspect_ratio: str,
+    title: str,
+    excluded_ids: set[int],
+) -> Deliverable | None:
+    stmt = (
+        select(Deliverable)
+        .where(
+            Deliverable.project_id == project_id,
+            Deliverable.deliverable_type == deliverable_type,
+            Deliverable.aspect_ratio == aspect_ratio,
+        )
+        .order_by(Deliverable.sort_order.asc(), Deliverable.id.asc())
+    )
+    if excluded_ids:
+        stmt = stmt.where(Deliverable.id.not_in(excluded_ids))
+    candidates = list(db.execute(stmt).scalars().all())
+    if not candidates:
+        return None
+    for candidate in candidates:
+        if candidate.title == title:
+            return candidate
+    return candidates[0]
+
+
+def _ensure_gamecut_and_primary_link(
+    db: Session,
+    *,
+    piece: ContentPiece,
+    run: ProductionRun,
+    existing_links: list[PipelineLink],
+    primary_link: PipelineLink | None,
+    payload: PipelineInitiateRequest,
+) -> tuple[int, int, bool]:
+    """Atomically ensure Project, primary Deliverable, and PipelineLink exist.
+
+    Returns ``(project_id, deliverable_id, mutated)`` where ``mutated`` is ``False``
+    when an already-complete link was adopted (including after a concurrent race).
+    """
+    piece_id = piece.id
+    run_id = run.id
+    run_number = run.run_number
+    project_slug = f"ca-cp{piece_id}-r{run_number}-run{run_id}"
+    project_name = payload.project_name or f"{piece.title} (Run {run_number})"
+    deliverable_type, aspect_ratio = _CONTENT_TYPE_TO_DELIVERABLE[piece.content_type]
+    deliverable_title = payload.deliverable_title or piece.title
+    non_primary_deliverable_ids = {
+        link.gamecut_deliverable_id
+        for link in existing_links
+        if link.role != "primary" and link.gamecut_deliverable_id is not None
+    }
+
+    deliverable = _get_deliverable_or_none(
+        db, primary_link.gamecut_deliverable_id if primary_link else None
+    )
+    project = _get_project_or_none(db, primary_link.gamecut_project_id if primary_link else None)
+    if project is None and deliverable is not None:
+        project = _get_project_or_none(db, deliverable.project_id)
+    if project is None:
+        project = _find_project_by_slug(db, project_slug)
+
+    if (
+        primary_link is not None
+        and project is not None
+        and deliverable is not None
+        and primary_link.gamecut_project_id == project.id
+        and primary_link.gamecut_deliverable_id == deliverable.id
+    ):
+        return project.id, deliverable.id, False
+
+    try:
+        created_project = False
+        if project is None:
+            project = Project(
+                name=project_name,
+                slug=project_slug,
+                description=piece.description,
+                status="draft",
+                target_publish_at=payload.target_publish_at,
+            )
+            db.add(project)
+            created_project = True
+            db.flush()
+
+        if deliverable is None and not created_project:
+            deliverable = _find_reusable_deliverable(
+                db,
+                project_id=project.id,
+                deliverable_type=deliverable_type,
+                aspect_ratio=aspect_ratio,
+                title=deliverable_title,
+                excluded_ids=non_primary_deliverable_ids,
+            )
+
+        if deliverable is None:
+            deliverable = Deliverable(
+                project_id=project.id,
+                title=deliverable_title,
+                deliverable_type=deliverable_type,
+                description=piece.description,
+                aspect_ratio=aspect_ratio,
+                target_duration_seconds=piece.target_duration_seconds,
+                lifecycle="planned",
+                platform="youtube",
+                scheduled_for=payload.target_publish_at,
+            )
+            db.add(deliverable)
+            db.flush()
+
+        if primary_link is None:
+            primary_link = PipelineLink(
+                content_piece_id=piece_id,
+                production_run_id=run_id,
+                gamecut_project_id=project.id,
+                gamecut_deliverable_id=deliverable.id,
+                role="primary",
+            )
+            db.add(primary_link)
+        else:
+            primary_link.gamecut_project_id = project.id
+            primary_link.gamecut_deliverable_id = deliverable.id
+
+        project_id = project.id
+        deliverable_id = deliverable.id
+        db.commit()
+        return project_id, deliverable_id, True
+    except IntegrityError as exc:
+        db.rollback()
+        raced_links = _list_run_links(db, run_id)
+        raced_primary = _find_primary_link(raced_links)
+        if (
+            raced_primary is not None
+            and raced_primary.gamecut_project_id is not None
+            and raced_primary.gamecut_deliverable_id is not None
+        ):
+            raced_project = _get_project_or_none(db, raced_primary.gamecut_project_id)
+            raced_deliverable = _get_deliverable_or_none(db, raced_primary.gamecut_deliverable_id)
+            if raced_project is not None and raced_deliverable is not None:
+                return raced_project.id, raced_deliverable.id, False
+        raise PipelineConflictError(
+            f"Primary pipeline link already exists for production run {run_id}."
+        ) from exc
+    except Exception:
+        db.rollback()
+        raise
+
+
+def _ensure_optional_calendar_events(
     db: Session,
     *,
     piece: ContentPiece,
     run: ProductionRun,
     payload: PipelineInitiateRequest,
-) -> list[int]:
-    created_ids: list[int] = []
-    if payload.schedule_start_at is not None:
+) -> int:
+    """Idempotently ensure requested production/publishing Calendar events exist for this run."""
+    existing_events, _ = calendar_event_service.list_source_events(
+        db,
+        PIPELINE_CALENDAR_SOURCE_TYPE,
+        str(run.id),
+        limit=200,
+        offset=0,
+    )
+    existing_types = {ev.event_type for ev in existing_events}
+    total_events = len(existing_events)
+
+    if payload.schedule_start_at is not None and "production" not in existing_types:
         ev = calendar_event_service.create_source_event(
             db,
             source_type=PIPELINE_CALENDAR_SOURCE_TYPE,
@@ -449,9 +627,11 @@ def _create_optional_calendar_events(
                 "run_number": run.run_number,
             },
         )
-        created_ids.append(ev.id)
+        if ev.id not in {item.id for item in existing_events}:
+            total_events += 1
+        existing_types.add("production")
 
-    if payload.target_publish_at is not None:
+    if payload.target_publish_at is not None and "publishing" not in existing_types:
         ev = calendar_event_service.create_source_event(
             db,
             source_type=PIPELINE_CALENDAR_SOURCE_TYPE,
@@ -470,9 +650,11 @@ def _create_optional_calendar_events(
                 "run_number": run.run_number,
             },
         )
-        created_ids.append(ev.id)
+        if ev.id not in {item.id for item in existing_events}:
+            total_events += 1
+        existing_types.add("publishing")
 
-    return created_ids
+    return total_events
 
 
 def initiate_production(
@@ -481,6 +663,10 @@ def initiate_production(
     payload: PipelineInitiateRequest,
 ) -> tuple[dict[str, Any], bool]:
     """Initiate a production pipeline for a ContentPiece (idempotent per ProductionRun).
+
+    Retries for an existing ProductionRun recover missing GameCut/PipelineLink bindings
+    without duplicating projects or deliverables and idempotently reconcile ContentPiece
+    status, Calendar source events, and the ``pipeline_initiated`` activity event.
 
     Returns ``(view_dict, created)`` where ``created`` is ``False`` on an idempotent replay.
     """
@@ -511,19 +697,6 @@ def initiate_production(
     primary_link = _find_primary_link(existing_links)
     workflow = _get_workflow_or_none(db, run.id) if run is not None else None
 
-    # Idempotent replay: if all primary orchestration records already exist, return unchanged.
-    if (
-        run is not None
-        and primary_link is not None
-        and workflow is not None
-        and primary_link.gamecut_project_id is not None
-        and primary_link.gamecut_deliverable_id is not None
-    ):
-        existing_project = _get_project_or_none(db, primary_link.gamecut_project_id)
-        existing_deliverable = _get_deliverable_or_none(db, primary_link.gamecut_deliverable_id)
-        if existing_project is not None and existing_deliverable is not None:
-            return _build_run_view_dict(db, piece=piece, run=run), False
-
     # Validate template BEFORE creating any new records so failures leave zero orphans.
     template_id: int | None = None
     if workflow is None:
@@ -533,6 +706,7 @@ def initiate_production(
             requested_template_id=payload.template_id,
         )
 
+    created_core = False
     if run is None:
         run = content_service.create_production_run(
             db,
@@ -543,68 +717,35 @@ def initiate_production(
                 notes=payload.notes,
             ),
         )
+        created_core = True
 
     if workflow is None:
         assert template_id is not None
-        workflow = workflow_service.create_workflow_for_production_run(db, run.id, template_id)
+        try:
+            workflow = workflow_service.create_workflow_for_production_run(db, run.id, template_id)
+            created_core = True
+        except CodeAcademyConflictError:
+            workflow = _get_workflow_or_none(db, run.id)
+            if workflow is None:
+                raise
 
-    project = _get_project_or_none(db, primary_link.gamecut_project_id if primary_link else None)
-    if project is None:
-        project_name = payload.project_name or f"{piece.title} (Run {run.run_number})"
-        project_slug = f"ca-cp{piece.id}-r{run.run_number}-run{run.id}"
-        project = project_service.create_project(
-            db,
-            ProjectCreate(
-                name=project_name,
-                slug=project_slug,
-                description=piece.description,
-                status="draft",
-                target_publish_at=payload.target_publish_at,
-            ),
-        )
-
-    deliverable = _get_deliverable_or_none(
-        db, primary_link.gamecut_deliverable_id if primary_link else None
+    project_id, deliverable_id, link_mutated = _ensure_gamecut_and_primary_link(
+        db,
+        piece=piece,
+        run=run,
+        existing_links=existing_links,
+        primary_link=primary_link,
+        payload=payload,
     )
-    if deliverable is None:
-        deliverable_type, aspect_ratio = _CONTENT_TYPE_TO_DELIVERABLE[piece.content_type]
-        deliverable_title = payload.deliverable_title or piece.title
-        deliverable = project_service.create_project_deliverable(
-            db,
-            project.id,
-            ProjectDeliverableCreate(
-                title=deliverable_title,
-                deliverable_type=deliverable_type,
-                description=piece.description,
-                aspect_ratio=aspect_ratio,
-                target_duration_seconds=piece.target_duration_seconds,
-                lifecycle="planned",
-                platform="youtube",
-                scheduled_for=payload.target_publish_at,
-            ),
-        )
+    if link_mutated:
+        created_core = True
 
-    if primary_link is None:
-        primary_link = PipelineLink(
-            content_piece_id=piece.id,
-            production_run_id=run.id,
-            gamecut_project_id=project.id,
-            gamecut_deliverable_id=deliverable.id,
-            role="primary",
-        )
-        db.add(primary_link)
-    else:
-        primary_link.gamecut_project_id = project.id
-        primary_link.gamecut_deliverable_id = deliverable.id
+    # Reload scalars/entities cleanly after any commit/rollback boundary.
+    piece = _get_content_piece_or_404(db, content_piece_id)
+    run = _get_run_or_404(db, run.id)
+    workflow = _get_workflow_or_none(db, run.id)
 
-    try:
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        raise PipelineConflictError(
-            f"Primary pipeline link already exists for production run {run.id}."
-        ) from exc
-
+    # Always reconcile required side effects idempotently, even on replay of a linked run.
     if piece.status in {"idea", "planned"}:
         piece = content_service.update_content_piece(
             db,
@@ -612,25 +753,41 @@ def initiate_production(
             ContentPieceUpdate(status="in_production"),
         )
 
-    calendar_ids = _create_optional_calendar_events(db, piece=piece, run=run, payload=payload)
-
-    calendar_note = (
-        f" Linked {len(calendar_ids)} calendar event(s)." if calendar_ids else ""
+    calendar_event_count = _ensure_optional_calendar_events(
+        db,
+        piece=piece,
+        run=run,
+        payload=payload,
     )
-    _append_activity(
+
+    if workflow is not None and not _has_activity_event(
         db,
         workflow_id=workflow.id,
         event_type="pipeline_initiated",
-        actor_type=payload.actor_type,
-        actor_name=payload.actor_name,
-        message=(
-            f"Initiated production pipeline for content piece {piece.id} (run {run.run_number}): "
-            f"project {project.id}, deliverable {deliverable.id}.{calendar_note}"
-        ),
-    )
-    db.commit()
+    ):
+        calendar_note = (
+            f" Linked {calendar_event_count} calendar event(s)."
+            if calendar_event_count
+            else ""
+        )
+        _append_activity(
+            db,
+            workflow_id=workflow.id,
+            event_type="pipeline_initiated",
+            actor_type=payload.actor_type,
+            actor_name=payload.actor_name,
+            message=(
+                f"Initiated production pipeline for content piece {piece.id} (run {run.run_number}): "
+                f"project {project_id}, deliverable {deliverable_id}.{calendar_note}"
+            ),
+        )
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
 
-    return _build_run_view_dict(db, piece=piece, run=run), True
+    return _build_run_view_dict(db, piece=piece, run=run), created_core
 
 
 def create_vision_review_for_run(
