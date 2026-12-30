@@ -619,17 +619,24 @@ def list_storage_files(
         entries.sort(key=lambda item: f"{item[0]}/" if item[1] else item[0])
         return entries
 
+    scan_fd_open = True
     try:
         initial_entries = read_directory_entries(scan_fd)
     except OSError:
         os.close(scan_fd)
+        scan_fd_open = False
         initial_entries = []
 
     discovered: list[StorageMediaFileResponse] = []
     truncated = False
-    stack: list[tuple[int, tuple[str, ...], list[tuple[str, bool]], int]] = (
-        [(scan_fd, rel_parts, initial_entries, 0)] if initial_entries else []
-    )
+    if initial_entries:
+        stack: list[tuple[int, tuple[str, ...], list[tuple[str, bool]], int]] = [
+            (scan_fd, rel_parts, initial_entries, 0)
+        ]
+    else:
+        stack = []
+        if scan_fd_open:
+            os.close(scan_fd)
     try:
         while stack:
             directory_fd, parent_parts, entries, index = stack[-1]
