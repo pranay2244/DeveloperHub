@@ -91,6 +91,7 @@ def verify_env_passphrase(candidate: str, configured: str) -> bool:
         return False
     if not configured:
         return False
-    cand_digest = hashlib.sha256(candidate.encode("utf-8")).digest()
-    conf_digest = hashlib.sha256(configured.encode("utf-8")).digest()
-    return hmac.compare_digest(cand_digest, conf_digest)
+    return hmac.compare_digest(
+        candidate.encode("utf-8"),
+        configured.encode("utf-8"),
+    )

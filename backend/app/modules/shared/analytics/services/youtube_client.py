@@ -118,7 +118,7 @@ _GOOGLE_ACCESS_TOKEN_RE = re.compile(r"\bya29\.[A-Za-z0-9._\-]+")
 _GOOGLE_REFRESH_TOKEN_RE = re.compile(r"\b1//[A-Za-z0-9._\-]+")
 _GOOGLE_CLIENT_SECRET_RE = re.compile(r"\bGOCSPX-[A-Za-z0-9._\-]+")
 _RESUMABLE_SESSION_URL_RE = re.compile(
-    r"https?://[^\s\"'<>]*googleapis\.com/upload/youtube/[^\s\"'<>]*",
+    r"""https?://[^\s"'<>]+""",
     re.IGNORECASE,
 )
 _SENSITIVE_QUERY_PARAM_RE = re.compile(
@@ -130,6 +130,24 @@ _KEY_VALUE_SECRET_RE = re.compile(
 _RANGE_HEADER_RE = re.compile(r"^\s*bytes=(\d+)-(\d+)\s*$", re.IGNORECASE)
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
 _CATEGORY_ID_RE = re.compile(r"^\d{1,4}$")
+
+
+
+def _redact_resumable_session_url(match: re.Match[str]) -> str:
+    candidate = match.group(0)
+    try:
+        parsed = urllib.parse.urlsplit(candidate)
+        hostname = (parsed.hostname or "").lower()
+    except ValueError:
+        return candidate
+
+    is_google_host = (
+        hostname == "googleapis.com"
+        or hostname.endswith(".googleapis.com")
+    )
+    if is_google_host and parsed.path.startswith("/upload/youtube/"):
+        return "[REDACTED_UPLOAD_URL]"
+    return candidate
 
 
 def redact_youtube_secrets(
@@ -144,7 +162,9 @@ def redact_youtube_secrets(
         value = (secret or "").strip()
         if value:
             cleaned = cleaned.replace(value, "[REDACTED]")
-    cleaned = _RESUMABLE_SESSION_URL_RE.sub("[REDACTED_UPLOAD_URL]", cleaned)
+    cleaned = _RESUMABLE_SESSION_URL_RE.sub(
+        _redact_resumable_session_url, cleaned
+    )
     cleaned = _SENSITIVE_QUERY_PARAM_RE.sub(r"\1[REDACTED]", cleaned)
     cleaned = _BEARER_RE.sub(r"\1[REDACTED]", cleaned)
     cleaned = _GOOGLE_ACCESS_TOKEN_RE.sub("[REDACTED]", cleaned)

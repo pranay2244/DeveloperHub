@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from werkzeug.utils import secure_filename
+
 from app.modules.gamecut.services.exceptions import CorruptedAnnotationError, ValidationError
 
 CANDIDATE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
@@ -111,7 +113,9 @@ def read_annotation_file(target_path: Path) -> tuple[dict[str, Any], str] | None
 
 
 def annotation_rel_path(candidate_key: str) -> str:
-    safe_key = validate_candidate_key(candidate_key)
+    safe_key = secure_filename(validate_candidate_key(candidate_key))
+    if not safe_key:
+        raise ValidationError("Invalid candidate key for filesystem storage.")
     return f"annotations/{safe_key}.json"
 
 
@@ -122,7 +126,9 @@ def create_backup_bytes(
     previous_sha256: str,
 ) -> str:
     """Persist an atomic backup copy of the previous annotation file before replacement."""
-    safe_key = validate_candidate_key(candidate_key)
+    safe_key = secure_filename(validate_candidate_key(candidate_key))
+    if not safe_key:
+        raise ValidationError("Invalid candidate key for filesystem storage.")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     nonce = uuid.uuid4().hex[:6]
     rel = f"backups/{safe_key}/{stamp}_{previous_sha256[:8]}_{nonce}.json"
@@ -139,7 +145,9 @@ def write_revision_snapshot(
     sha256: str,
 ) -> str:
     """Persist an immutable snapshot file for a specific revision number."""
-    safe_key = validate_candidate_key(candidate_key)
+    safe_key = secure_filename(validate_candidate_key(candidate_key))
+    if not safe_key:
+        raise ValidationError("Invalid candidate key for filesystem storage.")
     rel = f"revisions/{safe_key}/r{revision_number:04d}_{sha256[:8]}.json"
     target = resolve_within_dir(data_dir, rel)
     atomic_write_bytes(target, data)
