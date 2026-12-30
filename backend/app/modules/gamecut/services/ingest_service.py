@@ -152,10 +152,13 @@ def _resolve_contained_path(
         candidate_path = os.path.join(root_path, candidate_path)
 
     resolved_path = os.path.realpath(candidate_path)
-    # Keep the separator in the prefix so sibling paths such as /media-evil
-    # cannot pass a check for /media. This also handles the filesystem root.
-    root_prefix = root_path.rstrip(os.sep) + os.sep
-    if resolved_path != root_path and not resolved_path.startswith(root_prefix):
+    # Compare canonical path components, not string prefixes, so sibling paths
+    # and symlink targets outside the approved root are rejected.
+    try:
+        common_path = os.path.commonpath((root_path, resolved_path))
+    except ValueError as exc:
+        raise ValidationError("Path escapes the approved media storage directory.") from exc
+    if common_path != root_path:
         raise ValidationError("Path escapes the approved media storage directory.")
     if not allow_equal and resolved_path == root_path:
         raise ValidationError("A file path must identify an item inside the storage root.")
