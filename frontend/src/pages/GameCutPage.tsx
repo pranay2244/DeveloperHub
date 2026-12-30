@@ -30,6 +30,7 @@ import {
   ProjectFormModal,
   RecordingDetailModal,
 } from './gamecut/GameCutCoreModals'
+import { GamesCatalogView } from './gamecut/GamesCatalogView'
 import { RecordingIngestModal, type RecordingIngestTab } from './gamecut/RecordingIngestModal'
 import { NewReviewModal } from './vision-review/NewReviewModal'
 import { PublishingWizardModal } from './vision-review/PublishingWizardModal'
@@ -55,6 +56,8 @@ export function GameCutPage({
   selectedDeliverableId,
   recordings,
   games,
+  gamesLoading,
+  gamesError,
   projects,
   gameCutState,
   isMockMode,
@@ -71,6 +74,8 @@ export function GameCutPage({
   selectedDeliverableId?: string
   recordings: Recording[]
   games: BackendGame[]
+  gamesLoading?: boolean
+  gamesError?: string
   projects: Project[]
   gameCutState: ServiceState
   isMockMode: boolean
@@ -316,6 +321,19 @@ export function GameCutPage({
       }
     />
   ) : null
+
+  if (view === 'games') {
+    return (
+      <GamesCatalogView
+        games={games}
+        loading={Boolean(gamesLoading)}
+        error={gamesError ?? ''}
+        isMockMode={isMockMode}
+        onRetry={onRefreshWorkspace}
+        onRefresh={onRefreshWorkspace}
+      />
+    )
+  }
 
   if (view === 'recordings') {
     return (
@@ -563,6 +581,10 @@ export function GameCutPage({
             games={games}
             recordings={recordings}
             gameTitleById={gameTitleById}
+            onOpenGames={() => {
+              setCoreProjectFormTarget({ open: false, project: null })
+              onNavigate({ section: 'service', service: 'gamecut', view: 'games' })
+            }}
             onClose={() => setCoreProjectFormTarget({ open: false, project: null })}
             onSaved={async () => {
               await onRefreshWorkspace()
@@ -1038,6 +1060,10 @@ export function GameCutPage({
           games={games}
           recordings={recordings}
           gameTitleById={gameTitleById}
+          onOpenGames={() => {
+            setCoreProjectFormTarget({ open: false, project: null })
+            onNavigate({ section: 'service', service: 'gamecut', view: 'games' })
+          }}
           onClose={() => setCoreProjectFormTarget({ open: false, project: null })}
           onSaved={async () => {
             await onRefreshWorkspace()

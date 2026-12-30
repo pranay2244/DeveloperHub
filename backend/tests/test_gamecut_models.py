@@ -89,7 +89,7 @@ EXPECTED_OTHER_MODULE_TABLES: set[str] = {
 }
 
 ALL_EXPECTED_TABLES: set[str] = EXPECTED_GAMECUT_TABLES | EXPECTED_OTHER_MODULE_TABLES
-CURRENT_MIGRATION_HEAD = "0011_settings_and_credential_vault"
+CURRENT_MIGRATION_HEAD = "0012_game_catalogue_images"
 
 
 def test_all_gamecut_tables_registered_on_shared_base() -> None:

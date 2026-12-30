@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.config import Settings
 from app.modules.gamecut.models import (
     Game,
     MediaMetadata,
+    Project,
     Recording,
     RecordingFileVersion,
     StorageVolume,
@@ -19,6 +21,7 @@ from app.modules.gamecut.schemas.catalog import (
     StorageVolumeUpdate,
 )
 from app.modules.gamecut.schemas.common import SortDirection
+from app.modules.gamecut.services import game_image_service
 from app.modules.gamecut.services.common import (
     apply_updates,
     commit_or_conflict,
@@ -97,19 +100,92 @@ def get_game(db: Session, game_id: int) -> Game:
     return game
 
 
-def update_game(db: Session, game_id: int, payload: GameUpdate) -> Game:
+def update_game(
+    db: Session,
+    game_id: int,
+    payload: GameUpdate,
+    *,
+    settings: Settings | None = None,
+) -> Game:
     game = get_game(db, game_id)
+    old_asset_key = game.image_asset_key
     updates = payload.model_dump(exclude_unset=True)
+
+    # Maintain mutual exclusivity between external URL and managed uploaded asset.
+    if "image_url" in updates and updates["image_url"] is not None:
+        updates["image_asset_key"] = None
+
     apply_updates(game, updates, non_nullable_fields=frozenset({"slug", "title"}))
     commit_or_conflict(db, "Update conflicts with an existing game slug.")
     db.refresh(game)
+
+    if settings is not None and old_asset_key and old_asset_key != game.image_asset_key:
+        game_image_service.remove_asset_if_unreferenced(db, settings, old_asset_key)
+
     return game
 
 
-def delete_game(db: Session, game_id: int) -> None:
+def set_game_image_asset(
+    db: Session,
+    settings: Settings,
+    game_id: int,
+    asset_key: str,
+) -> Game:
+    try:
+        game = get_game(db, game_id)
+        old_asset_key = game.image_asset_key
+        game.image_asset_key = asset_key
+        game.image_url = None
+        db.commit()
+    except Exception:
+        db.rollback()
+        images_dir = game_image_service.get_game_images_dir(settings, create=False)
+        game_image_service.cleanup_image_file_unchecked(images_dir / asset_key)
+        raise
+    db.refresh(game)
+    if old_asset_key and old_asset_key != asset_key:
+        game_image_service.remove_asset_if_unreferenced(db, settings, old_asset_key)
+    return game
+
+
+def clear_game_image(
+    db: Session,
+    settings: Settings,
+    game_id: int,
+) -> Game:
     game = get_game(db, game_id)
+    old_asset_key = game.image_asset_key
+    game.image_asset_key = None
+    game.image_url = None
+    db.commit()
+    db.refresh(game)
+    if old_asset_key:
+        game_image_service.remove_asset_if_unreferenced(db, settings, old_asset_key)
+    return game
+
+
+def delete_game(
+    db: Session,
+    game_id: int,
+    *,
+    settings: Settings | None = None,
+) -> None:
+    game = get_game(db, game_id)
+    rec_count = int(
+        db.execute(select(func.count(Recording.id)).where(Recording.game_id == game_id)).scalar_one()
+    )
+    proj_count = int(
+        db.execute(select(func.count(Project.id)).where(Project.game_id == game_id)).scalar_one()
+    )
+    if rec_count > 0 or proj_count > 0:
+        raise ConflictError(
+            f"Game '{game.title}' is referenced by {proj_count} project(s) and {rec_count} recording(s) and cannot be deleted."
+        )
+    old_asset_key = game.image_asset_key
     db.delete(game)
     db.commit()
+    if settings is not None and old_asset_key:
+        game_image_service.remove_asset_if_unreferenced(db, settings, old_asset_key)
 
 
 # --- Storage Volumes ---

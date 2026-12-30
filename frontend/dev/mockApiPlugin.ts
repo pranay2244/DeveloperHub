@@ -345,6 +345,9 @@ type MockCoreGame = {
   release_year: number | null
   description: string | null
   default_tags: string[] | null
+  image_url: string | null
+  image_asset_key: string | null
+  resolved_image_url: string | null
   created_at: string
   updated_at: string
 }
@@ -558,7 +561,7 @@ export type MockRequest = {
 export type MockResponse = {
   statusCode: number
   setHeader: (name: string, value: string) => void
-  end: (body?: string) => void
+  end: (body?: string | Uint8Array) => void
 }
 
 export type MockHandlerOptions = {
@@ -576,6 +579,109 @@ function sendJson(res: MockResponse, status: number, body?: unknown) {
   }
   res.setHeader('Content-Type', 'application/json')
   res.end(JSON.stringify(body))
+}
+
+const MOCK_GAME_SLUG_RE = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/
+const MOCK_GAME_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+const MOCK_GAME_IMAGE_EXT_MIME: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+}
+const MOCK_GAME_IMAGE_FORMAT_INFO: Record<string, { ext: string; mime: string }> = {
+  jpeg: { ext: '.jpg', mime: 'image/jpeg' },
+  png: { ext: '.png', mime: 'image/png' },
+  webp: { ext: '.webp', mime: 'image/webp' },
+  gif: { ext: '.gif', mime: 'image/gif' },
+}
+
+function validateMockGameSlug(raw: unknown): { value?: string; error?: string } {
+  if (typeof raw !== 'string') return { error: 'slug is required.' }
+  const cleaned = raw.trim().toLowerCase()
+  if (!cleaned) return { error: 'Slug cannot be empty.' }
+  if (cleaned.length > 120) return { error: 'Slug must be 120 characters or fewer.' }
+  if (!MOCK_GAME_SLUG_RE.test(cleaned)) {
+    return { error: 'Slug must be URL-safe (lowercase letters, numbers, hyphens, or underscores).' }
+  }
+  return { value: cleaned }
+}
+
+function validateMockGameImageUrl(raw: unknown): { value: string | null; error?: string } {
+  if (raw === null || raw === undefined) return { value: null }
+  if (typeof raw !== 'string') return { value: null, error: 'Image URL must be a string.' }
+  const cleaned = raw.trim()
+  if (!cleaned) return { value: null }
+  if (cleaned.length > 2048) return { value: null, error: 'Image URL must be 2048 characters or fewer.' }
+  if (/[\x00\r\n]/.test(cleaned)) {
+    return { value: null, error: 'Image URL contains invalid control characters.' }
+  }
+  if (!/^https?:\/\/[^\s/?#]+(?:[/?#][^\s]*)?$/i.test(cleaned)) {
+    return { value: null, error: 'Image URL must be a valid http:// or https:// URL.' }
+  }
+  return { value: cleaned }
+}
+
+function detectMockImageFormat(bytes: Uint8Array): string | null {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'png'
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'jpeg'
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'webp'
+  }
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) {
+    return 'gif'
+  }
+  return null
+}
+
+function serializeMockGame(game: MockCoreGame): MockCoreGame {
+  return {
+    ...game,
+    resolved_image_url: game.image_asset_key
+      ? `/api/gamecut/games/${game.id}/image`
+      : game.image_url,
+  }
+}
+
+let nextMockGameImageSeq = 1
+
+function generateMockGameImageKey(ext: string): string {
+  const seed = encodeUtf8(`game-image:${Date.now()}:${nextMockGameImageSeq++}`)
+  const hex = computeMockBytesHash(seed).slice(0, 32)
+  return `${hex}${ext}`
 }
 
 function readJson(req: MockRequest): Promise<Record<string, unknown>> {
@@ -1101,10 +1207,15 @@ function createInitialMockStore() {
       release_year: 2025,
       description: 'Mock game catalog entry for AI Studio preview mode.',
       default_tags: ['mock', 'gameplay'],
+      image_url: null,
+      image_asset_key: null,
+      resolved_image_url: null,
       created_at: seedTimestamp,
       updated_at: seedTimestamp,
     },
   ]
+
+  const coreGameImages = new Map<string, { bytes: Uint8Array; mediaType: string }>()
 
   const coreRecordings: MockCoreRecording[] = [
     {
@@ -1763,6 +1874,7 @@ function createInitialMockStore() {
     recordings,
     projects,
     coreGames,
+    coreGameImages,
     coreRecordings,
     coreStorageVolumes: [
       {
@@ -2596,23 +2708,74 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
         }
       }
 
+      const cleanupMockGameImageIfUnshared = (assetKey: string | null) => {
+        if (!assetKey) return
+        const stillUsed = store.coreGames.some((g) => g.image_asset_key === assetKey)
+        if (!stillUsed) {
+          store.coreGameImages.delete(assetKey)
+        }
+      }
+
       if (sub === '/games') {
         if (method === 'GET') {
           const search = (getQueryParam(queryString, 'search') ?? '').trim().toLowerCase()
-          const filtered = store.coreGames.filter(
-            (g) => !search || g.title.toLowerCase().includes(search) || g.slug.toLowerCase().includes(search),
-          )
-          return sendJson(res, 200, paginateCore(filtered))
+          const platformFilter = (getQueryParam(queryString, 'platform') ?? '').trim()
+          const genreFilter = (getQueryParam(queryString, 'genre') ?? '').trim()
+          const sortBy = (getQueryParam(queryString, 'sort_by') ?? 'title').trim()
+          const sortDir = (getQueryParam(queryString, 'sort_dir') ?? 'asc').trim()
+          const allowedSort = new Set(['id', 'slug', 'title', 'release_year', 'created_at'])
+          if (!allowedSort.has(sortBy)) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: `Unsupported sort_by '${sortBy}'. Allowed values: created_at, id, release_year, slug, title.`,
+            })
+          }
+          const filtered = store.coreGames
+            .filter((g) => {
+              if (search && !g.title.toLowerCase().includes(search) && !g.slug.toLowerCase().includes(search)) {
+                return false
+              }
+              if (platformFilter && g.platform !== platformFilter) return false
+              if (genreFilter && g.genre !== genreFilter) return false
+              return true
+            })
+            .sort((a, b) => {
+              const dir = sortDir === 'desc' ? -1 : 1
+              const av = (a as Record<string, unknown>)[sortBy]
+              const bv = (b as Record<string, unknown>)[sortBy]
+              if (av === bv) return (a.id - b.id) * dir
+              if (av === null || av === undefined) return 1
+              if (bv === null || bv === undefined) return -1
+              return av < bv ? -dir : dir
+            })
+          return sendJson(res, 200, paginateCore(filtered.map(serializeMockGame)))
         }
         if (method === 'POST') {
           const body = await readJson(req)
           const title = typeof body.title === 'string' ? body.title.trim() : ''
-          const slug = typeof body.slug === 'string' ? body.slug.trim() : ''
-          if (!title || !slug) {
-            return sendJson(res, 422, { code: 'validation_error', detail: 'title and slug are required.' })
+          if (!title) {
+            return sendJson(res, 422, { code: 'validation_error', detail: 'title is required.' })
           }
+          if (title.length > 200) {
+            return sendJson(res, 422, { code: 'validation_error', detail: 'Title must be 200 characters or fewer.' })
+          }
+          const slugCheck = validateMockGameSlug(body.slug)
+          if (!slugCheck.value) {
+            return sendJson(res, 422, { code: 'validation_error', detail: slugCheck.error ?? 'Invalid slug.' })
+          }
+          const slug = slugCheck.value
           if (store.coreGames.some((g) => g.slug === slug)) {
             return sendJson(res, 409, { code: 'conflict', detail: `Game with slug '${slug}' already exists.` })
+          }
+          if (body.release_year !== undefined && body.release_year !== null) {
+            const year = Number(body.release_year)
+            if (!Number.isInteger(year) || year < 1950 || year > 2100) {
+              return sendJson(res, 422, { code: 'validation_error', detail: 'release_year must be an integer between 1950 and 2100.' })
+            }
+          }
+          const imageUrlCheck = validateMockGameImageUrl(body.image_url)
+          if (imageUrlCheck.error) {
+            return sendJson(res, 422, { code: 'validation_error', detail: imageUrlCheck.error })
           }
           const now = new Date().toISOString()
           const game: MockCoreGame = {
@@ -2622,21 +2785,225 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
             platform: typeof body.platform === 'string' ? body.platform.trim() || null : null,
             genre: typeof body.genre === 'string' ? body.genre.trim() || null : null,
             developer: typeof body.developer === 'string' ? body.developer.trim() || null : null,
-            release_year: typeof body.release_year === 'number' ? body.release_year : null,
+            release_year:
+              body.release_year !== undefined && body.release_year !== null
+                ? Number(body.release_year)
+                : null,
             description: typeof body.description === 'string' ? body.description.trim() || null : null,
-            default_tags: Array.isArray(body.default_tags) ? body.default_tags.map(String) : null,
+            default_tags: Array.isArray(body.default_tags)
+              ? body.default_tags.map((t) => String(t).trim()).filter(Boolean)
+              : null,
+            image_url: imageUrlCheck.value,
+            image_asset_key: null,
+            resolved_image_url: imageUrlCheck.value,
             created_at: now,
             updated_at: now,
           }
           store.coreGames.push(game)
-          return sendJson(res, 201, game)
+          return sendJson(res, 201, serializeMockGame(game))
         }
       }
+
+      const gameImageMatch = sub.match(/^\/games\/(\d+)\/image$/)
+      if (gameImageMatch) {
+        const gameId = Number(gameImageMatch[1])
+        const game = store.coreGames.find((g) => g.id === gameId)
+        if (!game) return sendJson(res, 404, { code: 'not_found', detail: `Game ${gameId} not found.` })
+
+        if (method === 'GET') {
+          if (!game.image_asset_key) {
+            return sendJson(res, 404, { code: 'not_found', detail: `Game ${gameId} has no uploaded image.` })
+          }
+          const stored = store.coreGameImages.get(game.image_asset_key)
+          if (!stored) {
+            return sendJson(res, 404, { code: 'not_found', detail: 'Game image file not found in storage.' })
+          }
+          res.statusCode = 200
+          res.setHeader('X-DeveloperHub-Api-Mode', 'mock')
+          res.setHeader('Content-Type', stored.mediaType)
+          res.setHeader('X-Content-Type-Options', 'nosniff')
+          res.setHeader('Cache-Control', 'public, max-age=300')
+          res.end(stored.bytes)
+          return
+        }
+
+        if (method === 'POST') {
+          const contentType = getHeaderValue(req, 'content-type') ?? ''
+          const rawBytes = await readRawBytes(req)
+          const parsed = parseMultipartBody(rawBytes, contentType)
+          if (!parsed || !parsed.file) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: 'Multipart upload must include an image file field named "file".',
+            })
+          }
+          const lowerName = parsed.file.filename.toLowerCase()
+          const dotIdx = lowerName.lastIndexOf('.')
+          const ext = dotIdx >= 0 ? lowerName.slice(dotIdx) : ''
+          const expectedMime = MOCK_GAME_IMAGE_EXT_MIME[ext]
+          if (!expectedMime) {
+            return sendJson(res, 415, {
+              code: 'unsupported_media_type',
+              detail: `Unsupported image format '${ext || '(none)'}'. Allowed extensions: .gif, .jpeg, .jpg, .png, .webp.`,
+            })
+          }
+          const declaredMime = parsed.file.contentType.split(';', 1)[0].trim().toLowerCase()
+          if (
+            declaredMime &&
+            declaredMime !== 'application/octet-stream' &&
+            declaredMime !== 'binary/octet-stream' &&
+            declaredMime !== expectedMime
+          ) {
+            return sendJson(res, 415, {
+              code: 'unsupported_media_type',
+              detail: `Image MIME type '${declaredMime}' does not match extension '${ext}'.`,
+            })
+          }
+          if (parsed.file.bytes.length === 0) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: 'Uploaded image file is empty.',
+            })
+          }
+          if (parsed.file.bytes.length > MOCK_GAME_IMAGE_MAX_BYTES) {
+            return sendJson(res, 413, {
+              code: 'payload_too_large',
+              detail: `Game image exceeds maximum allowed size of ${MOCK_GAME_IMAGE_MAX_BYTES} bytes.`,
+            })
+          }
+          const detected = detectMockImageFormat(parsed.file.bytes)
+          const info = detected ? MOCK_GAME_IMAGE_FORMAT_INFO[detected] : undefined
+          if (!info || info.mime !== expectedMime) {
+            return sendJson(res, 415, {
+              code: 'unsupported_media_type',
+              detail: 'Uploaded file content does not match a valid JPEG, PNG, WebP, or GIF image.',
+            })
+          }
+          const oldKey = game.image_asset_key
+          const newKey = generateMockGameImageKey(info.ext)
+          store.coreGameImages.set(newKey, { bytes: parsed.file.bytes, mediaType: info.mime })
+          game.image_asset_key = newKey
+          game.image_url = null
+          game.updated_at = new Date().toISOString()
+          if (oldKey && oldKey !== newKey) {
+            cleanupMockGameImageIfUnshared(oldKey)
+          }
+          return sendJson(res, 200, serializeMockGame(game))
+        }
+
+        if (method === 'DELETE') {
+          const oldKey = game.image_asset_key
+          game.image_asset_key = null
+          game.image_url = null
+          game.updated_at = new Date().toISOString()
+          cleanupMockGameImageIfUnshared(oldKey)
+          return sendJson(res, 200, serializeMockGame(game))
+        }
+      }
+
       const gameIdMatch = sub.match(/^\/games\/(\d+)$/)
-      if (gameIdMatch && method === 'GET') {
-        const game = store.coreGames.find((g) => g.id === Number(gameIdMatch[1]))
-        if (!game) return sendJson(res, 404, { code: 'not_found', detail: 'Game not found.' })
-        return sendJson(res, 200, game)
+      if (gameIdMatch) {
+        const gameId = Number(gameIdMatch[1])
+        const game = store.coreGames.find((g) => g.id === gameId)
+        if (!game) return sendJson(res, 404, { code: 'not_found', detail: `Game ${gameId} not found.` })
+
+        if (method === 'GET') {
+          return sendJson(res, 200, serializeMockGame(game))
+        }
+
+        if (method === 'PATCH') {
+          const body = await readJson(req)
+          if ('image_asset_key' in body && body.image_asset_key !== null) {
+            return sendJson(res, 422, {
+              code: 'validation_error',
+              detail: 'Managed image asset keys cannot be set directly; use the image upload endpoint.',
+            })
+          }
+          if ('title' in body) {
+            if (typeof body.title !== 'string' || !body.title.trim()) {
+              return sendJson(res, 422, { code: 'validation_error', detail: "Field 'title' cannot be null or empty." })
+            }
+            if (body.title.trim().length > 200) {
+              return sendJson(res, 422, { code: 'validation_error', detail: 'Title must be 200 characters or fewer.' })
+            }
+          }
+          let nextSlug = game.slug
+          if ('slug' in body) {
+            if (body.slug === null) {
+              return sendJson(res, 422, { code: 'validation_error', detail: "Field 'slug' cannot be null." })
+            }
+            const slugCheck = validateMockGameSlug(body.slug)
+            if (!slugCheck.value) {
+              return sendJson(res, 422, { code: 'validation_error', detail: slugCheck.error ?? 'Invalid slug.' })
+            }
+            if (store.coreGames.some((g) => g.id !== gameId && g.slug === slugCheck.value)) {
+              return sendJson(res, 409, {
+                code: 'conflict',
+                detail: `Game with slug '${slugCheck.value}' already exists.`,
+              })
+            }
+            nextSlug = slugCheck.value
+          }
+          if ('release_year' in body && body.release_year !== null) {
+            const year = Number(body.release_year)
+            if (!Number.isInteger(year) || year < 1950 || year > 2100) {
+              return sendJson(res, 422, { code: 'validation_error', detail: 'release_year must be an integer between 1950 and 2100.' })
+            }
+          }
+          let nextImageUrl = game.image_url
+          let nextImageAssetKey = game.image_asset_key
+          if ('image_url' in body) {
+            const urlCheck = validateMockGameImageUrl(body.image_url)
+            if (urlCheck.error) {
+              return sendJson(res, 422, { code: 'validation_error', detail: urlCheck.error })
+            }
+            nextImageUrl = urlCheck.value
+            if (nextImageUrl !== null) {
+              nextImageAssetKey = null
+            }
+          }
+          if ('image_asset_key' in body && body.image_asset_key === null) {
+            nextImageAssetKey = null
+          }
+
+          const oldKey = game.image_asset_key
+          if ('title' in body && typeof body.title === 'string') game.title = body.title.trim()
+          game.slug = nextSlug
+          if ('platform' in body) game.platform = typeof body.platform === 'string' ? body.platform.trim() || null : null
+          if ('genre' in body) game.genre = typeof body.genre === 'string' ? body.genre.trim() || null : null
+          if ('developer' in body) game.developer = typeof body.developer === 'string' ? body.developer.trim() || null : null
+          if ('release_year' in body) game.release_year = body.release_year === null ? null : Number(body.release_year)
+          if ('description' in body) game.description = typeof body.description === 'string' ? body.description.trim() || null : null
+          if ('default_tags' in body) {
+            game.default_tags = Array.isArray(body.default_tags)
+              ? body.default_tags.map((t) => String(t).trim()).filter(Boolean)
+              : null
+          }
+          game.image_url = nextImageUrl
+          game.image_asset_key = nextImageAssetKey
+          game.updated_at = new Date().toISOString()
+
+          if (oldKey && oldKey !== nextImageAssetKey) {
+            cleanupMockGameImageIfUnshared(oldKey)
+          }
+          return sendJson(res, 200, serializeMockGame(game))
+        }
+
+        if (method === 'DELETE') {
+          const projectCount = store.coreProjects.filter((p) => p.game_id === gameId).length
+          const recordingCount = store.coreRecordings.filter((r) => !r.is_deleted && r.game_id === gameId).length
+          if (projectCount > 0 || recordingCount > 0) {
+            return sendJson(res, 409, {
+              code: 'conflict',
+              detail: `Game '${game.title}' is referenced by ${projectCount} project(s) and ${recordingCount} recording(s) and cannot be deleted.`,
+            })
+          }
+          const oldKey = game.image_asset_key
+          const idx = store.coreGames.findIndex((g) => g.id === gameId)
+          if (idx >= 0) store.coreGames.splice(idx, 1)
+          cleanupMockGameImageIfUnshared(oldKey)
+          return sendJson(res, 204)
+        }
       }
 
       if (sub === '/storage-volumes' && method === 'GET') {

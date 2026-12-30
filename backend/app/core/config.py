@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     media_stream_chunk_size: int = Field(default=1024 * 1024, ge=65536, le=8 * 1024 * 1024)
     # Maximum single recording upload size in bytes (default 10 GiB).
     max_recording_upload_bytes: int = Field(default=10 * 1024 * 1024 * 1024, ge=1024)
+    # Maximum single game cover image upload size in bytes (default 5 MiB).
+    max_game_image_upload_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
 
     # Server-side YouTube Data API v3 & YouTube Analytics API integration (optional).
     # Leave blank when OAuth credentials are not configured; never expose secrets to clients.

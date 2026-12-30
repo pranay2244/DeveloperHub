@@ -17,7 +17,7 @@ from tests.conftest import make_alembic_config
 
 EXPECTED_PIPELINE_TABLES: set[str] = {"pipeline_links"}
 PREVIOUS_MIGRATION_HEAD = "0007_youtube_analytics"
-CURRENT_MIGRATION_HEAD = "0011_settings_and_credential_vault"
+CURRENT_MIGRATION_HEAD = "0012_game_catalogue_images"
 
 
 def test_pipeline_link_registered_on_shared_base_without_cross_module_fks(

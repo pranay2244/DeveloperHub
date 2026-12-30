@@ -137,9 +137,13 @@ async function buildApiError(response: Response): Promise<ApiError> {
 const inFlightGetRequests = new Map<string, Promise<unknown>>()
 
 async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData
+  const headers = isFormData
+    ? { ...init?.headers }
+    : { 'Content-Type': 'application/json', ...init?.headers }
   const response = await fetch(path, {
     ...init,
-    headers: { 'Content-Type': 'application/json', ...init?.headers },
+    headers,
   })
   if (!response.ok) {
     throw await buildApiError(response)

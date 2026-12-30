@@ -6,6 +6,7 @@ import {
   Eye,
   Film,
   FolderKanban,
+  Gamepad2,
   GitBranch,
   History,
   LayoutDashboard,
@@ -31,6 +32,7 @@ const GLOBAL_ITEMS: Array<{ page: GlobalPage; label: string; icon: typeof Layout
 
 const GAMECUT_ITEMS: Array<{ view: GameCutView; label: string; icon: typeof Film }> = [
   { view: 'dashboard', label: 'Dashboard', icon: Clapperboard },
+  { view: 'games', label: 'Games', icon: Gamepad2 },
   { view: 'recordings', label: 'Recordings', icon: Film },
   { view: 'vision-review', label: 'Vision Review', icon: Eye },
   { view: 'review-history', label: 'Review History', icon: History },

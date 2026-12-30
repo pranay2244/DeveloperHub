@@ -1,6 +1,7 @@
 import type {
   BackendDeliverable,
   BackendDeliverableHistoryEntry,
+  BackendGame,
   BackendProduction,
   BackendProductionJob,
   BackendProject,
@@ -664,4 +665,242 @@ export function adaptImportResponse(
       recording: item.recording ? adaptRecording(item.recording) : null,
     })),
   }
+}
+
+// ---------------------------------------------------------------------------
+// Games Catalogue helpers, validation, and payload builders
+// ---------------------------------------------------------------------------
+
+export const GAME_SLUG_PATTERN = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/
+
+export const ALLOWED_GAME_IMAGE_EXTENSIONS: readonly string[] = [
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.gif',
+]
+
+export const GAME_IMAGE_ACCEPT_ATTRIBUTE = ALLOWED_GAME_IMAGE_EXTENSIONS.join(',')
+export const MAX_GAME_IMAGE_BYTES = 5 * 1024 * 1024
+
+export interface GameWriteInput {
+  slug: string
+  title: string
+  platform?: string | null
+  genre?: string | null
+  developer?: string | null
+  release_year?: number | string | null
+  description?: string | null
+  default_tags?: string[] | null
+  image_url?: string | null
+}
+
+export interface GameUpdateInput {
+  slug?: string
+  title?: string
+  platform?: string | null
+  genre?: string | null
+  developer?: string | null
+  release_year?: number | string | null
+  description?: string | null
+  default_tags?: string[] | null
+  image_url?: string | null
+  image_asset_key?: null
+}
+
+export function slugifyGameTitle(title: string): string {
+  return title
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 120)
+    .replace(/-+$/g, '')
+}
+
+export function validateGameSlug(raw: string): string | null {
+  const cleaned = raw.trim().toLowerCase()
+  if (!cleaned) return 'Slug is required.'
+  if (cleaned.length > 120) return 'Slug must be 120 characters or fewer.'
+  if (!GAME_SLUG_PATTERN.test(cleaned)) {
+    return 'Use lowercase letters, numbers, hyphens, or underscores only (no spaces or slashes).'
+  }
+  return null
+}
+
+export function validateGameImageUrl(raw: string): string | null {
+  const cleaned = raw.trim()
+  if (!cleaned) return null
+  if (cleaned.length > 2048) return 'Image URL must be 2048 characters or fewer.'
+  if (/[\x00\r\n]/.test(cleaned)) return 'Image URL contains invalid characters.'
+  try {
+    const parsed = new URL(cleaned)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return 'Image URL must start with http:// or https://.'
+    }
+    if (!parsed.hostname) return 'Image URL must include a valid host.'
+    return null
+  } catch {
+    return 'Enter a valid http:// or https:// image URL.'
+  }
+}
+
+export function validateGameImageFile(
+  file: Pick<File, 'name' | 'type' | 'size'>,
+  maxBytes: number = MAX_GAME_IMAGE_BYTES,
+): string | null {
+  const name = file.name?.trim() ?? ''
+  if (!name) return 'Selected image file must have a filename.'
+  const dotIndex = name.lastIndexOf('.')
+  const ext = dotIndex >= 0 ? name.slice(dotIndex).toLowerCase() : ''
+  if (!ext || !ALLOWED_GAME_IMAGE_EXTENSIONS.includes(ext)) {
+    return `Unsupported image format (${ext || 'no extension'}). Allowed: ${ALLOWED_GAME_IMAGE_EXTENSIONS.join(', ')}.`
+  }
+  const normalizedType = (file.type ?? '').split(';', 1)[0].trim().toLowerCase()
+  const allowedMimes = new Set([
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'image/gif',
+    'application/octet-stream',
+    'binary/octet-stream',
+  ])
+  if (normalizedType && !allowedMimes.has(normalizedType)) {
+    return `Unsupported image MIME type (${normalizedType}). Choose a JPEG, PNG, WebP, or GIF image.`
+  }
+  if (!Number.isFinite(file.size) || file.size <= 0) {
+    return 'Selected image file is empty (0 bytes).'
+  }
+  if (file.size > maxBytes) {
+    return `Image exceeds maximum allowed size (${formatFileSizeBytes(maxBytes)}).`
+  }
+  return null
+}
+
+export function resolveGameImageUrl(game: BackendGame): string | null {
+  const hasManaged = Boolean(game.image_asset_key)
+  if (hasManaged) {
+    const base =
+      typeof game.resolved_image_url === 'string' && game.resolved_image_url.startsWith('/api/')
+        ? game.resolved_image_url
+        : `/api/gamecut/games/${game.id}/image`
+    const version = encodeURIComponent(game.image_asset_key ?? game.updated_at ?? '')
+    return version ? `${base}?v=${version}` : base
+  }
+  const candidate = (game.resolved_image_url ?? game.image_url ?? '').trim()
+  if (!candidate) return null
+  if (candidate.startsWith('/api/')) return candidate
+  return validateGameImageUrl(candidate) === null ? candidate : null
+}
+
+export function parseDefaultTagsInput(raw: string): string[] | null {
+  const seen = new Set<string>()
+  const tags: string[] = []
+  for (const part of raw.split(',')) {
+    const cleaned = part.trim()
+    if (!cleaned) continue
+    const key = cleaned.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    tags.push(cleaned)
+  }
+  return tags.length > 0 ? tags : null
+}
+
+export function formatDefaultTagsInput(tags?: string[] | null): string {
+  return Array.isArray(tags) ? tags.join(', ') : ''
+}
+
+function normalizeOptionalReleaseYear(raw: number | string | null | undefined): number | null {
+  if (raw === undefined || raw === null || raw === '') return null
+  const num = Number(raw)
+  if (!Number.isInteger(num)) {
+    throw new Error('Release year must be a whole number.')
+  }
+  if (num < 1950 || num > 2100) {
+    throw new Error('Release year must be between 1950 and 2100.')
+  }
+  return num
+}
+
+export function adaptGame(raw: BackendGame): BackendGame {
+  const imageUrl = typeof raw.image_url === 'string' ? raw.image_url.trim() || null : null
+  const imageAssetKey =
+    typeof raw.image_asset_key === 'string' ? raw.image_asset_key.trim() || null : null
+  const resolved = imageAssetKey
+    ? `/api/gamecut/games/${raw.id}/image`
+    : typeof raw.resolved_image_url === 'string' && raw.resolved_image_url.trim()
+      ? raw.resolved_image_url.trim()
+      : imageUrl
+  return {
+    ...raw,
+    image_url: imageUrl,
+    image_asset_key: imageAssetKey,
+    resolved_image_url: resolved,
+  }
+}
+
+export function toBackendGameCreatePayload(input: GameWriteInput): Record<string, unknown> {
+  const title = input.title.trim()
+  if (!title) throw new Error('Game title is required.')
+  const slug = input.slug.trim().toLowerCase()
+  const slugError = validateGameSlug(slug)
+  if (slugError) throw new Error(slugError)
+  const imageUrl = normalizeNullableText(input.image_url)
+  if (imageUrl) {
+    const urlError = validateGameImageUrl(imageUrl)
+    if (urlError) throw new Error(urlError)
+  }
+  return {
+    title,
+    slug,
+    platform: normalizeNullableText(input.platform),
+    genre: normalizeNullableText(input.genre),
+    developer: normalizeNullableText(input.developer),
+    release_year: normalizeOptionalReleaseYear(input.release_year),
+    description: normalizeNullableText(input.description),
+    default_tags: input.default_tags && input.default_tags.length > 0 ? input.default_tags : null,
+    image_url: imageUrl,
+  }
+}
+
+export function toBackendGameUpdatePayload(input: GameUpdateInput): Record<string, unknown> {
+  const payload: Record<string, unknown> = {}
+  if ('title' in input && input.title !== undefined) {
+    const title = input.title.trim()
+    if (!title) throw new Error('Game title is required.')
+    payload.title = title
+  }
+  if ('slug' in input && input.slug !== undefined) {
+    const slug = input.slug.trim().toLowerCase()
+    const slugError = validateGameSlug(slug)
+    if (slugError) throw new Error(slugError)
+    payload.slug = slug
+  }
+  if ('platform' in input) payload.platform = normalizeNullableText(input.platform)
+  if ('genre' in input) payload.genre = normalizeNullableText(input.genre)
+  if ('developer' in input) payload.developer = normalizeNullableText(input.developer)
+  if ('release_year' in input) {
+    payload.release_year = normalizeOptionalReleaseYear(input.release_year)
+  }
+  if ('description' in input) payload.description = normalizeNullableText(input.description)
+  if ('default_tags' in input) {
+    payload.default_tags =
+      input.default_tags && input.default_tags.length > 0 ? input.default_tags : null
+  }
+  if ('image_url' in input) {
+    const imageUrl = normalizeNullableText(input.image_url)
+    if (imageUrl) {
+      const urlError = validateGameImageUrl(imageUrl)
+      if (urlError) throw new Error(urlError)
+    }
+    payload.image_url = imageUrl
+  }
+  if ('image_asset_key' in input && input.image_asset_key === null) {
+    payload.image_asset_key = null
+  }
+  return payload
 }

@@ -89,6 +89,8 @@ export default function App() {
   const [recordingsLoading, setRecordingsLoading] = useState(false)
   const [recordingsUpdatedAt, setRecordingsUpdatedAt] = useState<string | null>(null)
   const [games, setGames] = useState<BackendGame[]>([])
+  const [gamesLoading, setGamesLoading] = useState(false)
+  const [gamesError, setGamesError] = useState('')
   const [projects, setProjects] = useState<Project[]>([])
   const [projectsError, setProjectsError] = useState('')
   const [projectsLoading, setProjectsLoading] = useState(false)
@@ -370,6 +372,7 @@ export default function App() {
   const refresh = useCallback(async () => {
     setIsRefreshing(true)
     setRecordingsLoading(true)
+    setGamesLoading(true)
     setProjectsLoading(true)
     setCodeAcademyLoading(true)
     setError('')
@@ -387,10 +390,15 @@ export default function App() {
       const gameTitleById = new Map<number, string>()
       if (gamesResult.status === 'fulfilled') {
         setGames(gamesResult.value)
+        setGamesError('')
         for (const game of gamesResult.value) {
           gameTitleById.set(game.id, game.title)
         }
+      } else {
+        const reason = gamesResult.reason
+        setGamesError(reason instanceof Error ? reason.message : 'Could not load GameCut games.')
       }
+      setGamesLoading(false)
 
       let projectsFailed = false
       try {
@@ -1121,6 +1129,8 @@ export default function App() {
           selectedDeliverableId={route.deliverableId}
           recordings={recordings}
           games={games}
+          gamesLoading={gamesLoading}
+          gamesError={gamesError}
           projects={projects}
           gameCutState={gameCutState}
           isMockMode={isGameCutMockMode}

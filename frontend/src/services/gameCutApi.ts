@@ -7,6 +7,7 @@ import {
 import {
   adaptDeliverable,
   adaptDeliverableHistoryEntry,
+  adaptGame,
   adaptImportResponse,
   adaptProduction,
   adaptProductionJob,
@@ -17,6 +18,8 @@ import {
   sortDeliverableHistory,
   toBackendDeliverableCreatePayload,
   toBackendDeliverableUpdatePayload,
+  toBackendGameCreatePayload,
+  toBackendGameUpdatePayload,
   toBackendProductionCreatePayload,
   toBackendProductionJobCreatePayload,
   toBackendProductionJobUpdatePayload,
@@ -25,6 +28,8 @@ import {
   toBackendProjectUpdatePayload,
   type DeliverableUpdateInput,
   type DeliverableWriteInput,
+  type GameUpdateInput,
+  type GameWriteInput,
   type ProductionCreateInput,
   type ProductionJobCreateInput,
   type ProductionJobUpdateInput,
@@ -199,9 +204,9 @@ export interface JobAttemptCreateInput {
  */
 export const gameCutApi = {
   // ---------------------------------------------------------------------------
-  // Games (used to derive real game_title values without fabrication)
+  // Games Catalogue
   // ---------------------------------------------------------------------------
-  listGames: (params: ListGamesParams = {}) => {
+  listGames: async (params: ListGamesParams = {}): Promise<PaginatedResponse<BackendGame>> => {
     const query = buildQuery({
       search: params.search?.trim(),
       platform: params.platform,
@@ -211,13 +216,53 @@ export const gameCutApi = {
       limit: params.limit ?? DEFAULT_PAGE_LIMIT,
       offset: params.offset ?? 0,
     })
-    return apiRequest<PaginatedResponse<BackendGame>>(gameCutPath(`/games${query}`))
+    const response = await apiRequest<PaginatedResponse<BackendGame>>(gameCutPath(`/games${query}`))
+    return {
+      ...response,
+      items: response.items.map(adaptGame),
+    }
   },
 
   listAllGames: (params: Omit<ListGamesParams, 'limit' | 'offset'> = {}) =>
     fetchAllPages((limit, offset) => gameCutApi.listGames({ ...params, limit, offset })),
 
-  getGame: (gameId: number) => apiRequest<BackendGame>(gameCutPath(`/games/${gameId}`)),
+  getGame: async (gameId: number): Promise<BackendGame> => {
+    const response = await apiRequest<BackendGame>(gameCutPath(`/games/${gameId}`))
+    return adaptGame(response)
+  },
+
+  createGame: async (input: GameWriteInput): Promise<BackendGame> => {
+    const response = await apiRequest<BackendGame>(gameCutPath('/games'), {
+      method: 'POST',
+      body: JSON.stringify(toBackendGameCreatePayload(input)),
+    })
+    return adaptGame(response)
+  },
+
+  updateGame: async (gameId: number, input: GameUpdateInput): Promise<BackendGame> => {
+    const response = await apiRequest<BackendGame>(gameCutPath(`/games/${gameId}`), {
+      method: 'PATCH',
+      body: JSON.stringify(toBackendGameUpdatePayload(input)),
+    })
+    return adaptGame(response)
+  },
+
+  uploadGameImage: async (gameId: number, file: File): Promise<BackendGame> => {
+    const formData = new FormData()
+    formData.append('file', file, file.name)
+    const response = await apiRequest<BackendGame>(gameCutPath(`/games/${gameId}/image`), {
+      method: 'POST',
+      body: formData,
+    })
+    return adaptGame(response)
+  },
+
+  deleteGameImage: async (gameId: number): Promise<BackendGame> => {
+    const response = await apiRequest<BackendGame>(gameCutPath(`/games/${gameId}/image`), {
+      method: 'DELETE',
+    })
+    return adaptGame(response)
+  },
 
   // ---------------------------------------------------------------------------
   // Recordings (read/detail only — no upload or filesystem scan endpoint)

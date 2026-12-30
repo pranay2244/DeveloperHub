@@ -4,6 +4,7 @@ export type ScopeFilter = 'all' | ServiceId
 export type GlobalPage = 'overview' | 'pipeline' | 'analytics' | 'calendar'
 export type GameCutView =
   | 'dashboard'
+  | 'games'
   | 'recordings'
   | 'projects'
   | 'vision-review'
@@ -233,6 +234,9 @@ export interface BackendGame {
   release_year: number | null
   description: string | null
   default_tags: string[] | null
+  image_url?: string | null
+  image_asset_key?: string | null
+  resolved_image_url?: string | null
   created_at: string
   updated_at: string
 }
