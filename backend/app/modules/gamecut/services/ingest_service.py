@@ -228,10 +228,14 @@ def resolve_storage_root(
     return root, volume
 
 
-def _compute_file_sha256_and_size(path: Path) -> tuple[str, int]:
+def _compute_file_sha256_and_size(path: Path, approved_root: Path) -> tuple[str, int]:
     digest = hashlib.sha256()
     total = 0
-    with path.open("rb") as handle:
+    root_path = os.path.realpath(os.fspath(approved_root))
+    resolved_path = os.path.realpath(os.fspath(path))
+    if not resolved_path.startswith(root_path + os.sep):
+        raise ValidationError("Path escapes the approved media storage directory.")
+    with open(resolved_path, "rb") as handle:
         while True:
             chunk = handle.read(_HASH_CHUNK_BYTES)
             if not chunk:
@@ -704,7 +708,7 @@ def import_recordings(
                 )
                 continue
 
-            sha256, file_size = _compute_file_sha256_and_size(resolved)
+            sha256, file_size = _compute_file_sha256_and_size(resolved, root)
             if file_size == 0:
                 raise ValidationError(f"File '{rel_posix}' is empty (0 bytes).")
 
