@@ -159,6 +159,17 @@ def _resolve_contained_path(
         raise ValidationError("A file path must identify an item inside the storage root.")
     return Path(resolved_path)
 
+def _is_within_root(
+    resolved_target: Path,
+    resolved_root: Path,
+    *,
+    allow_equal: bool = False,
+) -> bool:
+    """Retain the explicit resolved-Path containment predicate for approved-root checks."""
+    if allow_equal and resolved_target == resolved_root:
+        return True
+    return resolved_target.is_relative_to(resolved_root) and resolved_target != resolved_root
+
 
 def resolve_storage_root(
     db: Session,
