@@ -72,6 +72,17 @@ EXPECTED_ANALYTICS_TABLES: set[str] = {
 
 EXPECTED_PIPELINE_TABLES: set[str] = {"pipeline_links"}
 EXPECTED_YOUTUBE_UPLOAD_TABLES: set[str] = {"gamecut_youtube_uploads"}
+EXPECTED_SETTINGS_TABLES: set[str] = {
+    "settings_app_settings",
+    "settings_vault_credentials",
+    "settings_vault_audit_events",
+    "settings_integration_connections",
+    "settings_oauth_authorization_flows",
+    "settings_ai_providers",
+    "settings_ai_task_routes",
+    "settings_auth_config",
+    "settings_sessions",
+}
 
 EXPECTED_PRE_CALENDAR_TABLES: set[str] = EXPECTED_GAMECUT_TABLES | EXPECTED_CODEACADEMY_TABLES
 ALL_EXPECTED_TABLES: set[str] = (
@@ -81,8 +92,9 @@ ALL_EXPECTED_TABLES: set[str] = (
     | EXPECTED_ANALYTICS_TABLES
     | EXPECTED_PIPELINE_TABLES
     | EXPECTED_YOUTUBE_UPLOAD_TABLES
+    | EXPECTED_SETTINGS_TABLES
 )
-CURRENT_MIGRATION_HEAD = "0010_youtube_video_analytics"
+CURRENT_MIGRATION_HEAD = "0011_settings_and_credential_vault"
 
 
 def _base_event_kwargs(**overrides: object) -> dict[str, object]:
@@ -142,6 +154,7 @@ def test_alembic_upgrade_downgrade_and_reupgrade(
         assert EXPECTED_ANALYTICS_TABLES.isdisjoint(tables_after_down)
         assert EXPECTED_PIPELINE_TABLES.isdisjoint(tables_after_down)
         assert EXPECTED_YOUTUBE_UPLOAD_TABLES.isdisjoint(tables_after_down)
+        assert EXPECTED_SETTINGS_TABLES.isdisjoint(tables_after_down)
         assert tables_after_down == EXPECTED_PRE_CALENDAR_TABLES | {"alembic_version"}
     finally:
         engine.dispose()

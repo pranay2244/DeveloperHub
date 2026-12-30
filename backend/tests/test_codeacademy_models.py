@@ -79,6 +79,17 @@ EXPECTED_ANALYTICS_TABLES: set[str] = {
 
 EXPECTED_PIPELINE_TABLES: set[str] = {"pipeline_links"}
 EXPECTED_YOUTUBE_UPLOAD_TABLES: set[str] = {"gamecut_youtube_uploads"}
+EXPECTED_SETTINGS_TABLES: set[str] = {
+    "settings_app_settings",
+    "settings_vault_credentials",
+    "settings_vault_audit_events",
+    "settings_integration_connections",
+    "settings_oauth_authorization_flows",
+    "settings_ai_providers",
+    "settings_ai_task_routes",
+    "settings_auth_config",
+    "settings_sessions",
+}
 
 ALL_EXPECTED_TABLES: set[str] = (
     EXPECTED_GAMECUT_TABLES
@@ -88,8 +99,9 @@ ALL_EXPECTED_TABLES: set[str] = (
     | EXPECTED_ANALYTICS_TABLES
     | EXPECTED_PIPELINE_TABLES
     | EXPECTED_YOUTUBE_UPLOAD_TABLES
+    | EXPECTED_SETTINGS_TABLES
 )
-CURRENT_MIGRATION_HEAD = "0010_youtube_video_analytics"
+CURRENT_MIGRATION_HEAD = "0011_settings_and_credential_vault"
 
 
 def test_all_codeacademy_tables_registered_on_shared_base() -> None:
@@ -131,6 +143,7 @@ def test_alembic_downgrade_to_phase4_and_reupgrade(
         assert EXPECTED_ANALYTICS_TABLES.isdisjoint(tables_after_down)
         assert EXPECTED_PIPELINE_TABLES.isdisjoint(tables_after_down)
         assert EXPECTED_YOUTUBE_UPLOAD_TABLES.isdisjoint(tables_after_down)
+        assert EXPECTED_SETTINGS_TABLES.isdisjoint(tables_after_down)
     finally:
         engine.dispose()
 

@@ -32,7 +32,7 @@ from app.modules.shared.analytics.services.youtube_client import YouTubeValidati
 from tests.conftest import make_alembic_config
 
 PREVIOUS_MIGRATION_HEAD = "0008_pipeline_links"
-CURRENT_MIGRATION_HEAD = "0010_youtube_video_analytics"
+CURRENT_MIGRATION_HEAD = "0011_settings_and_credential_vault"
 
 SAMPLE_SHA256 = "a" * 64
 SAMPLE_SESSION_URI = (
@@ -220,6 +220,15 @@ def test_alembic_0009_upgrade_downgrade_and_reupgrade(
             "gamecut_youtube_uploads",
             "analytics_youtube_video_cache",
             "analytics_youtube_video_snapshots",
+            "settings_app_settings",
+            "settings_vault_credentials",
+            "settings_vault_audit_events",
+            "settings_integration_connections",
+            "settings_oauth_authorization_flows",
+            "settings_ai_providers",
+            "settings_ai_task_routes",
+            "settings_auth_config",
+            "settings_sessions",
         }
     finally:
         engine.dispose()

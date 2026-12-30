@@ -16,10 +16,13 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.db.base import Base
+from app.modules.shared.settings.models.integrations import IntegrationConnection
+from app.modules.shared.settings.models.vault import VaultCredential
 
 if TYPE_CHECKING:
     from app.modules.gamecut.models.publishing import YouTubeUpload
@@ -46,6 +49,13 @@ class YouTubeChannel(Base):
             "service_scope IN ('gamecut', 'codeacademy', 'shared')",
             name="service_scope_valid",
         ),
+        Index(
+            "uq_analytics_yt_channels_default_per_scope",
+            "service_scope",
+            unique=True,
+            sqlite_where=text("is_default = 1"),
+            postgresql_where=text("is_default = true"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -56,6 +66,24 @@ class YouTubeChannel(Base):
     )
     channel_title: Mapped[str | None] = mapped_column(String(200), nullable=True)
     custom_url: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    connection_id: Mapped[int | None] = mapped_column(
+        ForeignKey("settings_integration_connections.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
+    )
+    refresh_token_cred_id: Mapped[int | None] = mapped_column(
+        ForeignKey("settings_vault_credentials.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
+    )
+    display_label: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    scopes: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    last_health_check_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    publishing_allowed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -67,6 +95,14 @@ class YouTubeChannel(Base):
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
 
+    connection: Mapped[IntegrationConnection | None] = relationship(
+        "IntegrationConnection",
+        back_populates="youtube_channels",
+    )
+    refresh_token_credential: Mapped[VaultCredential | None] = relationship(
+        "VaultCredential",
+        foreign_keys=[refresh_token_cred_id],
+    )
     cache_entries: Mapped[list[YouTubeAnalyticsCache]] = relationship(
         "YouTubeAnalyticsCache",
         back_populates="channel",

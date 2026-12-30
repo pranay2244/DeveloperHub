@@ -111,6 +111,21 @@ class Settings(BaseSettings):
     # {"k1": "<base64url-32-bytes>", "k2": "<base64url-32-bytes>"}
     vault_master_keys_json: str = ""
 
+    # Settings Centre admin authentication & request security guard configuration.
+    # Leave blank in local development to use the one-time first-run setup flow.
+    # When set, SETTINGS_ADMIN_PASSPHRASE overrides any passphrase hash stored in SQLite.
+    settings_admin_passphrase: str = ""
+    # Comma-separated or JSON array of exact allowed Host header values (host:port or host).
+    settings_allowed_hosts: str = ""
+    # Comma-separated or JSON array of exact allowed browser Origins for Settings mutations.
+    settings_allowed_origins: str = ""
+    settings_session_cookie_name: str = "dhub_settings_session"
+    # Set true when HTTPS is terminated by a trusted reverse proxy in front of the backend.
+    settings_tls_proxy_enabled: bool = False
+    settings_min_passphrase_length: int = Field(default=12, ge=8, le=128)
+    settings_lockout_max_attempts: int = Field(default=5, ge=1, le=50)
+    settings_lockout_seconds: int = Field(default=300, ge=10, le=86400)
+
     @property
     def effective_ai_provider(self) -> str:
         return self.ai_provider.strip().lower()
@@ -144,6 +159,39 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return _parse_list_setting(self.cors_origins)
+
+    @property
+    def effective_settings_allowed_hosts(self) -> frozenset[str]:
+        configured = _parse_list_setting(self.settings_allowed_hosts)
+        if configured:
+            return frozenset(entry.strip().lower() for entry in configured if entry.strip())
+        normalized_host = self.host.strip().lower()
+        hosts: set[str] = set()
+        if normalized_host:
+            host_fmt = f"[{normalized_host}]" if ":" in normalized_host and not normalized_host.startswith("[") else normalized_host
+            hosts.add(f"{host_fmt}:{self.port}")
+            if self.port in (80, 443):
+                hosts.add(host_fmt)
+        if self.app_env in ("development", "test"):
+            hosts.add(f"127.0.0.1:{self.port}")
+            hosts.add(f"localhost:{self.port}")
+        if self.app_env == "test":
+            hosts.add("testserver")
+        return frozenset(hosts)
+
+    @property
+    def effective_settings_allowed_origins(self) -> frozenset[str]:
+        configured = _parse_list_setting(self.settings_allowed_origins)
+        if configured:
+            return frozenset(entry.strip().rstrip("/").lower() for entry in configured if entry.strip())
+        origins = {
+            origin.strip().rstrip("/").lower()
+            for origin in self.cors_origin_list
+            if origin.strip()
+        }
+        if self.app_env == "test":
+            origins.add("http://testserver")
+        return frozenset(origins)
 
     @property
     def effective_vision_review_data_dir(self) -> Path:

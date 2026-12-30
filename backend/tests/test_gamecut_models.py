@@ -77,10 +77,19 @@ EXPECTED_OTHER_MODULE_TABLES: set[str] = {
     "analytics_youtube_video_cache",
     "analytics_youtube_video_snapshots",
     "pipeline_links",
+    "settings_app_settings",
+    "settings_vault_credentials",
+    "settings_vault_audit_events",
+    "settings_integration_connections",
+    "settings_oauth_authorization_flows",
+    "settings_ai_providers",
+    "settings_ai_task_routes",
+    "settings_auth_config",
+    "settings_sessions",
 }
 
 ALL_EXPECTED_TABLES: set[str] = EXPECTED_GAMECUT_TABLES | EXPECTED_OTHER_MODULE_TABLES
-CURRENT_MIGRATION_HEAD = "0010_youtube_video_analytics"
+CURRENT_MIGRATION_HEAD = "0011_settings_and_credential_vault"
 
 
 def test_all_gamecut_tables_registered_on_shared_base() -> None:

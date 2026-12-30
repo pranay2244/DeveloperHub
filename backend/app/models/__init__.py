@@ -53,6 +53,17 @@ from app.modules.shared.analytics.models import (
     YouTubeVideoAnalyticsCache,
     YouTubeVideoDailySnapshot,
 )
+from app.modules.shared.settings.models import (
+    AIProvider,
+    AITaskRoute,
+    AppSetting,
+    IntegrationConnection,
+    OAuthAuthorizationFlow,
+    SettingsAuthConfig,
+    SettingsSession,
+    VaultAuditEvent,
+    VaultCredential,
+)
 
 __all__ = [
     "Base",
@@ -102,4 +113,14 @@ __all__ = [
     "YouTubeVideoDailySnapshot",
     # Pipeline Orchestration
     "PipelineLink",
+    # Shared Settings & Credential Vault
+    "AppSetting",
+    "VaultCredential",
+    "VaultAuditEvent",
+    "IntegrationConnection",
+    "OAuthAuthorizationFlow",
+    "AIProvider",
+    "AITaskRoute",
+    "SettingsAuthConfig",
+    "SettingsSession",
 ]
