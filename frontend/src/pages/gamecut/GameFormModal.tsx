@@ -7,6 +7,7 @@ import {
   MAX_GAME_IMAGE_BYTES,
   formatDefaultTagsInput,
   formatFileSizeBytes,
+  normalizeSafeHttpImageUrl,
   parseDefaultTagsInput,
   resolveGameImageUrl,
   slugifyGameTitle,
@@ -18,6 +19,32 @@ import { gameCutApi } from '../../services/gameCutApi'
 import type { BackendGame } from '../../types/domain'
 
 type ImageMode = 'keep' | 'url' | 'upload' | 'remove'
+
+function toSafePreviewImgSrc(
+  imageMode: ImageMode,
+  externalImageUrl: string,
+  filePreviewUrl: string | null,
+  existingImageUrl: string | null,
+): string | null {
+  if (imageMode === 'remove') return null
+  if (imageMode === 'upload') {
+    if (!filePreviewUrl || !filePreviewUrl.startsWith('blob:')) return null
+    try {
+      const parsed = new URL(filePreviewUrl)
+      return parsed.protocol === 'blob:' ? parsed.href : null
+    } catch {
+      return null
+    }
+  }
+  if (imageMode === 'url') {
+    return normalizeSafeHttpImageUrl(externalImageUrl)
+  }
+  if (!existingImageUrl) return null
+  if (/^\/api\/gamecut\/games\/\d+\/image(?:\?v=[a-zA-Z0-9._%-]+)?$/.test(existingImageUrl)) {
+    return existingImageUrl
+  }
+  return normalizeSafeHttpImageUrl(existingImageUrl)
+}
 
 function formatGameError(err: unknown): string {
   if (err instanceof ApiError) {
@@ -109,15 +136,10 @@ export function GameFormModal({
     return ''
   }, [releaseYear])
 
-  const activePreviewUrl = useMemo(() => {
-    if (imageMode === 'upload') return filePreviewUrl
-    if (imageMode === 'url') {
-      const cleaned = externalImageUrl.trim()
-      return cleaned && !urlValidationError ? cleaned : null
-    }
-    if (imageMode === 'remove') return null
-    return existingImageUrl
-  }, [imageMode, filePreviewUrl, externalImageUrl, urlValidationError, existingImageUrl])
+  const activePreviewUrl = useMemo(
+    () => toSafePreviewImgSrc(imageMode, externalImageUrl, filePreviewUrl, existingImageUrl),
+    [imageMode, externalImageUrl, filePreviewUrl, existingImageUrl],
+  )
 
   const handleTitleChange = (nextTitle: string) => {
     setTitle(nextTitle)
@@ -458,6 +480,7 @@ export function GameFormModal({
                   src={activePreviewUrl}
                   alt={title ? `${title} cover preview` : 'Game cover preview'}
                   className="gc-image-preview"
+                  referrerPolicy="no-referrer"
                 />
               ) : (
                 <div className="gc-image-placeholder">

@@ -780,20 +780,41 @@ export function validateGameImageFile(
   return null
 }
 
+const SAFE_GAME_IMAGE_API_PATH_RE = /^\/api\/gamecut\/games\/\d+\/image(?:\?v=[a-zA-Z0-9._%-]+)?$/
+
+export function normalizeSafeHttpImageUrl(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null
+  const cleaned = raw.trim()
+  if (!cleaned || cleaned.length > 2048 || /[\x00-\x1f\x7f]/.test(cleaned)) return null
+  try {
+    const parsed = new URL(cleaned)
+    const scheme =
+      parsed.protocol === 'https:' ? 'https:' : parsed.protocol === 'http:' ? 'http:' : null
+    if (!scheme || !parsed.host) {
+      return null
+    }
+    return `${scheme}//${parsed.host}${parsed.pathname}${parsed.search}${parsed.hash}`
+  } catch {
+    return null
+  }
+}
+
 export function resolveGameImageUrl(game: BackendGame): string | null {
   const hasManaged = Boolean(game.image_asset_key)
   if (hasManaged) {
+    const fallbackBase = `/api/gamecut/games/${game.id}/image`
     const base =
-      typeof game.resolved_image_url === 'string' && game.resolved_image_url.startsWith('/api/')
-        ? game.resolved_image_url
-        : `/api/gamecut/games/${game.id}/image`
+      typeof game.resolved_image_url === 'string' &&
+      SAFE_GAME_IMAGE_API_PATH_RE.test(game.resolved_image_url)
+        ? game.resolved_image_url.split('?', 1)[0]
+        : fallbackBase
     const version = encodeURIComponent(game.image_asset_key ?? game.updated_at ?? '')
     return version ? `${base}?v=${version}` : base
   }
   const candidate = (game.resolved_image_url ?? game.image_url ?? '').trim()
   if (!candidate) return null
-  if (candidate.startsWith('/api/')) return candidate
-  return validateGameImageUrl(candidate) === null ? candidate : null
+  if (SAFE_GAME_IMAGE_API_PATH_RE.test(candidate)) return candidate
+  return normalizeSafeHttpImageUrl(candidate)
 }
 
 export function parseDefaultTagsInput(raw: string): string[] | null {

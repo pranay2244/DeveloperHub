@@ -3,6 +3,7 @@ import test from 'node:test'
 import { createMockApiHandler } from './mockApiPlugin.ts'
 import {
   formatDefaultTagsInput,
+  normalizeSafeHttpImageUrl,
   parseDefaultTagsInput,
   resolveGameImageUrl,
   slugifyGameTitle,
@@ -172,6 +173,35 @@ test('slugifyGameTitle, validateGameSlug, image URL/file validators, and tag hel
       updated_at: '2026-01-01T00:00:00Z',
     }),
     `/api/gamecut/games/7/image?v=${'a'.repeat(32)}.png`,
+  )
+
+  assert.equal(
+    normalizeSafeHttpImageUrl('https://cdn.example.com/cover.png?size=large'),
+    'https://cdn.example.com/cover.png?size=large',
+  )
+  assert.equal(normalizeSafeHttpImageUrl('javascript:alert(1)'), null)
+  assert.equal(normalizeSafeHttpImageUrl('data:image/svg+xml,<svg/>'), null)
+  assert.equal(normalizeSafeHttpImageUrl('file:///etc/passwd'), null)
+  assert.equal(normalizeSafeHttpImageUrl('https://cdn.example.com/a\nb.png'), null)
+
+  assert.equal(
+    resolveGameImageUrl({
+      id: 9,
+      slug: 'unsafe',
+      title: 'Unsafe',
+      platform: null,
+      genre: null,
+      developer: null,
+      release_year: null,
+      description: null,
+      default_tags: null,
+      image_url: 'javascript:alert(1)',
+      image_asset_key: null,
+      resolved_image_url: '/api/other/../../etc/passwd',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    }),
+    null,
   )
 })
 
