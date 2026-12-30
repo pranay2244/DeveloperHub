@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import UploadFile
+from werkzeug.utils import secure_filename
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -56,7 +57,6 @@ ALLOWED_VIDEO_EXTENSIONS: tuple[str, ...] = (
     ".mpeg",
 )
 _ALLOWED_EXT_SET = frozenset(ALLOWED_VIDEO_EXTENSIONS)
-_FILENAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _ALLOWED_GENERIC_CONTENT_TYPES = frozenset({"", "application/octet-stream", "binary/octet-stream"})
 _HDR_TRANSFERS = frozenset({"smpte2084", "arib-std-b67"})
 _MAX_SCAN_LIMIT = 500
@@ -79,6 +79,22 @@ def validate_relative_path(raw_path: str, *, allow_empty: bool = False) -> Path:
     if candidate.is_absolute() or ".." in candidate.parts:
         raise ValidationError("Absolute paths and parent directory traversal are not allowed.")
     return candidate
+
+
+def sanitize_relative_path(raw_path: str, *, allow_empty: bool = False) -> Path:
+    """Validate and sanitise each path component before filesystem use."""
+    validated = validate_relative_path(raw_path, allow_empty=allow_empty)
+    if validated == Path("."):
+        return validated
+
+    safe_parts: list[str] = []
+    for part in validated.parts:
+        safe_part = secure_filename(part)
+        if not safe_part or safe_part != part or safe_part in {".", ".."}:
+            raise ValidationError("Relative path contains an unsafe component.")
+        safe_parts.append(safe_part)
+
+    return Path(*safe_parts)
 
 
 def validate_video_extension(filename: str) -> str:
@@ -116,7 +132,7 @@ def sanitize_upload_filename(raw_filename: str | None) -> str:
         raise ValidationError("Invalid upload filename.")
     ext = validate_video_extension(basename)
     raw_stem = basename[: -len(ext)]
-    safe_stem = _FILENAME_SAFE_RE.sub("_", raw_stem).strip("._-")
+    safe_stem = secure_filename(raw_stem)
     if not safe_stem:
         safe_stem = "recording"
     max_stem_len = max(1, 200 - len(ext))
@@ -486,7 +502,7 @@ def list_storage_files(
     effective_volume_id = volume.id if volume is not None else None
     volume_name = volume.name if volume is not None else "Default media storage"
 
-    rel_dir = validate_relative_path(subpath or "", allow_empty=True)
+    rel_dir = sanitize_relative_path(subpath or "", allow_empty=True)
     scan_dir = (root / rel_dir).resolve(strict=False)
     if not _is_within_root(scan_dir, root, allow_equal=True):
         raise ValidationError("Requested subpath escapes the approved media storage directory.")
@@ -615,7 +631,7 @@ def import_recordings(
     for raw_rel in payload.relative_paths:
         fallback_name = raw_rel.strip().replace("\\", "/").rsplit("/", 1)[-1] or raw_rel
         try:
-            rel_obj = validate_relative_path(raw_rel)
+            rel_obj = sanitize_relative_path(raw_rel)
             rel_posix = rel_obj.as_posix()
             if rel_posix in seen_in_batch:
                 skipped_count += 1
@@ -778,7 +794,7 @@ async def upload_recording(
     )
     effective_volume_id = volume.id if volume is not None else None
 
-    rel_subdir = validate_relative_path(subdir or "", allow_empty=True)
+    rel_subdir = sanitize_relative_path(subdir or "", allow_empty=True)
     target_dir = (root / rel_subdir).resolve(strict=False)
     if not _is_within_root(target_dir, root, allow_equal=True):
         raise ValidationError("Upload destination folder escapes approved media storage.")

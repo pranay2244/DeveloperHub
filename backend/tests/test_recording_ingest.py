@@ -74,6 +74,43 @@ def test_list_storage_files_filters_and_flags_imported(
     assert traversal.status_code == 422, traversal.text
 
 
+def test_storage_paths_reject_unsafe_components_but_allow_nested_paths(
+    client: TestClient,
+    test_media_root: Path,
+) -> None:
+    nested = test_media_root / "2026" / "boss_run.mkv"
+    nested.parent.mkdir(parents=True)
+    nested.write_bytes(b"valid nested video")
+
+    valid_listing = client.get(
+        "/api/gamecut/recordings/storage-files",
+        params={"subpath": "2026"},
+    )
+    assert valid_listing.status_code == 200, valid_listing.text
+    assert valid_listing.json()["items"][0]["relative_path"] == "2026/boss_run.mkv"
+
+    unsafe_listing = client.get(
+        "/api/gamecut/recordings/storage-files",
+        params={"subpath": "unsafe folder"},
+    )
+    assert unsafe_listing.status_code == 422, unsafe_listing.text
+
+    unsafe_import = client.post(
+        "/api/gamecut/recordings/import",
+        json={"relative_paths": ["unsafe folder/clip.mp4"], "probe_metadata": False},
+    )
+    assert unsafe_import.status_code == 200, unsafe_import.text
+    assert unsafe_import.json()["error_count"] == 1
+
+    unsafe_upload = client.post(
+        "/api/gamecut/recordings/upload",
+        files={"file": ("clip.mp4", b"valid-video-bytes", "video/mp4")},
+        data={"subdir": "unsafe folder", "probe_metadata": "false"},
+    )
+    assert unsafe_upload.status_code == 422, unsafe_upload.text
+    assert not (test_media_root / "unsafe folder").exists()
+
+
 def test_import_recordings_persists_metadata_and_skips_duplicates(
     client: TestClient,
     test_media_root: Path,
