@@ -217,10 +217,13 @@ def test_first_run_setup_duplicate_prevention_login_cookie_flags_and_logout(
         assert logout_resp.json()["revocation_reason"] == "manual_logout"
 
         # Replaying the revoked raw session cookie is rejected with 401.
-        replay = test_client.get(
-            "/api/settings/auth/session",
-            cookies={test_settings.settings_session_cookie_name: raw_cookie},
+        test_client.cookies.set(
+            test_settings.settings_session_cookie_name,
+            raw_cookie,
+            domain="testserver",
+            path="/api/settings",
         )
+        replay = test_client.get("/api/settings/auth/session")
         assert replay.status_code == 401
         _assert_security_headers(replay)
 
@@ -515,13 +518,13 @@ def test_unauthenticated_and_future_protected_settings_routes(
             ).status_code
             == 401
         )
-        assert (
-            test_client.get(
-                "/api/settings/auth/session",
-                cookies={test_settings.settings_session_cookie_name: "bogus-session-token"},
-            ).status_code
-            == 401
+        test_client.cookies.set(
+            test_settings.settings_session_cookie_name,
+            "bogus-session-token",
+            domain="testserver",
+            path="/api/settings",
         )
+        assert test_client.get("/api/settings/auth/session").status_code == 401
 
         # Existing non-Settings API routes remain unaffected.
         health = test_client.get("/api/health")
