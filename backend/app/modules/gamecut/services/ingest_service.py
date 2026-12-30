@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat as stat_module
 import subprocess
-import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,6 +63,52 @@ _HDR_TRANSFERS = frozenset({"smpte2084", "arib-std-b67"})
 _MAX_SCAN_LIMIT = 500
 _HASH_CHUNK_BYTES = 1024 * 1024
 _FFPROBE_TIMEOUT_SECONDS = 15
+_DIRECTORY_OPEN_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
+_FILE_READ_OPEN_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
+
+
+def _open_directory_chain(
+    parent_fd: int,
+    components: tuple[str, ...] | list[str],
+    *,
+    create: bool = False,
+) -> int:
+    """Open a child directory chain relative to a trusted directory descriptor."""
+    current_fd = os.dup(parent_fd)
+    try:
+        for component in components:
+            if create:
+                try:
+                    os.mkdir(component, mode=0o755, dir_fd=current_fd)
+                except FileExistsError:
+                    pass
+
+            try:
+                next_fd = os.open(component, _DIRECTORY_OPEN_FLAGS, dir_fd=current_fd)
+            except OSError as exc:
+                if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+                    raise ValidationError(
+                        "Storage paths must not contain symbolic links or non-directory components."
+                    ) from exc
+                raise
+
+            os.close(current_fd)
+            current_fd = next_fd
+
+        return current_fd
+    except Exception:
+        os.close(current_fd)
+        raise
 
 
 def validate_relative_path(raw_path: str, *, allow_empty: bool = False) -> Path:
@@ -523,7 +570,7 @@ def list_storage_files(
     subpath: str | None = None,
     limit: int = 200,
 ) -> StorageFileListResponse:
-    """List video files currently present inside an approved media storage root."""
+    """List video files using directory descriptors confined to the approved root."""
     capped_limit = max(1, min(limit, _MAX_SCAN_LIMIT))
     root, volume = resolve_storage_root(
         db,
@@ -535,18 +582,21 @@ def list_storage_files(
     volume_name = volume.name if volume is not None else "Default media storage"
 
     rel_dir = sanitize_relative_path(subpath or "", allow_empty=True)
-    root_path = os.path.realpath(os.fspath(root))
-    scan_candidate = os.path.realpath(os.path.join(root_path, rel_dir.as_posix()))
-    if scan_candidate == root_path:
-        scan_dir = Path(scan_candidate)
-    elif scan_candidate.startswith(root_path + os.sep):
-        scan_dir = Path(scan_candidate)
-    else:
-        raise ValidationError("Path escapes the approved media storage directory.")
-    if not scan_dir.exists() or not scan_dir.is_dir():
-        raise NotFoundError(f"Storage directory '{rel_dir.as_posix()}' was not found.")
+    rel_parts = () if rel_dir == Path(".") else tuple(rel_dir.parts)
 
-    # Index already-imported recordings for this volume (and NULL volume) for O(1) lookup.
+    try:
+        root_fd = os.open(root, _DIRECTORY_OPEN_FLAGS)
+        try:
+            scan_fd = _open_directory_chain(root_fd, rel_parts)
+        finally:
+            os.close(root_fd)
+    except FileNotFoundError as exc:
+        raise NotFoundError(f"Storage directory '{rel_dir.as_posix()}' was not found.") from exc
+    except ValidationError:
+        raise
+    except OSError as exc:
+        raise NotFoundError(f"Storage directory '{rel_dir.as_posix()}' was not found.") from exc
+
     existing_stmt = select(Recording.id, Recording.relative_path).where(Recording.is_deleted.is_(False))
     if effective_volume_id is None:
         existing_stmt = existing_stmt.where(Recording.storage_volume_id.is_(None))
@@ -556,75 +606,97 @@ def list_storage_files(
 
     discovered: list[StorageMediaFileResponse] = []
     truncated = False
+    # Each stack entry owns its directory descriptor until it is scanned.
+    stack: list[tuple[int, tuple[str, ...]]] = [(scan_fd, rel_parts)]
 
-    # Traverse entries in deterministic POSIX relative_path lexicographical order
-    # (sorting directory names with a trailing '/' matches full relative_path sorting
-    # while keeping traversal bounded by capped_limit).
-    stack: list[tuple[bool, Path, bool]] = [(True, scan_dir, False)]
-    while stack:
-        is_dir, full_path, is_symlink = stack.pop()
-        if is_dir:
+    try:
+        while stack:
+            directory_fd, parent_parts = stack.pop()
+            should_stop = False
             try:
-                with os.scandir(full_path) as it:
-                    entries: list[tuple[str, bool, Path, bool]] = []
-                    for entry in it:
-                        name = entry.name
-                        if name.startswith("."):
-                            continue
-                        try:
-                            entry_is_symlink = entry.is_symlink()
-                            entry_is_dir = (
-                                False if entry_is_symlink else entry.is_dir(follow_symlinks=False)
-                            )
-                        except OSError:
-                            continue
-                        sort_key = f"{name}/" if entry_is_dir else name
-                        entries.append((sort_key, entry_is_dir, Path(entry.path), entry_is_symlink))
-            except OSError:
-                continue
-            # Push in reverse sorted order so the smallest key is popped next.
-            entries.sort(key=lambda item: item[0], reverse=True)
-            for _sort_key, entry_is_dir, entry_path, entry_is_symlink in entries:
-                stack.append((entry_is_dir, entry_path, entry_is_symlink))
-            continue
+                try:
+                    with os.scandir(directory_fd) as iterator:
+                        entries: list[tuple[str, bool]] = []
+                        for entry in iterator:
+                            name = entry.name
+                            if name.startswith("."):
+                                continue
+                            try:
+                                is_directory = entry.is_dir(follow_symlinks=False)
+                            except OSError:
+                                continue
+                            entries.append((name, is_directory))
+                except OSError:
+                    continue
 
-        fname = full_path.name
-        if fname.endswith(".part") or fname.endswith(".tmp"):
-            continue
-        ext = full_path.suffix.lower()
-        if ext not in _ALLOWED_EXT_SET:
-            continue
-        # Resolve regular entries and symlinks, then enforce containment
-        # before stat. Symlinks pointing outside the approved root are skipped.
-        try:
-            resolved_entry = os.path.realpath(os.fspath(full_path))
-        except OSError:
-            continue
-        root_path = os.path.realpath(os.fspath(root))
-        if not resolved_entry.startswith(root_path + os.sep):
-            continue
-        target_path = Path(resolved_entry)
-        try:
-            stat = target_path.stat()
-        except OSError:
-            continue
-        if len(discovered) >= capped_limit:
-            truncated = True
-            break
-        rel_posix = full_path.relative_to(root).as_posix()
-        existing_id = existing_by_path.get(rel_posix)
-        discovered.append(
-            StorageMediaFileResponse(
-                relative_path=rel_posix,
-                filename=fname,
-                extension=ext,
-                file_size_bytes=stat.st_size,
-                modified_at=datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc),
-                storage_volume_id=effective_volume_id,
-                already_imported=existing_id is not None,
-                existing_recording_id=existing_id,
-            )
-        )
+                entries.sort(
+                    key=lambda item: f"{item[0]}/" if item[1] else item[0],
+                    reverse=True,
+                )
+                for name, is_directory in entries:
+                    if is_directory:
+                        try:
+                            child_fd = os.open(name, _DIRECTORY_OPEN_FLAGS, dir_fd=directory_fd)
+                        except OSError:
+                            # This also rejects a directory replaced by a symbolic link.
+                            continue
+                        stack.append((child_fd, parent_parts + (name,)))
+                        continue
+
+                    if name.endswith(".part") or name.endswith(".tmp"):
+                        continue
+                    extension = Path(name).suffix.lower()
+                    if extension not in _ALLOWED_EXT_SET:
+                        continue
+
+                    try:
+                        file_fd = os.open(name, _FILE_READ_OPEN_FLAGS, dir_fd=directory_fd)
+                    except OSError:
+                        # O_NOFOLLOW prevents a symlink from being followed if an entry changes.
+                        continue
+                    try:
+                        file_stat = os.fstat(file_fd)
+                    except OSError:
+                        continue
+                    finally:
+                        os.close(file_fd)
+
+                    if not stat_module.S_ISREG(file_stat.st_mode):
+                        continue
+                    if len(discovered) >= capped_limit:
+                        truncated = True
+                        should_stop = True
+                        break
+
+                    relative_parts = parent_parts + (name,)
+                    relative_path = Path(*relative_parts).as_posix()
+                    existing_id = existing_by_path.get(relative_path)
+                    discovered.append(
+                        StorageMediaFileResponse(
+                            relative_path=relative_path,
+                            filename=name,
+                            extension=extension,
+                            file_size_bytes=file_stat.st_size,
+                            modified_at=datetime.fromtimestamp(
+                                file_stat.st_mtime,
+                                tz=timezone.utc,
+                            ),
+                            storage_volume_id=effective_volume_id,
+                            already_imported=existing_id is not None,
+                            existing_recording_id=existing_id,
+                        )
+                    )
+            finally:
+                os.close(directory_fd)
+
+            if should_stop:
+                break
+    finally:
+        for pending_fd, _pending_parts in stack:
+            try:
+                os.close(pending_fd)
+            except OSError:
+                pass
 
     normalized_subpath = None if rel_dir == Path(".") else rel_dir.as_posix()
     return StorageFileListResponse(
@@ -792,16 +864,6 @@ def import_recordings(
     )
 
 
-def _choose_non_colliding_target(target_dir: Path, safe_filename: str) -> Path:
-    candidate = target_dir / safe_filename
-    if not candidate.exists():
-        return candidate
-    ext = Path(safe_filename).suffix
-    stem = safe_filename[: -len(ext)] if ext else safe_filename
-    suffix = uuid.uuid4().hex[:8]
-    return target_dir / f"{stem}_{suffix}{ext}"
-
-
 async def upload_recording(
     db: Session,
     settings: Settings,
@@ -813,7 +875,7 @@ async def upload_recording(
     notes: str | None = None,
     probe_metadata: bool = True,
 ) -> RecordingResponse:
-    """Stream an uploaded video file to configured media storage and persist its metadata."""
+    """Stream an upload through a trusted directory descriptor without path races."""
     if game_id is not None:
         catalog_service.get_game(db, game_id)
 
@@ -829,39 +891,55 @@ async def upload_recording(
         create_if_default_missing=True,
     )
     effective_volume_id = volume.id if volume is not None else None
-
     rel_subdir = sanitize_relative_path(subdir or "", allow_empty=True)
-    root_path = os.path.realpath(os.fspath(root))
-    target_candidate = os.path.realpath(os.path.join(root_path, rel_subdir.as_posix()))
-    if target_candidate == root_path:
-        target_dir = Path(target_candidate)
-    elif target_candidate.startswith(root_path + os.sep):
-        target_dir = Path(target_candidate)
-    else:
-        raise ValidationError("Path escapes the approved media storage directory.")
-
-    try:
-        target_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise VolumeUnavailableError("Could not create upload directory on media storage.") from exc
+    rel_parts = () if rel_subdir == Path(".") else tuple(rel_subdir.parts)
 
     max_bytes = settings.max_recording_upload_bytes
     chunk_size = settings.media_stream_chunk_size
-    tmp_path: Path | None = None
-    final_path: Path | None = None
+    target_fd: int | None = None
+    tmp_name: str | None = None
+    final_name: str | None = None
 
     try:
+        try:
+            root_fd = os.open(root, _DIRECTORY_OPEN_FLAGS)
+            try:
+                target_fd = _open_directory_chain(root_fd, rel_parts, create=True)
+            finally:
+                os.close(root_fd)
+        except ValidationError:
+            raise
+        except OSError as exc:
+            raise VolumeUnavailableError(
+                "Could not create or access upload directory on media storage."
+            ) from exc
+
         digest = hashlib.sha256()
         bytes_written = 0
+
+        # Create a private temporary file relative to the already-open target directory.
+        for _attempt in range(10):
+            candidate_tmp = f".upload-{uuid.uuid4().hex}.part"
+            try:
+                tmp_fd = os.open(
+                    candidate_tmp,
+                    os.O_WRONLY
+                    | os.O_CREAT
+                    | os.O_EXCL
+                    | getattr(os, "O_NOFOLLOW", 0)
+                    | getattr(os, "O_CLOEXEC", 0),
+                    0o600,
+                    dir_fd=target_fd,
+                )
+            except FileExistsError:
+                continue
+            tmp_name = candidate_tmp
+            break
+        else:
+            raise VolumeUnavailableError("Could not allocate a temporary upload file.")
+
         try:
-            with tempfile.NamedTemporaryFile(
-                mode="wb",
-                dir=target_dir,
-                prefix=".upload-",
-                suffix=".part",
-                delete=False,
-            ) as handle:
-                tmp_path = Path(handle.name)
+            with os.fdopen(tmp_fd, "wb") as handle:
                 while True:
                     chunk = await file.read(chunk_size)
                     if not chunk:
@@ -876,7 +954,9 @@ async def upload_recording(
                 handle.flush()
                 os.fsync(handle.fileno())
         except OSError as exc:
-            raise VolumeUnavailableError("Storage write error while saving uploaded file.") from exc
+            raise VolumeUnavailableError(
+                "Storage write error while saving uploaded file."
+            ) from exc
 
         if bytes_written == 0:
             raise ValidationError("Uploaded file is empty (0 bytes).")
@@ -892,21 +972,40 @@ async def upload_recording(
                 f"This recording is already stored as recording #{existing_by_hash.id} ({existing_by_hash.filename})."
             )
 
-        candidate_target = _choose_non_colliding_target(target_dir, safe_filename)
-        root_path = os.path.realpath(os.fspath(root))
-        final_candidate = os.path.realpath(os.fspath(candidate_target))
-        if not final_candidate.startswith(root_path + os.sep):
-            raise ValidationError("Path escapes the approved media storage directory.")
-        candidate_target = Path(final_candidate)
+        # Hard-linking the completed temporary file gives us an atomic no-overwrite
+        # operation. A collision simply retries with a fresh generated suffix.
+        stem = safe_filename[: -len(ext)] if ext else safe_filename
+        for attempt in range(10):
+            if attempt == 0:
+                candidate_name = safe_filename
+            else:
+                candidate_name = f"{stem}_{uuid.uuid4().hex[:8]}{ext}"
+            try:
+                os.link(
+                    tmp_name,
+                    candidate_name,
+                    src_dir_fd=target_fd,
+                    dst_dir_fd=target_fd,
+                    follow_symlinks=False,
+                )
+            except FileExistsError:
+                continue
+            except OSError as exc:
+                raise VolumeUnavailableError(
+                    "Failed to finalize uploaded file in media storage."
+                ) from exc
+            final_name = candidate_name
+            os.unlink(tmp_name, dir_fd=target_fd)
+            tmp_name = None
+            break
+        else:
+            raise VolumeUnavailableError("Could not allocate a unique recording filename.")
 
-        try:
-            os.replace(tmp_path, candidate_target)
-        except OSError as exc:
-            raise VolumeUnavailableError("Failed to finalize uploaded file in media storage.") from exc
-        final_path = candidate_target
-        tmp_path = None
+        os.fsync(target_fd)
+        relative_parts = rel_parts + (final_name,)
+        rel_posix = Path(*relative_parts).as_posix()
+        final_path = root.joinpath(*relative_parts)
 
-        rel_posix = final_path.relative_to(root).as_posix()
         if probe_metadata:
             duration, metadata_fields = probe_media_metadata(final_path, fallback_extension=ext)
         else:
@@ -918,7 +1017,7 @@ async def upload_recording(
             db,
             game_id=game_id,
             storage_volume_id=effective_volume_id,
-            filename=final_path.name,
+            filename=final_name,
             original_filename=original_filename,
             relative_path=rel_posix,
             sha256=sha256,
@@ -929,16 +1028,21 @@ async def upload_recording(
         )
         return _build_verified_recording_response(created)
     except Exception:
-        if tmp_path is not None:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-        if final_path is not None:
-            try:
-                final_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+        if target_fd is not None:
+            if tmp_name is not None:
+                try:
+                    os.unlink(tmp_name, dir_fd=target_fd)
+                except OSError:
+                    pass
+            if final_name is not None:
+                try:
+                    os.unlink(final_name, dir_fd=target_fd)
+                except OSError:
+                    pass
         raise
+    finally:
+        if target_fd is not None:
+            os.close(target_fd)
+        await file.close()
     finally:
         await file.close()
