@@ -590,17 +590,16 @@ def list_storage_files(
         ext = full_path.suffix.lower()
         if ext not in _ALLOWED_EXT_SET:
             continue
-        if is_symlink:
-            # Never follow symlinks escaping the storage root.
-            try:
-                resolved_link = full_path.resolve(strict=True)
-            except OSError:
-                continue
-            resolved_entry = os.path.realpath(os.fspath(resolved_link if is_symlink else full_path))
-            root_path = os.path.realpath(os.fspath(root))
-            if not resolved_entry.startswith(root_path + os.sep):
-                continue
-            target_path = Path(resolved_entry)
+        # Resolve regular entries and symlinks, then enforce containment
+        # before stat. Symlinks pointing outside the approved root are skipped.
+        try:
+            resolved_entry = os.path.realpath(os.fspath(full_path))
+        except OSError:
+            continue
+        root_path = os.path.realpath(os.fspath(root))
+        if not resolved_entry.startswith(root_path + os.sep):
+            continue
+        target_path = Path(resolved_entry)
         try:
             stat = target_path.stat()
         except OSError:
