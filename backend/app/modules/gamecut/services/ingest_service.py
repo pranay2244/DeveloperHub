@@ -139,10 +139,25 @@ def sanitize_upload_filename(raw_filename: str | None) -> str:
     return f"{safe_stem[:max_stem_len]}{ext}"
 
 
-def _is_within_root(resolved_target: Path, resolved_root: Path, *, allow_equal: bool = False) -> bool:
-    if allow_equal and resolved_target == resolved_root:
-        return True
-    return resolved_target.is_relative_to(resolved_root) and resolved_target != resolved_root
+def _resolve_contained_path(
+    root: Path,
+    candidate: str | Path,
+    *,
+    allow_equal: bool = False,
+) -> Path:
+    """Resolve a path and enforce a separator-aware containment check for CodeQL and runtime."""
+    root_path = os.path.realpath(os.fspath(root))
+    candidate_path = os.fspath(candidate)
+    if not os.path.isabs(candidate_path):
+        candidate_path = os.path.join(root_path, candidate_path)
+
+    resolved_path = os.path.realpath(candidate_path)
+    root_prefix = os.path.join(root_path, "")
+    if resolved_path != root_path and not resolved_path.startswith(root_prefix):
+        raise ValidationError("Path escapes the approved media storage directory.")
+    if not allow_equal and resolved_path == root_path:
+        raise ValidationError("A file path must identify an item inside the storage root.")
+    return Path(resolved_path)
 
 
 def resolve_storage_root(
@@ -503,9 +518,7 @@ def list_storage_files(
     volume_name = volume.name if volume is not None else "Default media storage"
 
     rel_dir = sanitize_relative_path(subpath or "", allow_empty=True)
-    scan_dir = (root / rel_dir).resolve(strict=False)
-    if not _is_within_root(scan_dir, root, allow_equal=True):
-        raise ValidationError("Requested subpath escapes the approved media storage directory.")
+    scan_dir = _resolve_contained_path(root, rel_dir.as_posix(), allow_equal=True)
     if not scan_dir.exists() or not scan_dir.is_dir():
         raise NotFoundError(f"Storage directory '{rel_dir.as_posix()}' was not found.")
 
@@ -565,10 +578,14 @@ def list_storage_files(
                 continue
             if not _is_within_root(resolved_link, root):
                 continue
-            target_path = resolved_link
+            try:
+                target_path = _resolve_contained_path(root, resolved_link)
+            except ValidationError:
+                continue
         else:
-            target_path = full_path.resolve(strict=False)
-            if not _is_within_root(target_path, root):
+            try:
+                target_path = _resolve_contained_path(root, full_path)
+            except ValidationError:
                 continue
         try:
             stat = target_path.stat()
@@ -647,9 +664,7 @@ def import_recordings(
             seen_in_batch.add(rel_posix)
 
             ext = validate_video_extension(rel_obj.name)
-            resolved = (root / rel_obj).resolve(strict=False)
-            if not _is_within_root(resolved, root):
-                raise ValidationError("Path escapes approved media storage directory.")
+            resolved = _resolve_contained_path(root, rel_obj.as_posix())
             if not resolved.exists() or not resolved.is_file():
                 raise NotFoundError(f"File '{rel_posix}' does not exist in storage.")
 
@@ -795,9 +810,7 @@ async def upload_recording(
     effective_volume_id = volume.id if volume is not None else None
 
     rel_subdir = sanitize_relative_path(subdir or "", allow_empty=True)
-    target_dir = (root / rel_subdir).resolve(strict=False)
-    if not _is_within_root(target_dir, root, allow_equal=True):
-        raise ValidationError("Upload destination folder escapes approved media storage.")
+    target_dir = _resolve_contained_path(root, rel_subdir.as_posix(), allow_equal=True)
 
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -852,8 +865,7 @@ async def upload_recording(
             )
 
         candidate_target = _choose_non_colliding_target(target_dir, safe_filename)
-        if not _is_within_root(candidate_target.resolve(strict=False), root):
-            raise ValidationError("Resolved upload path escapes approved media storage.")
+        candidate_target = _resolve_contained_path(root, candidate_target)
 
         try:
             os.replace(tmp_path, candidate_target)
