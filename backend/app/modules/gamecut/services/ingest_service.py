@@ -1044,5 +1044,3 @@ async def upload_recording(
         if target_fd is not None:
             os.close(target_fd)
         await file.close()
-    finally:
-        await file.close()
