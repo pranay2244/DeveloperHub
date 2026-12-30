@@ -51,6 +51,7 @@ export function EditPlanWorkflowTab({
   onRemoveManualSegment,
   plan,
   canApprove,
+  saving,
   onApprove,
   onRevokeApproval,
 }: {
@@ -75,6 +76,7 @@ export function EditPlanWorkflowTab({
   onRemoveManualSegment: (index: number) => void
   plan: EditPlanJson
   canApprove: boolean
+  saving?: boolean
   onApprove: () => void
   onRevokeApproval: () => void
 }) {
@@ -120,9 +122,8 @@ export function EditPlanWorkflowTab({
       {creationMode === 'ai_generate' ? (
         <div className="vr-workflow-body">
           <div className="vr-note">
-            <strong>Future local AI workflow (not implemented)</strong> — A local model will analyze
-            video metadata and generate an initial editing plan matching this exact JSON contract.
-            Notes entered below are stored as <code>ai_metadata.instructions_text</code>.
+            <strong>Future local AI workflow (not implemented)</strong> — Notes entered below are
+            kept in the exported JSON preview as <code>ai_metadata.instructions_text</code>.
           </div>
           <label className="form-field">
             <span>Desired plan direction (optional brief)</span>
@@ -201,7 +202,7 @@ export function EditPlanWorkflowTab({
         <div className="vr-workflow-body">
           <div className="vr-manual-head">
             <span className="vr-subtle-label">
-              Manual timestamp instructions ({timestampMode === 'clip_local' ? 'clip-local' : 'source'} clock)
+              Manual timestamp instructions ({timestampMode === 'clip' ? 'clip' : 'source'} clock)
             </span>
             <div className="row-actions">
               <button
@@ -249,7 +250,7 @@ export function EditPlanWorkflowTab({
           <p className="vr-note">
             <strong>Manual deterministic mode</strong> — Parses exact <code>Keep</code>,{' '}
             <code>Trim</code>, and <code>Remove</code> timestamp lines directly into the plan
-            table below. Freeform natural-language conversion via local AI is not implemented yet.
+            table below.
           </p>
 
           {manualParseIssues.length ? (
@@ -291,8 +292,7 @@ export function EditPlanWorkflowTab({
                         timestampMode,
                       )
                       onUpdateManualSegment(idx, {
-                        source_start_seconds:
-                          nextStart !== null && Number.isFinite(nextStart) ? nextStart : null,
+                        source_start_seconds: Number.isFinite(nextStart) ? nextStart : null,
                       })
                     }}
                     placeholder="Start"
@@ -310,8 +310,7 @@ export function EditPlanWorkflowTab({
                         timestampMode,
                       )
                       onUpdateManualSegment(idx, {
-                        source_end_seconds:
-                          nextEnd !== null && Number.isFinite(nextEnd) ? nextEnd : null,
+                        source_end_seconds: Number.isFinite(nextEnd) ? nextEnd : null,
                       })
                     }}
                     placeholder="End"
@@ -346,6 +345,12 @@ export function EditPlanWorkflowTab({
 
       <div className="vr-plan-divider" />
 
+      <p className="vr-note">
+        Approving saves this candidate&apos;s annotation as <code>approved</code> via{' '}
+        <code>PUT /api/gamecut/vision-review/annotations</code>. Deliverable-level plan revision
+        storage is not exposed by the unified backend.
+      </p>
+
       <div className="vr-plan-summary">
         <div className="vr-plan-stat">
           <span>Source</span>
@@ -365,7 +370,7 @@ export function EditPlanWorkflowTab({
         <div className="vr-plan-stat">
           <span>Approval</span>
           <strong
-            className={`vr-status-${plan.approval_status === 'approved' ? 'verified' : 'provisional'}`}
+            className={`vr-status-${plan.approval_status === 'approved' ? 'approved' : 'pending'}`}
           >
             {plan.approval_status}
           </strong>
@@ -381,10 +386,10 @@ export function EditPlanWorkflowTab({
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            disabled={!canApprove || plan.segments.length === 0}
+            disabled={!canApprove || saving || plan.segments.length === 0}
             onClick={onApprove}
           >
-            <Check size={13} /> Approve plan
+            <Check size={13} /> {saving ? 'Saving...' : 'Approve candidate'}
           </button>
         )}
         <button type="button" className="btn btn-secondary btn-sm" onClick={() => void handleCopy()}>

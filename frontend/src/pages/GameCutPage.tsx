@@ -1,11 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowUpRight, Eye, Film, FileJson, History, Plus, Upload, Video } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowUpRight, Eye, Film, FileJson, FolderOpen, History, Pencil, Plus, Trash2, Upload, Video } from 'lucide-react'
 import { PageHeader } from '../components/layout/PageHeader'
 import { EmptyState, MetricCard, Modal, Panel } from '../components/ui/UiPrimitives'
 import { ApiError } from '../services/apiClient'
 import type { CreateCalendarEventInput } from '../services/calendarRepository'
+import { PROJECT_STATUS_LABELS } from '../services/gameCutAdapter'
+import { gameCutApi } from '../services/gameCutApi'
 import { LIFECYCLE_LABELS, getProjectProgress, productionApi } from '../services/productionApi'
-import type { GameCutView, Project, Recording, RouteState, ServiceState } from '../types/domain'
+import type {
+  BackendGame,
+  GameCutView,
+  Project,
+  Recording,
+  RouteState,
+  ServiceState,
+} from '../types/domain'
 import type {
   CreateDeliverableInput,
   CreateReviewProjectInput,
@@ -15,7 +24,13 @@ import type {
   ReviewProject,
   YouTubeVisibility,
 } from '../types/production'
-import type { EditPlanJson } from '../types/visionReview'
+import {
+  ProductionsCoreView,
+  ProjectDetailModal,
+  ProjectFormModal,
+  RecordingDetailModal,
+} from './gamecut/GameCutCoreModals'
+import { RecordingIngestModal, type RecordingIngestTab } from './gamecut/RecordingIngestModal'
 import { NewReviewModal } from './vision-review/NewReviewModal'
 import { PublishingWizardModal } from './vision-review/PublishingWizardModal'
 import { RendersExportsView } from './vision-review/RendersExportsView'
@@ -34,37 +49,56 @@ function formatSize(bytes?: number): string {
 
 export function GameCutPage({
   view,
+  selectedReviewId,
   selectedCandidateId,
   selectedProjectId,
   selectedDeliverableId,
   recordings,
+  games,
   projects,
   gameCutState,
   isMockMode,
   initialNewProjectOpen,
   onConsumedInitialNewProject,
+  onRefreshWorkspace,
   onCreateCalendarEvent,
   onNavigate,
 }: {
   view: GameCutView
+  selectedReviewId?: string
   selectedCandidateId?: string
   selectedProjectId?: string
   selectedDeliverableId?: string
   recordings: Recording[]
+  games: BackendGame[]
   projects: Project[]
   gameCutState: ServiceState
   isMockMode: boolean
   initialNewProjectOpen?: boolean
   onConsumedInitialNewProject?: () => void
-  onCreateCalendarEvent: (input: CreateCalendarEventInput) => string
+  onRefreshWorkspace: () => Promise<void>
+  onCreateCalendarEvent: (input: CreateCalendarEventInput) => string | Promise<string>
   onNavigate: (next: RouteState) => void
 }) {
-  const [importModalOpen, setImportModalOpen] = useState(false)
-  const [newProjectModalOpen, setNewProjectModalOpen] = useState(Boolean(initialNewProjectOpen))
+  const [ingestModal, setIngestModal] = useState<{ open: boolean; tab: RecordingIngestTab }>({
+    open: false,
+    tab: 'upload',
+  })
+  const [newProjectModalOpen, setNewProjectModalOpen] = useState(false)
+  const [coreProjectFormTarget, setCoreProjectFormTarget] = useState<{
+    open: boolean
+    project: Project | null
+  }>({ open: false, project: null })
+  const [selectedCoreProjectId, setSelectedCoreProjectId] = useState<number | null>(null)
+  const [projectToDelete, setProjectToDelete] = useState<Project | null>(null)
+  const [coreDeleteError, setCoreDeleteError] = useState('')
+  const [deletingProject, setDeletingProject] = useState(false)
+  const [selectedRecordingId, setSelectedRecordingId] = useState<number | null>(null)
+
   const [reviewProjects, setReviewProjects] = useState<ReviewProject[]>([])
   const [renders, setRenders] = useState<RenderJob[]>([])
-  const [projectsPending, setProjectsPending] = useState(false)
-  const [rendersPending, setRendersPending] = useState(false)
+  const [projectsPending, setProjectsPending] = useState(!isMockMode)
+  const [rendersPending, setRendersPending] = useState(!isMockMode)
   const [productionError, setProductionError] = useState('')
   const [publishingTarget, setPublishingTarget] = useState<{
     project: ReviewProject
@@ -73,14 +107,30 @@ export function GameCutPage({
   const isMockModeRef = useRef(isMockMode)
   isMockModeRef.current = isMockMode
 
+  const gameTitleById = useMemo(() => {
+    const map = new Map<number, string>()
+    for (const game of games) {
+      map.set(game.id, game.title)
+    }
+    return map
+  }, [games])
+
   useEffect(() => {
     if (!initialNewProjectOpen) return
-    setNewProjectModalOpen(true)
+    setCoreProjectFormTarget({ open: true, project: null })
     onConsumedInitialNewProject?.()
   }, [initialNewProjectOpen, onConsumedInitialNewProject])
 
   const loadProductionData = useCallback(async () => {
     setProductionError('')
+    if (!isMockModeRef.current) {
+      // Legacy Vision Review /api/review-projects and /api/renders do not exist on unified backend.
+      setReviewProjects([])
+      setRenders([])
+      setProjectsPending(true)
+      setRendersPending(true)
+      return
+    }
     const [projectsRes, rendersRes] = await Promise.allSettled([
       productionApi.listProjects(),
       productionApi.listRenders(),
@@ -95,7 +145,7 @@ export function GameCutPage({
       if (err instanceof ApiError && err.status === 404) {
         setProjectsPending(true)
       } else {
-        setProjectsPending(!isMockModeRef.current)
+        setProjectsPending(false)
         setProductionError(err instanceof Error ? err.message : String(err))
       }
     }
@@ -109,7 +159,7 @@ export function GameCutPage({
       if (err instanceof ApiError && err.status === 404) {
         setRendersPending(true)
       } else {
-        setRendersPending(!isMockModeRef.current)
+        setRendersPending(false)
       }
     }
   }, [])
@@ -117,7 +167,31 @@ export function GameCutPage({
   useEffect(() => {
     if (gameCutState !== 'online') return
     void loadProductionData()
-  }, [gameCutState, loadProductionData])
+  }, [gameCutState, isMockMode, loadProductionData])
+
+  const handleConfirmDeleteProject = async () => {
+    if (!projectToDelete) return
+    setDeletingProject(true)
+    setCoreDeleteError('')
+    try {
+      await gameCutApi.deleteProject(projectToDelete.id)
+      const deletedId = projectToDelete.id
+      setProjectToDelete(null)
+      if (selectedCoreProjectId === deletedId) {
+        setSelectedCoreProjectId(null)
+      }
+      await onRefreshWorkspace()
+    } catch (err) {
+      setCoreDeleteError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDeletingProject(false)
+    }
+  }
+
+  const totalDeliverablesCount = useMemo(
+    () => projects.reduce((sum, proj) => sum + (proj.deliverables?.length ?? 0), 0),
+    [projects],
+  )
 
   const pendingBackend = projectsPending || rendersPending
 
@@ -152,32 +226,6 @@ export function GameCutPage({
     await loadProductionData()
   }
 
-  const handleSaveRevision = async (
-    projectId: string,
-    deliverableId: string,
-    input: {
-      plan: EditPlanJson
-      source_annotation_sha256: string
-      summary_note?: string
-      approve: boolean
-    },
-  ) => {
-    await productionApi.saveRevision(projectId, deliverableId, input)
-    await loadProductionData()
-  }
-
-  const handleReopenDeliverable = async (projectId: string, deliverableId: string) => {
-    const reopened = await productionApi.reopenForReview(projectId, deliverableId)
-    await loadProductionData()
-    onNavigate({
-      section: 'service',
-      service: 'gamecut',
-      view: 'vision-review',
-      candidateId: reopened.primary_candidate_id ?? undefined,
-      projectId,
-      deliverableId,
-    })
-  }
 
   const handleTriggerRender = async (input: {
     project_id: string
@@ -256,16 +304,6 @@ export function GameCutPage({
     await loadProductionData()
   }
 
-  const openDeliverableInStudio = (project: ReviewProject, deliverable: ReviewDeliverable) => {
-    onNavigate({
-      section: 'service',
-      service: 'gamecut',
-      view: 'vision-review',
-      candidateId: deliverable.primary_candidate_id ?? undefined,
-      projectId: project.id,
-      deliverableId: deliverable.id,
-    })
-  }
 
   const renderPublishingModal = publishingTarget ? (
     <PublishingWizardModal
@@ -298,10 +336,17 @@ export function GameCutPage({
               </button>
               <button
                 type="button"
-                className="btn btn-primary"
-                onClick={() => setImportModalOpen(true)}
+                className="btn btn-secondary"
+                onClick={() => setIngestModal({ open: true, tab: 'import' })}
               >
-                <Upload size={14} /> Import / Upload
+                <FolderOpen size={14} /> Import
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setIngestModal({ open: true, tab: 'upload' })}
+              >
+                <Upload size={14} /> Upload
               </button>
             </>
           }
@@ -319,6 +364,7 @@ export function GameCutPage({
                     <th className="num">Duration</th>
                     <th className="num">Size</th>
                     <th>Availability</th>
+                    <th>Details</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -333,6 +379,15 @@ export function GameCutPage({
                       <td className="num tabular">{formatDuration(rec.duration_seconds)}</td>
                       <td className="num tabular">{formatSize(rec.file_size_bytes)}</td>
                       <td className="muted-cell">{rec.availability || 'Unknown'}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => setSelectedRecordingId(rec.id)}
+                        >
+                          View
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -346,7 +401,21 @@ export function GameCutPage({
           )}
         </Panel>
 
-        {importModalOpen ? <ImportPendingModal onClose={() => setImportModalOpen(false)} /> : null}
+        {selectedRecordingId !== null ? (
+          <RecordingDetailModal
+            recordingId={selectedRecordingId}
+            gameTitleById={gameTitleById}
+            onClose={() => setSelectedRecordingId(null)}
+          />
+        ) : null}
+        {ingestModal.open ? (
+          <RecordingIngestModal
+            initialTab={ingestModal.tab}
+            games={games}
+            onSuccess={onRefreshWorkspace}
+            onClose={() => setIngestModal((prev) => ({ ...prev, open: false }))}
+          />
+        ) : null}
       </div>
     )
   }
@@ -356,27 +425,17 @@ export function GameCutPage({
       <div className="page-stack">
         <PageHeader
           title="Projects"
-          meta={`GameCut · ${projects.length} library projects · ${reviewProjects.length} review ${reviewProjects.length === 1 ? 'project' : 'projects'}${isMockMode ? ' · Mock mode' : ''}`}
+          meta={`GameCut · ${projects.length} ${projects.length === 1 ? 'project' : 'projects'}${isMockMode && reviewProjects.length ? ` · ${reviewProjects.length} review ${reviewProjects.length === 1 ? 'project' : 'projects'}` : ''}${isMockMode ? ' · Mock mode' : ''}`}
           actions={
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => setNewProjectModalOpen(true)}
+              onClick={() => setCoreProjectFormTarget({ open: true, project: null })}
             >
               <Plus size={14} /> New Project
             </button>
           }
         />
-
-        {projectsPending ? (
-          <div className="inline-notice" role="status">
-            <span>
-              Review Project endpoints (<code>GET/POST /api/review-projects</code>) are not yet
-              implemented on the connected GameCut backend. No mock data is shown in real mode. See{' '}
-              <code>docs/gamecut-production-workflow.md</code>.
-            </span>
-          </div>
-        ) : null}
 
         {productionError ? (
           <div className="inline-notice notice-error" role="alert">
@@ -384,8 +443,8 @@ export function GameCutPage({
           </div>
         ) : null}
 
-        {reviewProjects.length ? (
-          <Panel title="Review projects" meta={`${reviewProjects.length} active`} flush>
+        {isMockMode && reviewProjects.length ? (
+          <Panel title="Review projects (Mock Vision Review)" meta={`${reviewProjects.length} active`} flush>
             <div className="list-table">
               {reviewProjects.map((rp) => {
                 const progress = getProjectProgress(rp)
@@ -419,7 +478,7 @@ export function GameCutPage({
           </Panel>
         ) : null}
 
-        <Panel title="GameCut library projects" meta={`${projects.length} total`} flush>
+        <Panel title="GameCut projects" meta={`${projects.length} total`} flush>
           {projects.length ? (
             <div className="table-scroll">
               <table className="data-table">
@@ -427,17 +486,55 @@ export function GameCutPage({
                   <tr>
                     <th>Project</th>
                     <th>Game</th>
+                    <th>Status</th>
                     <th>Description</th>
                     <th className="num">Recordings</th>
+                    <th className="num">Deliverables</th>
+                    <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {projects.map((proj) => (
                     <tr key={proj.id}>
-                      <td className="cell-strong">{proj.name}</td>
+                      <td className="cell-strong">
+                        <button
+                          type="button"
+                          className="text-btn"
+                          onClick={() => setSelectedCoreProjectId(proj.id)}
+                        >
+                          {proj.name}
+                        </button>
+                      </td>
                       <td>{proj.game_title || '—'}</td>
+                      <td className="muted-cell">
+                        {proj.status ? PROJECT_STATUS_LABELS[proj.status] : '—'}
+                      </td>
                       <td className="muted-cell">{proj.description || 'No description'}</td>
                       <td className="num tabular">{proj.recordings_count}</td>
+                      <td className="num tabular">{proj.deliverables?.length ?? 0}</td>
+                      <td>
+                        <div className="row-actions">
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            aria-label={`Edit ${proj.name}`}
+                            onClick={() => setCoreProjectFormTarget({ open: true, project: proj })}
+                          >
+                            <Pencil size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            aria-label={`Delete ${proj.name}`}
+                            onClick={() => {
+                              setCoreDeleteError('')
+                              setProjectToDelete(proj)
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -446,12 +543,12 @@ export function GameCutPage({
           ) : (
             <EmptyState
               title="No projects found"
-              description="Create a Review Project to group recordings for videos and Shorts, or add projects in GameCut."
+              description="Create a GameCut project to organize recordings, deliverables, and metadata-tracked production runs."
               action={
                 <button
                   type="button"
                   className="btn btn-primary"
-                  onClick={() => setNewProjectModalOpen(true)}
+                  onClick={() => setCoreProjectFormTarget({ open: true, project: null })}
                 >
                   <Plus size={14} /> New Project
                 </button>
@@ -460,13 +557,105 @@ export function GameCutPage({
           )}
         </Panel>
 
+        {coreProjectFormTarget.open ? (
+          <ProjectFormModal
+            project={coreProjectFormTarget.project}
+            games={games}
+            recordings={recordings}
+            gameTitleById={gameTitleById}
+            onClose={() => setCoreProjectFormTarget({ open: false, project: null })}
+            onSaved={async () => {
+              await onRefreshWorkspace()
+            }}
+          />
+        ) : null}
+
+        {selectedCoreProjectId !== null ? (
+          <ProjectDetailModal
+            projectId={selectedCoreProjectId}
+            recordings={recordings}
+            gameTitleById={gameTitleById}
+            onEditProject={(proj) => {
+              setSelectedCoreProjectId(null)
+              setCoreProjectFormTarget({ open: true, project: proj })
+            }}
+            onDeleteProject={(proj) => {
+              setCoreDeleteError('')
+              setProjectToDelete(proj)
+            }}
+            onOpenCandidate={(candidateKey) =>
+              onNavigate({
+                section: 'service',
+                service: 'gamecut',
+                view: 'vision-review',
+                candidateId: candidateKey,
+              })
+            }
+            onOpenReview={(reviewId) =>
+              onNavigate({
+                section: 'service',
+                service: 'gamecut',
+                view: 'vision-review',
+                reviewId: String(reviewId),
+              })
+            }
+            onChanged={onRefreshWorkspace}
+            onClose={() => setSelectedCoreProjectId(null)}
+          />
+        ) : null}
+
+        {projectToDelete ? (
+          <Modal
+            title="Delete project"
+            subtitle={`Remove "${projectToDelete.name}" and its linked deliverables and production runs?`}
+            onClose={() => setProjectToDelete(null)}
+          >
+            <div className="gc-modal-stack">
+              {coreDeleteError ? (
+                <div className="inline-notice notice-error" role="alert">
+                  <span>{coreDeleteError}</span>
+                </div>
+              ) : null}
+              <p className="body-copy">
+                This removes the project record via <code>DELETE /api/gamecut/projects/{projectToDelete.id}</code>.
+                Linked recordings remain in the recordings library.
+              </p>
+            </div>
+            <div className="modal-actions">
+              <div className="modal-actions-spacer" />
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={deletingProject}
+                onClick={() => setProjectToDelete(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={deletingProject}
+                onClick={() => void handleConfirmDeleteProject()}
+              >
+                {deletingProject ? 'Deleting...' : 'Delete project'}
+              </button>
+            </div>
+          </Modal>
+        ) : null}
+
         {newProjectModalOpen ? (
           <NewReviewModal
             recordings={recordings}
             isMockMode={isMockMode}
-            backendUnavailable={projectsPending}
             onClose={() => setNewProjectModalOpen(false)}
-            onCreate={handleCreateProject}
+            onCreated={(created) =>
+              onNavigate({
+                section: 'service',
+                service: 'gamecut',
+                view: 'vision-review',
+                reviewId: String(created.id),
+              })
+            }
           />
         ) : null}
       </div>
@@ -477,23 +666,25 @@ export function GameCutPage({
     return (
       <>
         <VisionReviewWorkspace
+          selectedReviewId={selectedReviewId}
           selectedCandidateId={selectedCandidateId}
           selectedProjectId={selectedProjectId}
           selectedDeliverableId={selectedDeliverableId}
           recordings={recordings}
+          projects={projects}
           reviewProjects={reviewProjects}
           isMockMode={isMockMode}
           pendingProjectsBackend={projectsPending}
           onCreateProject={handleCreateProject}
           onAddDeliverable={handleAddDeliverable}
           onToggleDeliverableDone={handleToggleDeliverableDone}
-          onSaveRevision={handleSaveRevision}
           onPrepareUpload={(project, deliverable) => setPublishingTarget({ project, deliverable })}
           onSelectTarget={(target) =>
             onNavigate({
               section: 'service',
               service: 'gamecut',
               view: 'vision-review',
+              reviewId: target.reviewId,
               candidateId: target.candidateId,
               projectId: target.projectId,
               deliverableId: target.deliverableId,
@@ -508,18 +699,31 @@ export function GameCutPage({
   if (view === 'review-history') {
     return (
       <ReviewHistoryView
-        projects={reviewProjects}
-        recordings={recordings}
-        renders={renders}
         isMockMode={isMockMode}
-        pendingBackend={projectsPending}
-        onReopenDeliverable={handleReopenDeliverable}
-        onOpenDeliverable={openDeliverableInStudio}
+        onOpenReview={(reviewId) =>
+          onNavigate({
+            section: 'service',
+            service: 'gamecut',
+            view: 'vision-review',
+            reviewId: String(reviewId),
+          })
+        }
+        onOpenCandidate={(candidateKey) =>
+          onNavigate({
+            section: 'service',
+            service: 'gamecut',
+            view: 'vision-review',
+            candidateId: candidateKey,
+          })
+        }
       />
     )
   }
 
   if (view === 'renders') {
+    if (!isMockMode) {
+      return <ProductionsCoreView projects={projects} isMockMode={false} />
+    }
     return (
       <RendersExportsView
         projects={reviewProjects}
@@ -537,21 +741,21 @@ export function GameCutPage({
       step: 1,
       title: 'Import / Upload recordings',
       description: 'Add raw captures into GameCut media storage and index metadata.',
-      statusLabel: 'Pending API',
-      statusTone: 'pending' as const,
-      actionLabel: 'View details',
-      onAction: () => setImportModalOpen(true),
+      statusLabel: 'Active',
+      statusTone: 'ready' as const,
+      actionLabel: 'Import / Upload',
+      onAction: () => setIngestModal({ open: true, tab: 'upload' }),
       icon: Upload,
     },
     {
       step: 2,
-      title: 'Review projects & deliverables',
+      title: 'Projects & deliverables',
       description: 'Group recordings and plan independent Full Videos and 9:16 Shorts.',
-      statusLabel: projectsPending ? 'Pending API' : isMockMode ? 'Mock active' : 'Active',
-      statusTone: projectsPending ? ('pending' as const) : ('ready' as const),
-      actionLabel: 'Open Vision Review',
+      statusLabel: isMockMode ? 'Mock active' : 'Active',
+      statusTone: 'ready' as const,
+      actionLabel: 'Open Projects',
       onAction: () =>
-        onNavigate({ section: 'service', service: 'gamecut', view: 'vision-review' }),
+        onNavigate({ section: 'service', service: 'gamecut', view: 'projects' }),
       icon: Eye,
     },
     {
@@ -567,10 +771,10 @@ export function GameCutPage({
     },
     {
       step: 4,
-      title: 'Render & export videos',
-      description: 'Render approved edit plans, retry failures, and export final outputs.',
-      statusLabel: rendersPending ? 'Pending API' : isMockMode ? 'Mock active' : 'Active',
-      statusTone: rendersPending ? ('pending' as const) : ('ready' as const),
+      title: 'Production runs & renders',
+      description: 'Track production metadata jobs; FFmpeg rendering and export are pending.',
+      statusLabel: isMockMode ? 'Mock active' : 'Metadata only',
+      statusTone: isMockMode ? ('ready' as const) : ('pending' as const),
       actionLabel: 'Open Renders',
       onAction: () => onNavigate({ section: 'service', service: 'gamecut', view: 'renders' }),
       icon: Video,
@@ -587,9 +791,16 @@ export function GameCutPage({
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => setImportModalOpen(true)}
+              onClick={() => setIngestModal({ open: true, tab: 'import' })}
             >
-              <Upload size={14} /> Import
+              <FolderOpen size={14} /> Import
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setIngestModal({ open: true, tab: 'upload' })}
+            >
+              <Upload size={14} /> Upload
             </button>
             <button
               type="button"
@@ -615,8 +826,12 @@ export function GameCutPage({
 
       <section className="kpi-grid kpi-grid-4">
         <MetricCard label="Recordings" value={recordings.length} accent="gamecut" />
-        <MetricCard label="Review projects" value={reviewProjects.length} accent="gamecut" />
-        <MetricCard label="Ready to Upload" value={readyToUploadItems.length} accent="gamecut" />
+        <MetricCard label="Projects" value={projects.length} accent="gamecut" />
+        <MetricCard
+          label={isMockMode ? 'Ready to Upload' : 'Deliverables'}
+          value={isMockMode ? readyToUploadItems.length : totalDeliverablesCount}
+          accent="gamecut"
+        />
         <MetricCard label="HDR captures" value={hdrCount} accent="gamecut" />
       </section>
 
@@ -708,7 +923,12 @@ export function GameCutPage({
           {recordings.length ? (
             <div className="list-table">
               {recordings.slice(0, 6).map((rec) => (
-                <div key={rec.id} className="list-row">
+                <button
+                  key={rec.id}
+                  type="button"
+                  className="list-row list-row-clickable"
+                  onClick={() => setSelectedRecordingId(rec.id)}
+                >
                   <div className="list-row-main">
                     <span className="list-row-title">{rec.filename}</span>
                     <span className="list-row-meta tabular">
@@ -719,7 +939,7 @@ export function GameCutPage({
                   <span className="row-meta-right tabular">
                     {formatDuration(rec.duration_seconds)}
                   </span>
-                </div>
+                </button>
               ))}
             </div>
           ) : (
@@ -746,17 +966,24 @@ export function GameCutPage({
           {projects.length ? (
             <div className="list-table">
               {projects.map((proj) => (
-                <div key={proj.id} className="list-row">
+                <button
+                  key={proj.id}
+                  type="button"
+                  className="list-row list-row-clickable"
+                  onClick={() => setSelectedCoreProjectId(proj.id)}
+                >
                   <div className="list-row-main">
                     <span className="list-row-title">{proj.name}</span>
                     <span className="list-row-meta">
-                      {proj.game_title || 'Game'} · {proj.description || 'No description'}
+                      {proj.game_title || '—'}
+                      {proj.status ? ` · ${PROJECT_STATUS_LABELS[proj.status]}` : ''}
+                      {proj.description ? ` · ${proj.description}` : ''}
                     </span>
                   </div>
                   <span className="row-meta-right tabular">
                     <Film size={11} className="inline-icon" /> {proj.recordings_count}
                   </span>
-                </div>
+                </button>
               ))}
             </div>
           ) : (
@@ -765,37 +992,105 @@ export function GameCutPage({
         </Panel>
       </div>
 
-      {importModalOpen ? <ImportPendingModal onClose={() => setImportModalOpen(false)} /> : null}
+      {selectedRecordingId !== null ? (
+        <RecordingDetailModal
+          recordingId={selectedRecordingId}
+          gameTitleById={gameTitleById}
+          onClose={() => setSelectedRecordingId(null)}
+        />
+      ) : null}
+      {selectedCoreProjectId !== null ? (
+        <ProjectDetailModal
+          projectId={selectedCoreProjectId}
+          recordings={recordings}
+          gameTitleById={gameTitleById}
+          onEditProject={(proj) => {
+            setSelectedCoreProjectId(null)
+            setCoreProjectFormTarget({ open: true, project: proj })
+          }}
+          onDeleteProject={(proj) => {
+            setCoreDeleteError('')
+            setProjectToDelete(proj)
+          }}
+          onOpenCandidate={(candidateKey) =>
+            onNavigate({
+              section: 'service',
+              service: 'gamecut',
+              view: 'vision-review',
+              candidateId: candidateKey,
+            })
+          }
+          onOpenReview={(reviewId) =>
+            onNavigate({
+              section: 'service',
+              service: 'gamecut',
+              view: 'vision-review',
+              reviewId: String(reviewId),
+            })
+          }
+          onChanged={onRefreshWorkspace}
+          onClose={() => setSelectedCoreProjectId(null)}
+        />
+      ) : null}
+      {coreProjectFormTarget.open ? (
+        <ProjectFormModal
+          project={coreProjectFormTarget.project}
+          games={games}
+          recordings={recordings}
+          gameTitleById={gameTitleById}
+          onClose={() => setCoreProjectFormTarget({ open: false, project: null })}
+          onSaved={async () => {
+            await onRefreshWorkspace()
+          }}
+        />
+      ) : null}
+      {projectToDelete ? (
+        <Modal
+          title="Delete project"
+          subtitle={`Remove "${projectToDelete.name}" and its linked deliverables and production runs?`}
+          onClose={() => setProjectToDelete(null)}
+        >
+          <div className="gc-modal-stack">
+            {coreDeleteError ? (
+              <div className="inline-notice notice-error" role="alert">
+                <span>{coreDeleteError}</span>
+              </div>
+            ) : null}
+            <p className="body-copy">
+              This removes the project record via <code>DELETE /api/gamecut/projects/{projectToDelete.id}</code>.
+              Linked recordings remain in the recordings library.
+            </p>
+          </div>
+          <div className="modal-actions">
+            <div className="modal-actions-spacer" />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={deletingProject}
+              onClick={() => setProjectToDelete(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={deletingProject}
+              onClick={() => void handleConfirmDeleteProject()}
+            >
+              {deletingProject ? 'Deleting...' : 'Delete project'}
+            </button>
+          </div>
+        </Modal>
+      ) : null}
+      {ingestModal.open ? (
+        <RecordingIngestModal
+          initialTab={ingestModal.tab}
+          games={games}
+          onSuccess={onRefreshWorkspace}
+          onClose={() => setIngestModal((prev) => ({ ...prev, open: false }))}
+        />
+      ) : null}
       {renderPublishingModal}
     </div>
-  )
-}
-
-function ImportPendingModal({ onClose }: { onClose: () => void }) {
-  return (
-    <Modal
-      title="Import / Upload recordings"
-      subtitle="Pending GameCut backend endpoint"
-      onClose={onClose}
-    >
-      <div className="gc-modal-stack">
-        <p className="body-copy">
-          The current GameCut FastAPI client only exposes <code>GET /api/recordings</code> and{' '}
-          <code>GET /api/projects</code> (plus <code>/api/vision-review/*</code>). No upload or
-          filesystem-import endpoint is wired yet, so this UI does not simulate uploads.
-        </p>
-        <p className="vr-note">
-          Once GameCut adds an import/upload endpoint (for example, registering a local capture path
-          or accepting multipart media), this dialog can submit directly to it and refresh the
-          recordings library.
-        </p>
-      </div>
-      <div className="modal-actions">
-        <div className="modal-actions-spacer" />
-        <button type="button" className="btn btn-primary" onClick={onClose}>
-          Close
-        </button>
-      </div>
-    </Modal>
   )
 }

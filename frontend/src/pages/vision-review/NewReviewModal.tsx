@@ -1,59 +1,119 @@
 import { useMemo, useState } from 'react'
-import { Check, Search } from 'lucide-react'
+import { Check, Search, X } from 'lucide-react'
 import { Modal } from '../../components/ui/UiPrimitives'
-import type { Recording } from '../../types/domain'
-import type { CreateReviewProjectInput } from '../../types/production'
+import {
+  toBackendCreateReviewPayload,
+  validateCreateReviewInput,
+} from '../../services/visionReviewAdapter'
+import { visionReviewApi } from '../../services/visionReviewApi'
+import type { BackendRecordingSummary, Recording } from '../../types/domain'
+import type { VisionReviewDetail } from '../../types/visionReview'
+
+type PickerRecording = {
+  id: number
+  filename: string
+  availability?: string
+  duration_seconds?: number | null
+  metaLabel: string
+  unavailable: boolean
+}
+
+function normalizePickerRecording(rec: Recording | BackendRecordingSummary): PickerRecording {
+  const availability = rec.availability ?? 'pending_ingest'
+  const unavailable = availability === 'missing' || availability === 'offline'
+  const parts: string[] = []
+  if ('video' in rec && rec.video?.width && rec.video?.height) {
+    parts.push(`${rec.video.width}×${rec.video.height}`)
+  }
+  if ('video' in rec && rec.video?.codec) {
+    parts.push(rec.video.codec)
+  }
+  if ('hdr' in rec && rec.hdr?.type) {
+    parts.push(rec.hdr.type)
+  }
+  if (rec.duration_seconds) {
+    parts.push(`${Math.max(1, Math.round(rec.duration_seconds / 60))}m`)
+  }
+  parts.push(availability.replace('_', ' '))
+  return {
+    id: rec.id,
+    filename: rec.filename,
+    availability,
+    duration_seconds: rec.duration_seconds ?? null,
+    metaLabel: parts.join(' · '),
+    unavailable,
+  }
+}
 
 export function NewReviewModal({
   recordings,
-  onClose,
-  onCreate,
   isMockMode,
-  backendUnavailable = false,
+  onClose,
+  onCreated,
 }: {
-  recordings: Recording[]
-  onClose: () => void
-  onCreate: (input: CreateReviewProjectInput) => Promise<void>
+  recordings: Array<Recording | BackendRecordingSummary>
   isMockMode: boolean
-  backendUnavailable?: boolean
+  onClose: () => void
+  onCreated: (review: VisionReviewDetail) => void | Promise<void>
 }) {
-  const [title, setTitle] = useState('')
-  const [description, setDescription] = useState('')
-  const [creativeDirection, setCreativeDirection] = useState('')
-  const [editingPreferences, setEditingPreferences] = useState('')
-  const [search, setSearch] = useState('')
+  const [name, setName] = useState('')
   const [selectedIds, setSelectedIds] = useState<number[]>([])
+  const [aiReviewEnabled, setAiReviewEnabled] = useState(false)
+  const [instructions, setInstructions] = useState('')
+  const [search, setSearch] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
+  const normalizedRecordings = useMemo(
+    () => recordings.map(normalizePickerRecording),
+    [recordings],
+  )
+
+  const recordingById = useMemo(() => {
+    const map = new Map<number, PickerRecording>()
+    for (const rec of normalizedRecordings) map.set(rec.id, rec)
+    return map
+  }, [normalizedRecordings])
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    if (!q) return recordings
-    return recordings.filter((rec) =>
-      `${rec.filename} ${rec.video?.codec || ''} ${rec.hdr?.type || ''} ${rec.id}`
-        .toLowerCase()
-        .includes(q),
+    if (!q) return normalizedRecordings
+    return normalizedRecordings.filter((rec) =>
+      `${rec.filename} ${rec.metaLabel} ${rec.id}`.toLowerCase().includes(q),
     )
-  }, [recordings, search])
+  }, [normalizedRecordings, search])
 
-  const toggleRecording = (id: number) => {
+  const toggleRecording = (rec: PickerRecording) => {
+    if (rec.unavailable && !selectedIds.includes(rec.id)) return
     setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+      prev.includes(rec.id) ? prev.filter((item) => item !== rec.id) : [...prev, rec.id],
     )
+    setError('')
+  }
+
+  const removeRecording = (id: number) => {
+    setSelectedIds((prev) => prev.filter((item) => item !== id))
   }
 
   const handleSubmit = async () => {
-    if (backendUnavailable || !title.trim() || selectedIds.length === 0) return
+    const input = {
+      name,
+      recording_ids: selectedIds,
+      ai_review_enabled: aiReviewEnabled,
+      instructions,
+    }
+    const validationErrors = validateCreateReviewInput(input)
+    if (validationErrors.length > 0) {
+      setError(validationErrors.join(' '))
+      return
+    }
+
     setSubmitting(true)
     setError('')
     try {
-      await onCreate({
-        title: title.trim(),
-        description: description.trim(),
-        creative_direction: creativeDirection.trim(),
-        editing_preferences: editingPreferences.trim(),
-        source_recording_ids: selectedIds,
-      })
+      const payload = toBackendCreateReviewPayload(input)
+      const created = await visionReviewApi.createReview(payload)
+      await onCreated(created)
       onClose()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -64,24 +124,15 @@ export function NewReviewModal({
 
   return (
     <Modal
-      title="New Review Project"
+      title="New Review"
       subtitle={
         isMockMode
-          ? 'Group one or more recordings with context for future local AI analysis (Mock mode).'
-          : 'Group one or more recordings with context for deliverables and future local AI analysis.'
+          ? 'Group one or more GameCut recordings into a Review for manual or future local AI editing (Mock mode).'
+          : 'Group one or more GameCut recordings into a Review for manual or queued local AI analysis.'
       }
       onClose={onClose}
     >
       <div className="gc-modal-stack">
-        {backendUnavailable ? (
-          <div className="inline-notice" role="status">
-            <span>
-              GameCut has not implemented <code>POST /api/review-projects</code> yet. No mock data
-              is substituted in real mode. See <code>docs/gamecut-production-workflow.md</code>.
-            </span>
-          </div>
-        ) : null}
-
         {error ? (
           <div className="inline-notice notice-error" role="alert">
             <span>{error}</span>
@@ -89,85 +140,110 @@ export function NewReviewModal({
         ) : null}
 
         <label className="form-field">
-          <span>Project title</span>
+          <span>Review name</span>
           <input
-            value={title}
-            placeholder="e.g. Elden Ring Boss Rush Session"
-            onChange={(event) => setTitle(event.target.value)}
+            value={name}
+            maxLength={200}
+            placeholder="e.g. Boss Rush Multi-Session Cut"
+            onChange={(event) => {
+              setName(event.target.value)
+              if (error) setError('')
+            }}
           />
         </label>
 
+        {selectedIds.length > 0 ? (
+          <div className="form-field">
+            <span>Selected source videos ({selectedIds.length})</span>
+            <div className="vr-selected-chips" aria-label="Selected videos">
+              {selectedIds.map((id) => {
+                const rec = recordingById.get(id)
+                return (
+                  <div key={id} className="vr-selected-chip">
+                    <span className="vr-selected-chip-name">
+                      {rec ? rec.filename : `Recording #${id}`}
+                    </span>
+                    <button
+                      type="button"
+                      className="vr-selected-chip-remove"
+                      aria-label={`Remove ${rec ? rec.filename : `Recording #${id}`}`}
+                      onClick={() => removeRecording(id)}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        ) : null}
+
         <div className="form-field">
-          <span>Source recordings ({selectedIds.length} selected)</span>
+          <span>Add GameCut recordings</span>
           <label className="search-input gc-full-search">
             <Search size={13} />
             <input
-              placeholder="Search GameCut recordings..."
+              placeholder="Search recordings by filename, codec, or status..."
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />
           </label>
-          <div className="gc-rec-picker" role="group" aria-label="Source recordings">
+          <div className="gc-rec-picker" role="group" aria-label="Available GameCut recordings">
             {filtered.length ? (
               filtered.map((rec) => {
                 const selected = selectedIds.includes(rec.id)
+                const disabled = rec.unavailable && !selected
                 return (
                   <button
                     key={rec.id}
                     type="button"
                     role="checkbox"
                     aria-checked={selected}
-                    className={`gc-rec-option${selected ? ' selected' : ''}`}
-                    onClick={() => toggleRecording(rec.id)}
+                    disabled={disabled}
+                    className={`gc-rec-option${selected ? ' selected' : ''}${disabled ? ' is-disabled' : ''}`}
+                    onClick={() => toggleRecording(rec)}
                   >
                     <span className={`check-btn${selected ? ' checked' : ''}`} aria-hidden="true">
                       {selected ? <Check size={11} /> : null}
                     </span>
                     <span className="gc-rec-option-main">
                       <strong>{rec.filename}</strong>
-                      <small className="tabular">
-                        {rec.video?.width || '—'}×{rec.video?.height || '—'} ·{' '}
-                        {rec.video?.codec || 'unknown'} · {rec.hdr?.type || 'SDR'}
-                        {rec.duration_seconds ? ` · ${Math.round(rec.duration_seconds / 60)}m` : ''}
-                      </small>
+                      <small className="tabular">{rec.metaLabel}</small>
                     </span>
                   </button>
                 )
               })
             ) : (
-              <div className="cselect-empty">No matching recordings</div>
+              <div className="cselect-empty">No matching recordings found</div>
             )}
           </div>
         </div>
 
-        <label className="form-field">
-          <span>Project description &amp; content context (optional)</span>
-          <textarea
-            rows={2}
-            value={description}
-            placeholder="What is the intended video content about? Used later as context for local AI analysis."
-            onChange={(event) => setDescription(event.target.value)}
+        <label className="vr-checkbox-card">
+          <input
+            type="checkbox"
+            checked={aiReviewEnabled}
+            onChange={(event) => setAiReviewEnabled(event.target.checked)}
           />
+          <div className="vr-checkbox-card-body">
+            <strong>Enable AI Review</strong>
+            <span>
+              {aiReviewEnabled
+                ? 'This Review will enter the queued_for_ai state awaiting a local AI analysis worker. No edits are generated automatically or auto-approved.'
+                : 'Leave unchecked to start directly in manual review mode and add/approve proposed edits yourself.'}
+            </span>
+          </div>
         </label>
 
-        <div className="form-grid">
-          <label className="form-field">
-            <span>Creative direction (optional)</span>
-            <input
-              value={creativeDirection}
-              placeholder="e.g. Fast-paced, highlight hooks"
-              onChange={(event) => setCreativeDirection(event.target.value)}
-            />
-          </label>
-          <label className="form-field">
-            <span>Editing preferences (optional)</span>
-            <input
-              value={editingPreferences}
-              placeholder="e.g. Cut idle menus, keep combat audio"
-              onChange={(event) => setEditingPreferences(event.target.value)}
-            />
-          </label>
-        </div>
+        <label className="form-field">
+          <span>Editing instructions / context (optional)</span>
+          <textarea
+            rows={3}
+            value={instructions}
+            placeholder="Describe pacing, moments to keep or remove, or target format. Saved on the Review for manual editing and future local AI analysis."
+            onChange={(event) => setInstructions(event.target.value)}
+          />
+        </label>
 
         <div className="modal-actions">
           <div className="modal-actions-spacer" />
@@ -177,10 +253,14 @@ export function NewReviewModal({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={backendUnavailable || submitting || !title.trim() || selectedIds.length === 0}
+            disabled={submitting || !name.trim() || selectedIds.length === 0}
             onClick={() => void handleSubmit()}
           >
-            {submitting ? 'Creating...' : 'Create review project'}
+            {submitting
+              ? 'Creating...'
+              : aiReviewEnabled
+                ? 'Create & Queue for AI'
+                : 'Create Review'}
           </button>
         </div>
       </div>

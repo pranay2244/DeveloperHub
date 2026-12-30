@@ -22,6 +22,13 @@ export function parseHashRoute(hash: string): RouteState {
   const scopeParam = params.get('scope')
   const scope = isScope(scopeParam) ? scopeParam : undefined
 
+  if (parts[0] === 'pipeline') {
+    const runId =
+      parts[1] === 'runs' && parts[2] ? decodeURIComponent(parts[2]) : undefined
+    return runId
+      ? { section: 'global', page: 'pipeline', runId }
+      : { section: 'global', page: 'pipeline' }
+  }
   if (parts[0] === 'analytics') {
     return { section: 'global', page: 'analytics', scope }
   }
@@ -32,11 +39,23 @@ export function parseHashRoute(hash: string): RouteState {
     const view = GAMECUT_VIEWS.includes(parts[1] as GameCutView)
       ? (parts[1] as GameCutView)
       : 'dashboard'
+    const isReviewRoute = view === 'vision-review' && parts[2] === 'reviews' && Boolean(parts[3])
+    const reviewId = isReviewRoute ? decodeURIComponent(parts[3]) : undefined
     const candidateId =
-      view === 'vision-review' && parts[2] ? decodeURIComponent(parts[2]) : undefined
+      view === 'vision-review' && !isReviewRoute && parts[2] && parts[2] !== 'reviews'
+        ? decodeURIComponent(parts[2])
+        : undefined
     const projectId = params.get('project') || undefined
     const deliverableId = params.get('deliverable') || undefined
-    return { section: 'service', service: 'gamecut', view, candidateId, projectId, deliverableId }
+    return {
+      section: 'service',
+      service: 'gamecut',
+      view,
+      reviewId,
+      candidateId,
+      projectId,
+      deliverableId,
+    }
   }
   if (parts[0] === 'codeacademy') {
     const view = CODEACADEMY_VIEWS.includes(parts[1] as CodeAcademyView)
@@ -50,6 +69,9 @@ export function parseHashRoute(hash: string): RouteState {
 
 export function formatHashRoute(route: RouteState): string {
   if (route.section === 'global') {
+    if (route.page === 'pipeline' && route.runId) {
+      return `#/pipeline/runs/${encodeURIComponent(route.runId)}`
+    }
     const base = `#/${route.page}`
     if (route.scope && (route.page === 'analytics' || route.page === 'calendar')) {
       return `${base}?scope=${route.scope}`
@@ -57,10 +79,12 @@ export function formatHashRoute(route: RouteState): string {
     return base
   }
   if (route.service === 'gamecut') {
-    const base =
-      route.view === 'vision-review' && route.candidateId
-        ? `#/gamecut/vision-review/${encodeURIComponent(route.candidateId)}`
-        : `#/gamecut/${route.view}`
+    let base = `#/gamecut/${route.view}`
+    if (route.view === 'vision-review' && route.reviewId) {
+      base = `#/gamecut/vision-review/reviews/${encodeURIComponent(route.reviewId)}`
+    } else if (route.view === 'vision-review' && route.candidateId) {
+      base = `#/gamecut/vision-review/${encodeURIComponent(route.candidateId)}`
+    }
     const query = new URLSearchParams()
     if (route.projectId) query.set('project', route.projectId)
     if (route.deliverableId) query.set('deliverable', route.deliverableId)

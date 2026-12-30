@@ -13,7 +13,13 @@ export default defineConfig(({ mode }) => {
   const apiMode = parseApiMode(env.API_MODE)
   const port = parsePort(env.DEV_PORT, apiMode === 'mock' ? 3000 : 5173)
   const host = (env.DEV_HOST ?? '').trim() || '0.0.0.0'
-  const allowedHosts = parseAllowedHosts(env.ALLOWED_HOSTS)
+  const envAllowedHosts = parseAllowedHosts(env.ALLOWED_HOSTS)
+  const allowedHosts =
+    envAllowedHosts === true
+      ? true
+      : envAllowedHosts
+        ? Array.from(new Set(envAllowedHosts))
+        : undefined
 
   const plugins: PluginOption[] = [react()]
   const proxy = apiMode === 'real' ? buildRealProxyConfig(env) : {}

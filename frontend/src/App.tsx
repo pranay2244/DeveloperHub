@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { AppShell } from './components/layout/AppShell'
 import { Sidebar } from './components/layout/Sidebar'
@@ -6,20 +6,38 @@ import { TopBar } from './components/layout/TopBar'
 import { CustomSelect, SearchableSelect } from './components/ui/SelectControls'
 import { Modal } from './components/ui/UiPrimitives'
 import { AnalyticsPage } from './pages/AnalyticsPage'
-import { CalendarPage } from './pages/CalendarPage'
+import { CalendarPage, computeMonthGridRange } from './pages/CalendarPage'
 import { CodeAcademyPage } from './pages/CodeAcademyPage'
 import { GameCutPage } from './pages/GameCutPage'
 import { OverviewPage } from './pages/OverviewPage'
-import { codeAcademyApi, gameCutApi } from './services/apiClient'
+import { PipelinePage } from './pages/PipelinePage'
+import { healthApi } from './services/apiClient'
+import { analyticsApi } from './services/analyticsApi.ts'
+import { isStatusOnlyUpdate, toBackendStatus } from './services/calendarAdapter.ts'
+import { calendarApi } from './services/calendarApi.ts'
+import {
+  CONTENT_STATUS_OPTIONS,
+  TOPIC_STATUS_OPTIONS,
+  withCurrentOption,
+  type ProductionRunUpdateInput,
+} from './services/codeAcademyAdapter.ts'
+import { codeAcademyApi } from './services/codeAcademyApi.ts'
+import { gameCutApi } from './services/gameCutApi.ts'
+import type { CodeAcademyRunSummary, OverviewSlice } from './services/overviewAdapter.ts'
+import { visionReviewApi, type AdaptedVisionReviewState } from './services/visionReviewApi.ts'
 import {
   calendarRepository,
+  todayIsoDate,
   type CalendarMode,
   type CreateCalendarEventInput,
   type UpdateCalendarEventInput,
 } from './services/calendarRepository'
 import type {
+  BackendGame,
   CalendarEvent,
+  CodeAcademyStageAction,
   ContentPiece,
+  HealthResponse,
   ProductionRun,
   Project,
   Recording,
@@ -28,7 +46,12 @@ import type {
   ServiceId,
   ServiceState,
   Topic,
+  WorkflowActivityEvent,
+  WorkflowStage,
+  WorkflowTemplate,
+  YouTubeAnalyticsBundle,
 } from './types/domain'
+import type { VisionReviewSummary } from './types/visionReview'
 import { formatHashRoute, parseHashRoute } from './utils/routing'
 
 function readInitialRoute(): RouteState {
@@ -55,38 +78,121 @@ export default function App() {
   const [openCalendarCreate, setOpenCalendarCreate] = useState(false)
   const [openNewProjectModal, setOpenNewProjectModal] = useState(false)
 
-  const [gameCutState, setGameCutState] = useState<ServiceState>('checking')
-  const [isGameCutMockMode, setIsGameCutMockMode] = useState(false)
-  const [isCodeAcademyMockMode, setIsCodeAcademyMockMode] = useState(false)
-  const [codeAcademyState, setCodeAcademyState] = useState<ServiceState>('checking')
+  const [backendHealth, setBackendHealth] = useState<HealthResponse | null>(null)
+  const [healthChecked, setHealthChecked] = useState(false)
+  const [isMockMode, setIsMockMode] = useState(false)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [error, setError] = useState('')
 
   const [recordings, setRecordings] = useState<Recording[]>([])
+  const [recordingsError, setRecordingsError] = useState('')
+  const [recordingsLoading, setRecordingsLoading] = useState(false)
+  const [recordingsUpdatedAt, setRecordingsUpdatedAt] = useState<string | null>(null)
+  const [games, setGames] = useState<BackendGame[]>([])
   const [projects, setProjects] = useState<Project[]>([])
+  const [projectsError, setProjectsError] = useState('')
+  const [projectsLoading, setProjectsLoading] = useState(false)
+  const [projectsUpdatedAt, setProjectsUpdatedAt] = useState<string | null>(null)
   const [topics, setTopics] = useState<Topic[]>([])
   const [content, setContent] = useState<ContentPiece[]>([])
+  const [topicsError, setTopicsError] = useState('')
+  const [contentError, setContentError] = useState('')
+  const [codeAcademyLoading, setCodeAcademyLoading] = useState(false)
+  const [codeAcademyUpdatedAt, setCodeAcademyUpdatedAt] = useState<string | null>(null)
+  const [visionStateSlice, setVisionStateSlice] = useState<OverviewSlice<AdaptedVisionReviewState>>({
+    data: null,
+    loading: false,
+    error: '',
+    updatedAt: null,
+  })
+  const [reviewsSlice, setReviewsSlice] = useState<
+    OverviewSlice<{ items: VisionReviewSummary[]; total: number }>
+  >({
+    data: null,
+    loading: false,
+    error: '',
+    updatedAt: null,
+  })
+  const [youtubeSlice, setYoutubeSlice] = useState<OverviewSlice<YouTubeAnalyticsBundle>>({
+    data: null,
+    loading: false,
+    error: '',
+    updatedAt: null,
+  })
+  const [runSummarySlice, setRunSummarySlice] = useState<OverviewSlice<CodeAcademyRunSummary>>({
+    data: null,
+    loading: false,
+    error: '',
+    updatedAt: null,
+  })
+  const overviewExtrasSeqRef = useRef(0)
+  const overviewExtrasLoadedRef = useRef(false)
+  const overviewRunsSeqRef = useRef(0)
+  const lastOverviewRunsSigRef = useRef('')
+  const isOverviewPage = route.section === 'global' && route.page === 'overview'
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([])
+  const [calendarLoading, setCalendarLoading] = useState(false)
+  const [calendarError, setCalendarError] = useState('')
+  const [calendarRange, setCalendarRange] = useState<{
+    fromDate: string | null
+    toDate: string | null
+  }>(() => computeMonthGridRange(todayIsoDate()))
+  const [calendarRefreshKey, setCalendarRefreshKey] = useState(0)
+  const calendarFetchSeqRef = useRef(0)
+  const isCalendarPage = route.section === 'global' && route.page === 'calendar'
+  const effectiveCalendarRange = useMemo(
+    () => (isCalendarPage ? calendarRange : { fromDate: null, toDate: null }),
+    [isCalendarPage, calendarRange],
+  )
 
-  const calendarMode: CalendarMode =
-    isGameCutMockMode || isCodeAcademyMockMode ? 'mock' : 'real'
-  const healthResolved = gameCutState !== 'checking' || codeAcademyState !== 'checking'
+  const backendState: ServiceState = !healthChecked
+    ? 'checking'
+    : backendHealth?.status === 'ok' && backendHealth.database.status === 'ok'
+      ? 'online'
+      : 'offline'
+  const gameCutState: ServiceState = backendState
+  const codeAcademyState: ServiceState = backendState
+  const isGameCutMockMode = isMockMode
+  const calendarMode: CalendarMode = isMockMode ? 'mock' : 'real'
+  const healthResolved = healthChecked
 
   const [selectedContentId, setSelectedContentId] = useState<number | null>(null)
   const [runs, setRuns] = useState<ProductionRun[]>([])
+  const [runsLoading, setRunsLoading] = useState(false)
+  const [runsError, setRunsError] = useState('')
+  const [runsActionError, setRunsActionError] = useState('')
+  const [workflowTemplates, setWorkflowTemplates] = useState<WorkflowTemplate[]>([])
+  const [workflowTemplatesError, setWorkflowTemplatesError] = useState('')
+  const [workflowActivity, setWorkflowActivity] = useState<WorkflowActivityEvent[]>([])
+  const [workflowActivityLoading, setWorkflowActivityLoading] = useState(false)
+  const [workflowActivityError, setWorkflowActivityError] = useState('')
+  const [creatingRun, setCreatingRun] = useState(false)
+  const [updatingRun, setUpdatingRun] = useState(false)
+  const [creatingWorkflow, setCreatingWorkflow] = useState(false)
+  const [updatingStageId, setUpdatingStageId] = useState<number | null>(null)
+  const runsFetchSeqRef = useRef(0)
+  const activityFetchSeqRef = useRef(0)
 
   const [modal, setModal] = useState<'topic' | 'content' | null>(null)
   const [editingTopic, setEditingTopic] = useState<Topic | null>(null)
   const [editingContent, setEditingContent] = useState<ContentPiece | null>(null)
   const [topicToDelete, setTopicToDelete] = useState<Topic | null>(null)
+  const [contentToDelete, setContentToDelete] = useState<ContentPiece | null>(null)
+  const [savingTopic, setSavingTopic] = useState(false)
+  const [savingContent, setSavingContent] = useState(false)
+  const [deletingTopic, setDeletingTopic] = useState(false)
+  const [deletingContent, setDeletingContent] = useState(false)
+  const [topicModalError, setTopicModalError] = useState('')
+  const [contentModalError, setContentModalError] = useState('')
 
-  const [topicForm, setTopicForm] = useState({ title: '', description: '' })
+  const [topicForm, setTopicForm] = useState({ title: '', description: '', status: 'active' })
   const [contentForm, setContentForm] = useState({
     title: '',
     description: '',
     topic_id: '',
     content_type: 'long_form',
     target_duration_seconds: '',
+    status: 'idea',
   })
 
   const navigate = useCallback((next: RouteState) => {
@@ -141,38 +247,232 @@ export default function App() {
     [route, navigate],
   )
 
+  const loadOverviewVisionReview = useCallback(async () => {
+    const seq = overviewExtrasSeqRef.current + 1
+    overviewExtrasSeqRef.current = seq
+    setVisionStateSlice((prev) => ({ ...prev, loading: true, error: '' }))
+    setReviewsSlice((prev) => ({ ...prev, loading: true, error: '' }))
+    const [stateResult, reviewsResult] = await Promise.allSettled([
+      visionReviewApi.getState(),
+      visionReviewApi.listReviews({ limit: 200 }),
+    ])
+    if (seq !== overviewExtrasSeqRef.current) return
+    const now = new Date().toISOString()
+    if (stateResult.status === 'fulfilled') {
+      setVisionStateSlice({ data: stateResult.value, loading: false, error: '', updatedAt: now })
+    } else {
+      const reason = stateResult.reason
+      setVisionStateSlice((prev) => ({
+        ...prev,
+        loading: false,
+        error: reason instanceof Error ? reason.message : 'Could not load Vision Review state.',
+      }))
+    }
+    if (reviewsResult.status === 'fulfilled') {
+      setReviewsSlice({ data: reviewsResult.value, loading: false, error: '', updatedAt: now })
+    } else {
+      const reason = reviewsResult.reason
+      setReviewsSlice((prev) => ({
+        ...prev,
+        loading: false,
+        error: reason instanceof Error ? reason.message : 'Could not load Vision Reviews.',
+      }))
+    }
+  }, [])
+
+  const loadOverviewYouTube = useCallback(async () => {
+    setYoutubeSlice((prev) => ({ ...prev, loading: true, error: '' }))
+    try {
+      const bundle = await analyticsApi.getYouTubeAnalytics({ scope: 'all', periodDays: 56 })
+      setYoutubeSlice({
+        data: bundle,
+        loading: false,
+        error: '',
+        updatedAt: new Date().toISOString(),
+      })
+    } catch (err) {
+      setYoutubeSlice((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Could not load YouTube Analytics.',
+      }))
+    }
+  }, [])
+
+  const loadOverviewRunSummary = useCallback(async (pieces: ContentPiece[]) => {
+    const seq = overviewRunsSeqRef.current + 1
+    overviewRunsSeqRef.current = seq
+    if (!pieces.length) {
+      setRunSummarySlice({
+        data: {
+          totalRuns: 0,
+          statusCounts: {},
+          checkedContentCount: 0,
+          totalContentCount: 0,
+          failedContentCount: 0,
+          isPartial: false,
+        },
+        loading: false,
+        error: '',
+        updatedAt: new Date().toISOString(),
+      })
+      return
+    }
+    const MAX_RUN_SCAN_PIECES = 25
+    const subset = pieces.slice(0, MAX_RUN_SCAN_PIECES)
+    setRunSummarySlice((prev) => ({ ...prev, loading: true, error: '' }))
+    const results = await Promise.allSettled(
+      subset.map((piece) => codeAcademyApi.listAllProductionRuns(piece.id)),
+    )
+    if (seq !== overviewRunsSeqRef.current) return
+    const statusCounts: Record<string, number> = {}
+    let totalRuns = 0
+    let failedContentCount = 0
+    for (const res of results) {
+      if (res.status === 'fulfilled') {
+        totalRuns += res.value.length
+        for (const run of res.value) {
+          const key = (run.status || 'unknown').trim()
+          statusCounts[key] = (statusCounts[key] ?? 0) + 1
+        }
+      } else {
+        failedContentCount += 1
+      }
+    }
+    if (failedContentCount === results.length && results.length > 0) {
+      setRunSummarySlice((prev) => ({
+        ...prev,
+        loading: false,
+        error: 'Could not load production runs from CodeAcademy.',
+      }))
+      return
+    }
+    setRunSummarySlice({
+      data: {
+        totalRuns,
+        statusCounts,
+        checkedContentCount: subset.length,
+        totalContentCount: pieces.length,
+        failedContentCount,
+        isPartial: pieces.length > subset.length,
+      },
+      loading: false,
+      error: '',
+      updatedAt: new Date().toISOString(),
+    })
+  }, [])
+
+  const loadOverviewExtras = useCallback(async () => {
+    overviewExtrasLoadedRef.current = true
+    await Promise.allSettled([loadOverviewVisionReview(), loadOverviewYouTube()])
+  }, [loadOverviewVisionReview, loadOverviewYouTube])
+
   const refresh = useCallback(async () => {
     setIsRefreshing(true)
+    setRecordingsLoading(true)
+    setProjectsLoading(true)
+    setCodeAcademyLoading(true)
     setError('')
     try {
-      const results = await Promise.allSettled([
-        gameCutApi.health(),
-        codeAcademyApi.health(),
-        gameCutApi.listRecordings(100),
-        gameCutApi.listProjects(),
-        codeAcademyApi.listTopics(100),
-        codeAcademyApi.listContent(100),
-      ])
+      const [healthResult, recordingsResult, gamesResult, topicsResult, contentResult] =
+        await Promise.allSettled([
+          healthApi.check(),
+          gameCutApi.listAllRecordings(),
+          gameCutApi.listAllGames(),
+          codeAcademyApi.listAllTopics(),
+          codeAcademyApi.listAllContentPieces(),
+        ])
 
-      setGameCutState(results[0].status === 'fulfilled' ? 'online' : 'offline')
-      setIsGameCutMockMode(
-        results[0].status === 'fulfilled' && results[0].value.mode === 'mock',
-      )
-      setCodeAcademyState(results[1].status === 'fulfilled' ? 'online' : 'offline')
-      setIsCodeAcademyMockMode(
-        results[1].status === 'fulfilled' && results[1].value.mode === 'mock',
-      )
+      const now = new Date().toISOString()
+      const gameTitleById = new Map<number, string>()
+      if (gamesResult.status === 'fulfilled') {
+        setGames(gamesResult.value)
+        for (const game of gamesResult.value) {
+          gameTitleById.set(game.id, game.title)
+        }
+      }
 
-      if (results[2].status === 'fulfilled') setRecordings(results[2].value.items || [])
-      if (results[3].status === 'fulfilled') setProjects(results[3].value)
-      if (results[4].status === 'fulfilled') setTopics(results[4].value)
-      if (results[5].status === 'fulfilled') setContent(results[5].value)
+      let projectsFailed = false
+      try {
+        const projectList = await gameCutApi.listAllProjects({}, gameTitleById)
+        setProjects(projectList)
+        setProjectsError('')
+        setProjectsUpdatedAt(now)
+      } catch (projErr) {
+        projectsFailed = true
+        setProjectsError(
+          projErr instanceof Error ? projErr.message : 'Could not load GameCut projects.',
+        )
+      } finally {
+        setProjectsLoading(false)
+      }
 
-      if (results.slice(2).some((res) => res.status === 'rejected')) {
+      let degradedMessage = ''
+      if (healthResult.status === 'fulfilled') {
+        const { health, isMockMode: mockHeader } = healthResult.value
+        const isHealthy = health.status === 'ok' && health.database.status === 'ok'
+        setBackendHealth(health)
+        setIsMockMode(mockHeader)
+        setHealthChecked(true)
+        if (!isHealthy) {
+          degradedMessage = health.database.error
+            ? `Backend database health check failed (${health.database.error}).`
+            : 'Backend database health check reported a degraded state.'
+        }
+      } else {
+        setBackendHealth(null)
+        setIsMockMode(false)
+        setHealthChecked(true)
+      }
+
+      if (recordingsResult.status === 'fulfilled') {
+        setRecordings(recordingsResult.value)
+        setRecordingsError('')
+        setRecordingsUpdatedAt(now)
+      } else {
+        const reason = recordingsResult.reason
+        setRecordingsError(
+          reason instanceof Error ? reason.message : 'Could not load GameCut recordings.',
+        )
+      }
+      setRecordingsLoading(false)
+
+      if (topicsResult.status === 'fulfilled') {
+        setTopics(topicsResult.value)
+        setTopicsError('')
+        setCodeAcademyUpdatedAt(now)
+      } else {
+        const reason = topicsResult.reason
+        setTopicsError(reason instanceof Error ? reason.message : 'Could not load topics.')
+      }
+
+      if (contentResult.status === 'fulfilled') {
+        setContent(contentResult.value)
+        setContentError('')
+        setCodeAcademyUpdatedAt(now)
+        setSelectedContentId((prev) =>
+          prev !== null && contentResult.value.some((item) => item.id === prev) ? prev : null,
+        )
+      } else {
+        const reason = contentResult.reason
+        setContentError(reason instanceof Error ? reason.message : 'Could not load content pieces.')
+      }
+
+      if (degradedMessage) {
+        setError(degradedMessage)
+      } else if (
+        projectsFailed ||
+        recordingsResult.status === 'rejected' ||
+        gamesResult.status === 'rejected' ||
+        topicsResult.status === 'rejected' ||
+        contentResult.status === 'rejected'
+      ) {
         setError('Some module data could not be loaded. Check the backend services.')
       }
+      setCalendarRefreshKey((prev) => prev + 1)
     } finally {
       setIsRefreshing(false)
+      setCodeAcademyLoading(false)
     }
   }, [])
 
@@ -181,27 +481,107 @@ export default function App() {
   }, [refresh])
 
   useEffect(() => {
+    if (!isOverviewPage || overviewExtrasLoadedRef.current) return
+    void loadOverviewExtras()
+  }, [isOverviewPage, loadOverviewExtras])
+
+  useEffect(() => {
+    if (!isOverviewPage || !healthResolved || codeAcademyLoading || contentError) return
+    const sig = content.map((item) => `${item.id}:${item.updated_at ?? ''}`).join('|')
+    if (lastOverviewRunsSigRef.current === sig) return
+    lastOverviewRunsSigRef.current = sig
+    void loadOverviewRunSummary(content)
+  }, [isOverviewPage, healthResolved, codeAcademyLoading, contentError, content, loadOverviewRunSummary])
+
+  const handleRefreshOverview = useCallback(async () => {
+    lastOverviewRunsSigRef.current = ''
+    await Promise.allSettled([refresh(), loadOverviewExtras()])
+  }, [refresh, loadOverviewExtras])
+
+  const loadCalendarEvents = useCallback(
+    async (
+      mode: CalendarMode,
+      range: { fromDate: string | null; toDate: string | null },
+    ) => {
+      if (mode === 'mock') {
+        calendarFetchSeqRef.current += 1
+        setCalendarLoading(false)
+        setCalendarError('')
+        setCalendarEvents(calendarRepository.list('mock'))
+        return
+      }
+      const seq = calendarFetchSeqRef.current + 1
+      calendarFetchSeqRef.current = seq
+      setCalendarLoading(true)
+      setCalendarError('')
+      try {
+        const items = await calendarApi.listAllEvents({
+          fromDate: range.fromDate,
+          toDate: range.toDate,
+        })
+        if (seq !== calendarFetchSeqRef.current) return
+        setCalendarEvents(items)
+        setCalendarError('')
+      } catch (err) {
+        if (seq !== calendarFetchSeqRef.current) return
+        setCalendarError(err instanceof Error ? err.message : 'Could not load calendar events.')
+      } finally {
+        if (seq === calendarFetchSeqRef.current) {
+          setCalendarLoading(false)
+        }
+      }
+    },
+    [],
+  )
+
+  useEffect(() => {
     if (!healthResolved) return
-    setCalendarEvents(calendarRepository.list(calendarMode))
-  }, [healthResolved, calendarMode])
+    void loadCalendarEvents(calendarMode, effectiveCalendarRange)
+  }, [healthResolved, calendarMode, effectiveCalendarRange, calendarRefreshKey, loadCalendarEvents])
+
+  const clearSelectedRunsState = useCallback(() => {
+    runsFetchSeqRef.current += 1
+    activityFetchSeqRef.current += 1
+    setSelectedContentId(null)
+    setRuns([])
+    setRunsError('')
+    setRunsActionError('')
+    setWorkflowActivity([])
+    setWorkflowActivityError('')
+  }, [])
 
   const openNewTopic = () => {
     setEditingTopic(null)
-    setTopicForm({ title: '', description: '' })
+    setTopicForm({ title: '', description: '', status: 'active' })
+    setTopicModalError('')
     setModal('topic')
   }
 
   const openEditTopic = (topic: Topic) => {
     setEditingTopic(topic)
-    setTopicForm({ title: topic.title, description: topic.description || '' })
+    setTopicForm({
+      title: topic.title,
+      description: topic.description || '',
+      status: topic.status || 'active',
+    })
+    setTopicModalError('')
     setModal('topic')
   }
 
   const saveTopic = async () => {
+    if (savingTopic) return
+    const trimmedTitle = topicForm.title.trim()
+    if (!trimmedTitle) {
+      setTopicModalError('Topic title is required.')
+      return
+    }
+    setSavingTopic(true)
+    setTopicModalError('')
     try {
       const payload = {
-        title: topicForm.title.trim(),
+        title: trimmedTitle,
         description: topicForm.description.trim() || null,
+        status: topicForm.status.trim() || 'active',
       }
       if (editingTopic) {
         await codeAcademyApi.updateTopic(editingTopic.id, payload)
@@ -211,18 +591,33 @@ export default function App() {
       setModal(null)
       await refresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      setTopicModalError(message)
+      setError(message)
+    } finally {
+      setSavingTopic(false)
     }
   }
 
   const confirmDeleteTopic = async () => {
-    if (!topicToDelete) return
+    if (!topicToDelete || deletingTopic) return
+    const targetId = topicToDelete.id
+    const clearsSelected =
+      selectedContentId !== null &&
+      content.some((piece) => piece.id === selectedContentId && piece.topic_id === targetId)
+    setDeletingTopic(true)
+    setError('')
     try {
-      await codeAcademyApi.deleteTopic(topicToDelete.id)
+      await codeAcademyApi.deleteTopic(targetId)
       setTopicToDelete(null)
+      if (clearsSelected) {
+        clearSelectedRunsState()
+      }
       await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDeletingTopic(false)
     }
   }
 
@@ -234,7 +629,9 @@ export default function App() {
       topic_id: String(topics[0]?.id || ''),
       content_type: 'long_form',
       target_duration_seconds: '',
+      status: 'idea',
     })
+    setContentModalError('')
     setModal('content')
   }
 
@@ -248,78 +645,328 @@ export default function App() {
       target_duration_seconds: piece.target_duration_seconds
         ? String(piece.target_duration_seconds)
         : '',
+      status: piece.status || 'idea',
     })
+    setContentModalError('')
     setModal('content')
   }
 
   const saveContent = async () => {
+    if (savingContent) return
+    const trimmedTitle = contentForm.title.trim()
+    const topicIdNum = Number(contentForm.topic_id)
+    if (!trimmedTitle) {
+      setContentModalError('Content title is required.')
+      return
+    }
+    if (!Number.isInteger(topicIdNum) || topicIdNum < 1) {
+      setContentModalError('Please choose a valid topic.')
+      return
+    }
+    const rawDuration = contentForm.target_duration_seconds.trim()
+    let parsedDuration: number | null = null
+    if (rawDuration) {
+      const value = Number(rawDuration)
+      if (!Number.isFinite(value) || value <= 0 || !Number.isInteger(value)) {
+        setContentModalError('Target duration must be a positive whole number of seconds.')
+        return
+      }
+      parsedDuration = value
+    }
+
+    setSavingContent(true)
+    setContentModalError('')
     try {
       const payload = {
-        title: contentForm.title.trim(),
-        description: contentForm.description,
-        topic_id: Number(contentForm.topic_id),
+        title: trimmedTitle,
+        description: contentForm.description.trim() || null,
+        topic_id: topicIdNum,
         content_type: contentForm.content_type,
-        target_duration_seconds: contentForm.target_duration_seconds
-          ? Number(contentForm.target_duration_seconds)
-          : null,
+        target_duration_seconds: parsedDuration,
+        status: contentForm.status,
       }
       if (editingContent) {
-        await codeAcademyApi.updateContent(editingContent.id, payload)
+        await codeAcademyApi.updateContentPiece(editingContent.id, payload)
       } else {
-        await codeAcademyApi.createContent(payload)
+        await codeAcademyApi.createContentPiece(payload)
       }
       setModal(null)
       await refresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      setContentModalError(message)
+      setError(message)
+    } finally {
+      setSavingContent(false)
     }
   }
 
-  const loadRuns = async (contentId: number) => {
-    setSelectedContentId(contentId)
+  const confirmDeleteContent = async () => {
+    if (!contentToDelete || deletingContent) return
+    const targetId = contentToDelete.id
+    setDeletingContent(true)
+    setError('')
     try {
-      setRuns(await codeAcademyApi.listProductionRuns(contentId))
+      await codeAcademyApi.deleteContentPiece(targetId)
+      setContentToDelete(null)
+      if (selectedContentId === targetId) {
+        clearSelectedRunsState()
+      }
+      await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDeletingContent(false)
     }
   }
 
-  const createRun = async (contentId: number) => {
+  const loadWorkflowActivity = useCallback(async (workflowInstanceId: number) => {
+    const seq = activityFetchSeqRef.current + 1
+    activityFetchSeqRef.current = seq
+    setWorkflowActivityLoading(true)
+    setWorkflowActivityError('')
+    try {
+      const events = await codeAcademyApi.listAllWorkflowActivity(workflowInstanceId)
+      if (seq !== activityFetchSeqRef.current) return
+      setWorkflowActivity(events)
+    } catch (err) {
+      if (seq !== activityFetchSeqRef.current) return
+      setWorkflowActivity([])
+      setWorkflowActivityError(
+        err instanceof Error ? err.message : 'Could not load workflow activity.',
+      )
+    } finally {
+      if (seq === activityFetchSeqRef.current) {
+        setWorkflowActivityLoading(false)
+      }
+    }
+  }, [])
+
+  const loadRuns = async (contentId: number) => {
+    const seq = runsFetchSeqRef.current + 1
+    runsFetchSeqRef.current = seq
+    setSelectedContentId(contentId)
+    setRunsLoading(true)
+    setRunsError('')
+    setWorkflowTemplatesError('')
+    try {
+      const [runListResult, templatesResult] = await Promise.allSettled([
+        codeAcademyApi.listAllProductionRuns(contentId),
+        codeAcademyApi.listAllWorkflowTemplates({ isActive: true }),
+      ])
+      if (runListResult.status === 'rejected') {
+        throw runListResult.reason
+      }
+      const runsWithWorkflows = await Promise.all(
+        runListResult.value.map(async (run) => {
+          const workflow = await codeAcademyApi.getWorkflowForRun(run.id)
+          return { ...run, workflow_instance: workflow }
+        }),
+      )
+      if (seq !== runsFetchSeqRef.current) return
+      if (templatesResult.status === 'fulfilled') {
+        setWorkflowTemplates(templatesResult.value)
+        setWorkflowTemplatesError('')
+      } else {
+        setWorkflowTemplates([])
+        const tplErr = templatesResult.reason
+        setWorkflowTemplatesError(
+          tplErr instanceof Error ? tplErr.message : 'Could not load workflow templates.',
+        )
+      }
+      setRuns(runsWithWorkflows)
+    } catch (err) {
+      if (seq !== runsFetchSeqRef.current) return
+      const message = err instanceof Error ? err.message : String(err)
+      setRunsError(message)
+      setError(message)
+    } finally {
+      if (seq === runsFetchSeqRef.current) {
+        setRunsLoading(false)
+      }
+    }
+  }
+
+  const createRun = async (contentId: number, options?: { navigateToRuns?: boolean }) => {
+    if (creatingRun) return
+    setCreatingRun(true)
+    setRunsActionError('')
+    setError('')
     try {
       await codeAcademyApi.createProductionRun(contentId)
+      if (options?.navigateToRuns) {
+        navigate({ section: 'service', service: 'codeacademy', view: 'runs' })
+      }
       await loadRuns(contentId)
       await refresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      setRunsActionError(message)
+      setError(message)
+    } finally {
+      setCreatingRun(false)
     }
   }
 
-  const handleStageAction = async (stageId: number, action: 'start' | 'complete' | 'approve') => {
-    if (selectedContentId === null) return
+  const handleUpdateRun = async (runId: number, input: ProductionRunUpdateInput) => {
+    if (updatingRun) return
+    setUpdatingRun(true)
+    setRunsActionError('')
+    setError('')
     try {
-      await codeAcademyApi.transitionStage(stageId, action)
-      await loadRuns(selectedContentId)
-      await refresh()
+      const updated = await codeAcademyApi.updateProductionRun(runId, input)
+      setRuns((prev) =>
+        prev.map((run) =>
+          run.id === runId ? { ...updated, workflow_instance: run.workflow_instance } : run,
+        ),
+      )
+      if (selectedContentId !== null) {
+        await loadRuns(selectedContentId)
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      setRunsActionError(message)
+      setError(message)
+      throw err
+    } finally {
+      setUpdatingRun(false)
     }
   }
 
-  const handleCreateEvent = (input: CreateCalendarEventInput): string => {
-    const created = calendarRepository.create(input, calendarMode)
-    setCalendarEvents(calendarRepository.list(calendarMode))
-    return created.id
+  const handleCreateWorkflow = async (runId: number, templateId: number) => {
+    if (selectedContentId === null || creatingWorkflow) return
+    setCreatingWorkflow(true)
+    setRunsActionError('')
+    setError('')
+    try {
+      const created = await codeAcademyApi.createWorkflowForRun(runId, templateId)
+      setRuns((prev) =>
+        prev.map((run) =>
+          run.id === runId ? { ...run, workflow_instance: created } : run,
+        ),
+      )
+      await loadWorkflowActivity(created.id)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      setRunsActionError(message)
+      setError(message)
+    } finally {
+      setCreatingWorkflow(false)
+    }
   }
 
-  const handleUpdateEvent = (id: string, patch: UpdateCalendarEventInput) => {
-    calendarRepository.update(id, patch, calendarMode)
-    setCalendarEvents(calendarRepository.list(calendarMode))
+  const handleStageAction = async (
+    workflowInstanceId: number,
+    stage: WorkflowStage,
+    action: CodeAcademyStageAction,
+  ) => {
+    if (selectedContentId === null || updatingStageId !== null) return
+    setUpdatingStageId(stage.id)
+    setRunsActionError('')
+    setError('')
+    try {
+      await codeAcademyApi.transitionStage(workflowInstanceId, stage, action)
+      await loadRuns(selectedContentId)
+      await loadWorkflowActivity(workflowInstanceId)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      setRunsActionError(message)
+      setError(message)
+    } finally {
+      setUpdatingStageId(null)
+    }
   }
 
-  const handleDeleteEvent = (id: string) => {
-    calendarRepository.remove(id, calendarMode)
-    setCalendarEvents(calendarRepository.list(calendarMode))
+  const handleUpdateStageNotes = async (
+    workflowInstanceId: number,
+    stageId: number,
+    notes: string | null,
+  ) => {
+    if (selectedContentId === null || updatingStageId !== null) return
+    setUpdatingStageId(stageId)
+    setRunsActionError('')
+    setError('')
+    try {
+      await codeAcademyApi.updateStageNotes(workflowInstanceId, stageId, notes)
+      await loadRuns(selectedContentId)
+      await loadWorkflowActivity(workflowInstanceId)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      setRunsActionError(message)
+      setError(message)
+      throw err
+    } finally {
+      setUpdatingStageId(null)
+    }
   }
+
+  const handleCalendarRangeChange = useCallback(
+    (fromDate: string | null, toDate: string | null) => {
+      setCalendarRange((prev) =>
+        prev.fromDate === fromDate && prev.toDate === toDate ? prev : { fromDate, toDate },
+      )
+    },
+    [],
+  )
+
+  const handleGetEvent = useCallback(
+    async (id: string): Promise<CalendarEvent | null> => {
+      if (calendarMode === 'mock') {
+        return calendarRepository.get(id, 'mock')
+      }
+      return calendarApi.getEvent(id)
+    },
+    [calendarMode],
+  )
+
+  const handleCreateEvent = useCallback(
+    async (input: CreateCalendarEventInput): Promise<string> => {
+      if (calendarMode === 'mock') {
+        const created = calendarRepository.create(input, 'mock')
+        setCalendarEvents(calendarRepository.list('mock'))
+        return created.id
+      }
+      const created = await calendarApi.createEvent(input)
+      await loadCalendarEvents('real', effectiveCalendarRange)
+      return created.id
+    },
+    [calendarMode, effectiveCalendarRange, loadCalendarEvents],
+  )
+
+  const handleUpdateEvent = useCallback(
+    async (id: string, patch: UpdateCalendarEventInput): Promise<void> => {
+      if (calendarMode === 'mock') {
+        const updated = calendarRepository.update(id, patch, 'mock')
+        if (!updated) {
+          throw new Error(`Calendar event "${id}" was not found.`)
+        }
+        setCalendarEvents(calendarRepository.list('mock'))
+        return
+      }
+      const existing = calendarEvents.find((event) => event.id === id)
+      if (isStatusOnlyUpdate(patch)) {
+        const nextStatus = toBackendStatus(patch, existing?.status ?? 'scheduled')
+        await calendarApi.updateEventStatus(id, nextStatus)
+      } else {
+        await calendarApi.updateEvent(id, patch, existing)
+      }
+      await loadCalendarEvents('real', effectiveCalendarRange)
+    },
+    [calendarMode, calendarEvents, effectiveCalendarRange, loadCalendarEvents],
+  )
+
+  const handleDeleteEvent = useCallback(
+    async (id: string): Promise<void> => {
+      if (calendarMode === 'mock') {
+        calendarRepository.remove(id, 'mock')
+        setCalendarEvents(calendarRepository.list('mock'))
+        return
+      }
+      await calendarApi.deleteEvent(id)
+      await loadCalendarEvents('real', effectiveCalendarRange)
+    },
+    [calendarMode, effectiveCalendarRange, loadCalendarEvents],
+  )
 
   const handleAnalyticsScopeChange = (next: ScopeFilter) => {
     setAnalyticsScope(next)
@@ -385,13 +1032,37 @@ export default function App() {
       {route.section === 'global' && route.page === 'overview' ? (
         <OverviewPage
           activeService={activeService}
+          isMockMode={isMockMode}
           gameCutState={gameCutState}
           codeAcademyState={codeAcademyState}
+          isRefreshing={isRefreshing}
           recordings={recordings}
+          recordingsError={recordingsError}
+          recordingsLoading={recordingsLoading}
+          recordingsUpdatedAt={recordingsUpdatedAt}
           projects={projects}
+          projectsError={projectsError}
+          projectsLoading={projectsLoading}
+          projectsUpdatedAt={projectsUpdatedAt}
           topics={topics}
+          topicsError={topicsError}
+          topicsLoading={codeAcademyLoading}
           content={content}
+          contentError={contentError}
+          contentLoading={codeAcademyLoading}
+          codeAcademyUpdatedAt={codeAcademyUpdatedAt}
           calendarEvents={calendarEvents}
+          calendarLoading={calendarLoading}
+          calendarError={calendarError}
+          visionStateSlice={visionStateSlice}
+          reviewsSlice={reviewsSlice}
+          youtubeSlice={youtubeSlice}
+          runSummarySlice={runSummarySlice}
+          onRefresh={() => void handleRefreshOverview()}
+          onRetryVisionReview={() => void loadOverviewVisionReview()}
+          onRetryYouTube={() => void loadOverviewYouTube()}
+          onRetryRuns={() => void loadOverviewRunSummary(content)}
+          onRetryCalendar={() => void loadCalendarEvents(calendarMode, effectiveCalendarRange)}
           onNavigate={navigate}
           onQuickCreateTopic={openNewTopic}
           onQuickCreateContent={openNewContent}
@@ -400,8 +1071,25 @@ export default function App() {
         />
       ) : null}
 
+      {route.section === 'global' && route.page === 'pipeline' ? (
+        <PipelinePage
+          selectedRunId={route.runId}
+          content={content}
+          contentLoading={codeAcademyLoading}
+          contentError={contentError}
+          isMockMode={isMockMode}
+          onRetryData={() => void refresh()}
+          onRefreshWorkspace={refresh}
+          onNavigate={navigate}
+        />
+      ) : null}
+
       {route.section === 'global' && route.page === 'analytics' ? (
-        <AnalyticsPage scope={analyticsScope} onScopeChange={handleAnalyticsScopeChange} />
+        <AnalyticsPage
+          scope={analyticsScope}
+          isMockMode={isMockMode}
+          onScopeChange={handleAnalyticsScopeChange}
+        />
       ) : null}
 
       {route.section === 'global' && route.page === 'calendar' ? (
@@ -409,9 +1097,15 @@ export default function App() {
           events={calendarEvents}
           activeService={activeService}
           isMockMode={calendarMode === 'mock'}
+          isLoading={calendarLoading}
+          error={calendarError}
+          onRetry={() => void loadCalendarEvents(calendarMode, effectiveCalendarRange)}
+          onRefresh={() => void loadCalendarEvents(calendarMode, effectiveCalendarRange)}
+          onGetEvent={handleGetEvent}
           onCreateEvent={handleCreateEvent}
           onUpdateEvent={handleUpdateEvent}
           onDeleteEvent={handleDeleteEvent}
+          onRangeChange={handleCalendarRangeChange}
           initialCreateOpen={openCalendarCreate}
           onConsumedInitialCreate={consumeInitialCalendarCreate}
           onNavigate={navigate}
@@ -421,15 +1115,18 @@ export default function App() {
       {route.section === 'service' && route.service === 'gamecut' ? (
         <GameCutPage
           view={route.view}
+          selectedReviewId={route.reviewId}
           selectedCandidateId={route.candidateId}
           selectedProjectId={route.projectId}
           selectedDeliverableId={route.deliverableId}
           recordings={recordings}
+          games={games}
           projects={projects}
           gameCutState={gameCutState}
           isMockMode={isGameCutMockMode}
           initialNewProjectOpen={openNewProjectModal}
           onConsumedInitialNewProject={consumeInitialNewProject}
+          onRefreshWorkspace={refresh}
           onCreateCalendarEvent={handleCreateEvent}
           onNavigate={navigate}
         />
@@ -440,29 +1137,57 @@ export default function App() {
           view={route.view}
           topics={topics}
           content={content}
+          isLoadingData={codeAcademyLoading}
+          topicsError={topicsError}
+          contentError={contentError}
           selectedContentId={selectedContentId}
           runs={runs}
+          isLoadingRuns={runsLoading}
+          runsError={runsError}
+          runsActionError={runsActionError}
+          workflowTemplates={workflowTemplates}
+          workflowTemplatesError={workflowTemplatesError}
+          workflowActivity={workflowActivity}
+          isLoadingWorkflowActivity={workflowActivityLoading}
+          workflowActivityError={workflowActivityError}
+          isCreatingRun={creatingRun}
+          isUpdatingRun={updatingRun}
+          isCreatingWorkflow={creatingWorkflow}
+          updatingStageId={updatingStageId}
           onNavigate={navigate}
+          onRetryData={() => void refresh()}
           onNewTopic={openNewTopic}
           onEditTopic={openEditTopic}
           onDeleteTopic={setTopicToDelete}
           onNewContent={openNewContent}
           onEditContent={openEditContent}
+          onDeleteContent={setContentToDelete}
           onLoadRuns={(id) => void loadRuns(id)}
-          onCreateRun={(id) => void createRun(id)}
-          onStageAction={(id, action) => void handleStageAction(id, action)}
-          onClearSelectedRun={() => {
-            setSelectedContentId(null)
-            setRuns([])
-          }}
+          onCreateRun={(id, options) => void createRun(id, options)}
+          onUpdateRun={handleUpdateRun}
+          onCreateWorkflow={(runId, templateId) => void handleCreateWorkflow(runId, templateId)}
+          onStageAction={(workflowId, stage, action) =>
+            void handleStageAction(workflowId, stage, action)
+          }
+          onUpdateStageNotes={handleUpdateStageNotes}
+          onLoadWorkflowActivity={loadWorkflowActivity}
+          onDismissRunsActionError={() => setRunsActionError('')}
+          onClearSelectedRun={clearSelectedRunsState}
         />
       ) : null}
 
       {modal === 'topic' ? (
         <Modal
           title={editingTopic ? 'Edit topic' : 'New topic'}
-          onClose={() => setModal(null)}
+          onClose={() => {
+            if (!savingTopic) setModal(null)
+          }}
         >
+          {topicModalError ? (
+            <div className="inline-notice notice-error" role="alert">
+              <span>{topicModalError}</span>
+            </div>
+          ) : null}
           <div className="form-grid">
             <label className="form-field form-span-2">
               <span>Title</span>
@@ -471,6 +1196,21 @@ export default function App() {
                 onChange={(e) => setTopicForm({ ...topicForm, title: e.target.value })}
               />
             </label>
+            <div className="form-field form-span-2">
+              <span>Status</span>
+              <CustomSelect
+                id="topic-status-select"
+                ariaLabel="Select topic status"
+                value={topicForm.status}
+                onChange={(next) => setTopicForm({ ...topicForm, status: next })}
+                options={withCurrentOption(TOPIC_STATUS_OPTIONS, editingTopic?.status).map(
+                  (status) => ({
+                    value: status,
+                    label: status.replace('_', ' '),
+                  }),
+                )}
+              />
+            </div>
             <label className="form-field form-span-2">
               <span>Description</span>
               <textarea
@@ -482,16 +1222,21 @@ export default function App() {
           </div>
           <div className="modal-actions">
             <div className="modal-actions-spacer" />
-            <button type="button" className="btn btn-secondary" onClick={() => setModal(null)}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={savingTopic}
+              onClick={() => setModal(null)}
+            >
               Cancel
             </button>
             <button
               type="button"
               className="btn btn-primary"
-              disabled={!topicForm.title.trim()}
+              disabled={!topicForm.title.trim() || savingTopic}
               onClick={() => void saveTopic()}
             >
-              Save topic
+              {savingTopic ? 'Saving…' : 'Save topic'}
             </button>
           </div>
         </Modal>
@@ -500,8 +1245,15 @@ export default function App() {
       {modal === 'content' ? (
         <Modal
           title={editingContent ? 'Edit content' : 'New content'}
-          onClose={() => setModal(null)}
+          onClose={() => {
+            if (!savingContent) setModal(null)
+          }}
         >
+          {contentModalError ? (
+            <div className="inline-notice notice-error" role="alert">
+              <span>{contentModalError}</span>
+            </div>
+          ) : null}
           <div className="form-grid">
             <label className="form-field form-span-2">
               <span>Title</span>
@@ -541,10 +1293,25 @@ export default function App() {
                 ]}
               />
             </div>
-            <label className="form-field form-span-2">
+            <div className="form-field">
+              <span>Status</span>
+              <CustomSelect
+                id="content-status-select"
+                ariaLabel="Select content status"
+                value={contentForm.status}
+                onChange={(next) => setContentForm({ ...contentForm, status: next })}
+                options={CONTENT_STATUS_OPTIONS.map((status) => ({
+                  value: status,
+                  label: status.replace('_', ' '),
+                }))}
+              />
+            </div>
+            <label className="form-field">
               <span>Target duration (seconds)</span>
               <input
                 type="number"
+                min={1}
+                step={1}
                 value={contentForm.target_duration_seconds}
                 onChange={(e) =>
                   setContentForm({ ...contentForm, target_duration_seconds: e.target.value })
@@ -562,16 +1329,21 @@ export default function App() {
           </div>
           <div className="modal-actions">
             <div className="modal-actions-spacer" />
-            <button type="button" className="btn btn-secondary" onClick={() => setModal(null)}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={savingContent}
+              onClick={() => setModal(null)}
+            >
               Cancel
             </button>
             <button
               type="button"
               className="btn btn-primary"
-              disabled={!contentForm.title.trim() || !contentForm.topic_id}
+              disabled={!contentForm.title.trim() || !contentForm.topic_id || savingContent}
               onClick={() => void saveContent()}
             >
-              Save content
+              {savingContent ? 'Saving…' : 'Save content'}
             </button>
           </div>
         </Modal>
@@ -581,7 +1353,9 @@ export default function App() {
         <Modal
           title="Delete topic"
           subtitle={`Remove "${topicToDelete.title}" and any associated content pieces?`}
-          onClose={() => setTopicToDelete(null)}
+          onClose={() => {
+            if (!deletingTopic) setTopicToDelete(null)
+          }}
         >
           <p className="body-copy">This action removes the topic through the CodeAcademy API.</p>
           <div className="modal-actions">
@@ -589,6 +1363,7 @@ export default function App() {
             <button
               type="button"
               className="btn btn-secondary"
+              disabled={deletingTopic}
               onClick={() => setTopicToDelete(null)}
             >
               Cancel
@@ -596,9 +1371,43 @@ export default function App() {
             <button
               type="button"
               className="btn btn-danger"
+              disabled={deletingTopic}
               onClick={() => void confirmDeleteTopic()}
             >
-              Delete topic
+              {deletingTopic ? 'Deleting…' : 'Delete topic'}
+            </button>
+          </div>
+        </Modal>
+      ) : null}
+
+      {contentToDelete ? (
+        <Modal
+          title="Delete content piece"
+          subtitle={`Remove "${contentToDelete.title}" and any associated production runs?`}
+          onClose={() => {
+            if (!deletingContent) setContentToDelete(null)
+          }}
+        >
+          <p className="body-copy">
+            This action removes the content piece through the CodeAcademy API.
+          </p>
+          <div className="modal-actions">
+            <div className="modal-actions-spacer" />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={deletingContent}
+              onClick={() => setContentToDelete(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={deletingContent}
+              onClick={() => void confirmDeleteContent()}
+            >
+              {deletingContent ? 'Deleting…' : 'Delete content'}
             </button>
           </div>
         </Modal>

@@ -9,22 +9,32 @@ import {
   getProjectProgress,
   isActiveDeliverable,
 } from '../../services/productionApi'
-import { formatSeconds, resolveVisionMediaUrl } from '../../services/visionReviewApi'
+import {
+  DECISION_LABELS,
+  REVIEW_STATUS_LABELS,
+  REVIEW_STATUS_OPTIONS,
+  isSafeMediaUrl,
+} from '../../services/visionReviewAdapter'
+import { formatSeconds } from '../../services/visionReviewApi'
 import type { Recording } from '../../types/domain'
 import type {
   DeliverableType,
   ReviewDeliverable,
   ReviewProject,
 } from '../../types/production'
-import type { VisionAnnotation, VisionCandidate } from '../../types/visionReview'
+import type { AnnotationDraft, CandidateView } from '../../types/visionReview'
 
 export function RecordingLibrary({
   candidates,
   drafts,
   recordings,
   reviewProjects,
+  statusCounts,
+  mediaRootsConfigured,
   isMockMode,
-  pendingProjectsBackend,
+  notice,
+  onDismissNotice,
+  onCreateCandidate,
   onNewReview,
   onAddDeliverable,
   onToggleDeliverableDone,
@@ -32,21 +42,26 @@ export function RecordingLibrary({
   onPrepareUpload,
   onSelectCandidate,
 }: {
-  candidates: VisionCandidate[]
-  drafts: Record<string, VisionAnnotation>
+  candidates: CandidateView[]
+  drafts: Record<string, AnnotationDraft>
   recordings: Recording[]
   reviewProjects: ReviewProject[]
+  statusCounts: Record<string, number>
+  mediaRootsConfigured: number
   isMockMode: boolean
-  pendingProjectsBackend: boolean
+  notice?: { kind: 'success' | 'error'; text: string } | null
+  onDismissNotice?: () => void
+  onCreateCandidate: () => void
   onNewReview: () => void
   onAddDeliverable: (project: ReviewProject, type: DeliverableType) => void
   onToggleDeliverableDone: (projectId: string, deliverable: ReviewDeliverable) => Promise<void>
   onOpenDeliverable: (project: ReviewProject, deliverable: ReviewDeliverable) => void
   onPrepareUpload: (project: ReviewProject, deliverable: ReviewDeliverable) => void
-  onSelectCandidate: (candidateId: string) => void
+  onSelectCandidate: (candidateKey: string) => void
 }) {
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
+  const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({})
 
   const recordingById = useMemo(() => {
     const map = new Map<number, Recording>()
@@ -54,32 +69,30 @@ export function RecordingLibrary({
     return map
   }, [recordings])
 
-  const counts = useMemo(() => {
-    let provisional = 0
-    let reviewed = 0
-    let verified = 0
-    for (const candidate of candidates) {
-      const status = (drafts[candidate.candidate_id] ?? candidate.annotation).annotation_status
-      if (status === 'verified') verified += 1
-      else if (status === 'reviewed') reviewed += 1
-      else provisional += 1
-    }
-    return { provisional, reviewed, verified }
-  }, [candidates, drafts])
+  const pendingCount = statusCounts.pending ?? 0
+  const approvedCount = statusCounts.approved ?? 0
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return candidates.filter((candidate) => {
-      const annotation = drafts[candidate.candidate_id] ?? candidate.annotation
-      if (statusFilter !== 'all' && annotation.annotation_status !== statusFilter) {
+      const draft = drafts[candidate.candidate_key]
+      const status = draft?.review_status ?? candidate.review_status
+      if (statusFilter !== 'all' && status !== statusFilter) {
         return false
       }
       if (!q) return true
-      const labels = annotation.events
-        .map((ev) => `${ev.event_label || ''} ${ev.source_label || ''}`)
+      const labels = (draft?.labels ?? []).join(' ')
+      const haystack = [
+        candidate.candidate_key,
+        candidate.title,
+        candidate.summary ?? '',
+        candidate.recording_filename,
+        candidate.project?.name ?? '',
+        candidate.deliverable?.title ?? '',
+        labels,
+      ]
         .join(' ')
-      const haystack =
-        `${candidate.recording_filename} ${candidate.candidate_id} ${candidate.provisional_category} ${labels}`.toLowerCase()
+        .toLowerCase()
       return haystack.includes(q)
     })
   }, [candidates, drafts, search, statusFilter])
@@ -88,25 +101,51 @@ export function RecordingLibrary({
     <div className="page-stack">
       <PageHeader
         title="Vision Review"
-        meta={`${reviewProjects.length} review ${reviewProjects.length === 1 ? 'project' : 'projects'} · ${candidates.length} recordings · ${counts.provisional} pending · ${counts.verified} verified${isMockMode ? ' · Mock mode' : ''}`}
+        meta={`${candidates.length} ${candidates.length === 1 ? 'candidate' : 'candidates'} · ${pendingCount} pending · ${approvedCount} approved${isMockMode ? ' · Mock mode' : ''}`}
         actions={
-          <button type="button" className="btn btn-primary" onClick={onNewReview}>
-            <Plus size={14} /> New Review
-          </button>
+          <>
+            {isMockMode ? (
+              <button type="button" className="btn btn-secondary" onClick={onNewReview}>
+                <Plus size={14} /> New Review
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn btn-primary"
+              aria-label="Create Vision Review candidate"
+              onClick={onCreateCandidate}
+            >
+              <Plus size={14} /> New candidate
+            </button>
+          </>
         }
       />
 
-      {pendingProjectsBackend ? (
+      {notice ? (
+        <div
+          className={`inline-notice${notice.kind === 'error' ? ' notice-error' : ' gc-notice-ok'}`}
+          role={notice.kind === 'error' ? 'alert' : 'status'}
+        >
+          <span>{notice.text}</span>
+          {onDismissNotice ? (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onDismissNotice}>
+              Dismiss
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {mediaRootsConfigured <= 0 ? (
         <div className="inline-notice" role="status">
           <span>
-            Review Projects backend unavailable — GameCut has not implemented{' '}
-            <code>/api/review-projects</code> yet. No mock data is shown in real mode. Individual
-            recording review below remains active via <code>/api/vision-review/*</code>.
+            No media storage roots are configured on the backend. Thumbnails and video streaming
+            will be unavailable until media roots are configured; candidate annotations and
+            revision history remain operational.
           </span>
         </div>
       ) : null}
 
-      {reviewProjects.length ? (
+      {isMockMode && reviewProjects.length ? (
         <section className="gc-projects-stack" aria-label="Review Projects">
           {reviewProjects.map((project) => {
             const progress = getProjectProgress(project)
@@ -232,23 +271,11 @@ export function RecordingLibrary({
             )
           })}
         </section>
-      ) : !pendingProjectsBackend ? (
-        <Panel>
-          <EmptyState
-            title="No review projects yet"
-            description="Create a Review Project to group recordings and plan multiple full-length videos and YouTube Shorts."
-            action={
-              <button type="button" className="btn btn-primary" onClick={onNewReview}>
-                <Plus size={14} /> New Review
-              </button>
-            }
-          />
-        </Panel>
       ) : null}
 
       <div className="vr-library-heading">
-        <h2>Source recordings</h2>
-        <span>Click any recording card to inspect and edit segments directly</span>
+        <h2>Review candidates</h2>
+        <span>Click any candidate card to inspect annotations, revisions, and timeline</span>
       </div>
 
       <div className="toolbar-row">
@@ -256,7 +283,7 @@ export function RecordingLibrary({
           <label className="search-input">
             <Search size={14} />
             <input
-              placeholder="Search recordings, IDs, or labels"
+              placeholder="Search titles, candidate keys, recordings, or projects"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />
@@ -265,17 +292,12 @@ export function RecordingLibrary({
         <div className="filter-control">
           <CustomSelect
             id="vision-status-filter"
-            ariaLabel="Filter recordings by review status"
+            ariaLabel="Filter candidates by review status"
             compact
             prefixLabel="Status:"
             value={statusFilter}
             onChange={setStatusFilter}
-            options={[
-              { value: 'all', label: 'All statuses' },
-              { value: 'provisional', label: 'Provisional' },
-              { value: 'reviewed', label: 'Reviewed' },
-              { value: 'verified', label: 'Verified' },
-            ]}
+            options={[{ value: 'all', label: 'All statuses' }, ...REVIEW_STATUS_OPTIONS]}
           />
         </div>
       </div>
@@ -283,57 +305,64 @@ export function RecordingLibrary({
       {filtered.length ? (
         <div className="vr-library-grid">
           {filtered.map((candidate) => {
-            const annotation = drafts[candidate.candidate_id] ?? candidate.annotation
-            const hasDraft = Boolean(drafts[candidate.candidate_id])
+            const draft = drafts[candidate.candidate_key]
+            const status = draft?.review_status ?? candidate.review_status
+            const decision = draft?.decision ?? candidate.decision
+            const hasDraft = Boolean(draft)
             const rec = recordingById.get(candidate.recording_id)
-            const windowDuration =
-              candidate.source_interval.end_seconds_exclusive -
-              candidate.source_interval.start_seconds
-            const posterUrl = candidate.thumbnail_url
-              ? resolveVisionMediaUrl(candidate.thumbnail_url)
-              : null
+            const showThumb =
+              mediaRootsConfigured > 0 &&
+              isSafeMediaUrl(candidate.thumbnail_url) &&
+              !brokenThumbs[candidate.candidate_key]
 
             return (
               <button
-                key={candidate.candidate_id}
+                key={candidate.candidate_key}
                 type="button"
                 className="vr-card"
-                onClick={() => onSelectCandidate(candidate.candidate_id)}
+                onClick={() => onSelectCandidate(candidate.candidate_key)}
               >
                 <div className="vr-thumb">
-                  {posterUrl ? (
+                  {showThumb ? (
                     <img
-                      src={posterUrl}
-                      alt={candidate.recording_filename}
+                      src={candidate.thumbnail_url!}
+                      alt={candidate.title}
                       referrerPolicy="no-referrer"
+                      onError={() =>
+                        setBrokenThumbs((prev) => ({
+                          ...prev,
+                          [candidate.candidate_key]: true,
+                        }))
+                      }
                     />
                   ) : (
                     <div className="vr-thumb-fallback" aria-hidden="true">
                       <Film size={20} />
-                      <span>{candidate.candidate_id}</span>
+                      <span>{candidate.candidate_key}</span>
                     </div>
                   )}
                   <span className="vr-thumb-duration tabular">
-                    {formatSeconds(windowDuration)}
+                    {formatSeconds(candidate.window_duration_seconds)}
                   </span>
                 </div>
 
                 <div className="vr-card-body">
                   <div className="vr-card-title-row">
-                    <span className="vr-card-title">{candidate.recording_filename}</span>
+                    <span className="vr-card-title">{candidate.title}</span>
                   </div>
                   <div className="vr-card-meta tabular">
-                    {candidate.candidate_id}
+                    {candidate.candidate_key}
                     {' · '}
-                    {rec?.video?.height ? `${rec.video.height}p` : candidate.provisional_category}
+                    {candidate.recording_filename}
+                    {rec?.video?.height ? ` · ${rec.video.height}p` : ''}
                     {rec?.hdr?.type ? ` · ${rec.hdr.type}` : ''}
-                    {' · '}
-                    {annotation.events.length}{' '}
-                    {annotation.events.length === 1 ? 'segment' : 'segments'}
+                    {candidate.current_revision_number > 0
+                      ? ` · Rev ${candidate.current_revision_number}`
+                      : ''}
                   </div>
                   <div className="vr-card-status-row">
-                    <span className={`vr-status-text vr-status-${annotation.annotation_status}`}>
-                      {annotation.annotation_status}
+                    <span className={`vr-status-text vr-status-${status}`}>
+                      {REVIEW_STATUS_LABELS[status]} · {DECISION_LABELS[decision]}
                     </span>
                     {hasDraft ? <span className="vr-draft-flag">Unsaved draft</span> : null}
                   </div>
@@ -345,11 +374,18 @@ export function RecordingLibrary({
       ) : (
         <Panel>
           <EmptyState
-            title={candidates.length ? 'No matching recordings' : 'No review candidates loaded'}
+            title={candidates.length ? 'No matching candidates' : 'No review candidates loaded'}
             description={
               candidates.length
                 ? 'Try clearing your search or switching the status filter.'
-                : 'GameCut has no Vision Review candidates available right now.'
+                : 'Create a candidate from an existing GameCut recording to start reviewing.'
+            }
+            action={
+              candidates.length ? undefined : (
+                <button type="button" className="btn btn-primary" onClick={onCreateCandidate}>
+                  <Plus size={14} /> New candidate
+                </button>
+              )
             }
           />
         </Panel>

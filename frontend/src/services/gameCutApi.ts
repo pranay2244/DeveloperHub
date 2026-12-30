@@ -1,0 +1,751 @@
+import {
+  apiRequest,
+  buildApiErrorFromPayload,
+  gameCutPath,
+  type PaginatedResponse,
+} from './apiClient.ts'
+import {
+  adaptDeliverable,
+  adaptDeliverableHistoryEntry,
+  adaptImportResponse,
+  adaptProduction,
+  adaptProductionJob,
+  adaptProject,
+  adaptRecording,
+  adaptStorageVolume,
+  normalizeNullableText,
+  sortDeliverableHistory,
+  toBackendDeliverableCreatePayload,
+  toBackendDeliverableUpdatePayload,
+  toBackendProductionCreatePayload,
+  toBackendProductionJobCreatePayload,
+  toBackendProductionJobUpdatePayload,
+  toBackendProductionUpdatePayload,
+  toBackendProjectCreatePayload,
+  toBackendProjectUpdatePayload,
+  type DeliverableUpdateInput,
+  type DeliverableWriteInput,
+  type ProductionCreateInput,
+  type ProductionJobCreateInput,
+  type ProductionJobUpdateInput,
+  type ProductionUpdateInput,
+  type ProjectRecordingAttachInput,
+  type ProjectUpdateInput,
+  type ProjectWriteInput,
+  type RawRecordingImportResponse,
+} from './gameCutAdapter.ts'
+import type {
+  BackendChannelAsset,
+  BackendDeliverable,
+  BackendDeliverableHistoryEntry,
+  BackendGame,
+  BackendProduction,
+  BackendProductionJob,
+  BackendProductionJobAttempt,
+  BackendProject,
+  BackendProjectRecording,
+  BackendRecording,
+  BackendStorageVolume,
+  ChannelAssetSource,
+  ChannelAssetStatus,
+  ChannelAssetType,
+  GameCutDeliverableLifecycle,
+  GameCutDeliverableType,
+  GameCutJobAttemptStatus,
+  GameCutJobStatus,
+  GameCutJobType,
+  GameCutProductionStatus,
+  GameCutProjectStatus,
+  GameCutRecordingAvailability,
+  GameCutRecordingReviewStatus,
+  Project,
+  Recording,
+  RecordingImportRequest,
+  RecordingImportResponse,
+  StorageFileListResponse,
+  UploadRecordingInput,
+} from '../types/domain'
+
+const DEFAULT_PAGE_LIMIT = 100
+const MAX_PAGINATION_PAGES = 20
+
+function buildQuery(params: Record<string, string | number | boolean | undefined | null>): string {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') {
+      query.set(key, String(value))
+    }
+  }
+  const encoded = query.toString()
+  return encoded ? `?${encoded}` : ''
+}
+
+async function fetchAllPages<T>(
+  fetchPage: (limit: number, offset: number) => Promise<PaginatedResponse<T>>,
+): Promise<T[]> {
+  const collected: T[] = []
+  let offset = 0
+  for (let page = 0; page < MAX_PAGINATION_PAGES; page += 1) {
+    const result = await fetchPage(DEFAULT_PAGE_LIMIT, offset)
+    collected.push(...result.items)
+    if (collected.length >= result.total || result.items.length === 0) {
+      break
+    }
+    offset += result.items.length
+  }
+  return collected
+}
+
+export interface ListGamesParams {
+  search?: string
+  platform?: string
+  genre?: string
+  sortBy?: string
+  sortDir?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+}
+
+export interface ListRecordingsParams {
+  gameId?: number
+  storageVolumeId?: number
+  availability?: GameCutRecordingAvailability
+  reviewStatus?: GameCutRecordingReviewStatus
+  includeDeleted?: boolean
+  search?: string
+  sortBy?: string
+  sortDir?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+}
+
+export interface ListStorageVolumesParams {
+  isOnline?: boolean
+  isDefault?: boolean
+  limit?: number
+  offset?: number
+}
+
+export interface ListStorageFilesParams {
+  storageVolumeId?: number | null
+  subpath?: string
+  limit?: number
+}
+
+export interface ListProjectsParams {
+  gameId?: number
+  status?: GameCutProjectStatus
+  search?: string
+  sortBy?: string
+  sortDir?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+}
+
+export interface ListDeliverablesParams {
+  projectId?: number
+  deliverableType?: GameCutDeliverableType
+  lifecycle?: GameCutDeliverableLifecycle
+  platform?: string
+  reviewDone?: boolean
+  search?: string
+  sortBy?: string
+  sortDir?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+}
+
+export interface ListProductionsParams {
+  projectId?: number
+  deliverableId?: number
+  status?: GameCutProductionStatus
+  sortBy?: string
+  sortDir?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+}
+
+export interface ListProductionJobsParams {
+  productionId?: number
+  jobType?: GameCutJobType
+  status?: GameCutJobStatus
+  sortBy?: string
+  sortDir?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+}
+
+export interface JobAttemptCreateInput {
+  attempt_number?: number | null
+  status?: GameCutJobAttemptStatus
+  worker_id?: string | null
+  exit_code?: number | null
+  error_code?: string | null
+  error_message?: string | null
+  log_path?: string | null
+  metrics_json?: Record<string, unknown> | null
+  duration_ms?: number | null
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+/**
+ * Unified GameCut Core API client targeting /api/gamecut/*.
+ * Does NOT cover Vision Review (/api/gamecut/vision-review/*) or legacy
+ * mock-only endpoints (/api/review-projects, /api/renders).
+ *
+ * File upload/scanning, real FFmpeg execution, video downloads, and automated
+ * job retries are not implemented by the backend and are intentionally omitted.
+ */
+export const gameCutApi = {
+  // ---------------------------------------------------------------------------
+  // Games (used to derive real game_title values without fabrication)
+  // ---------------------------------------------------------------------------
+  listGames: (params: ListGamesParams = {}) => {
+    const query = buildQuery({
+      search: params.search?.trim(),
+      platform: params.platform,
+      genre: params.genre,
+      sort_by: params.sortBy,
+      sort_dir: params.sortDir,
+      limit: params.limit ?? DEFAULT_PAGE_LIMIT,
+      offset: params.offset ?? 0,
+    })
+    return apiRequest<PaginatedResponse<BackendGame>>(gameCutPath(`/games${query}`))
+  },
+
+  listAllGames: (params: Omit<ListGamesParams, 'limit' | 'offset'> = {}) =>
+    fetchAllPages((limit, offset) => gameCutApi.listGames({ ...params, limit, offset })),
+
+  getGame: (gameId: number) => apiRequest<BackendGame>(gameCutPath(`/games/${gameId}`)),
+
+  // ---------------------------------------------------------------------------
+  // Recordings (read/detail only — no upload or filesystem scan endpoint)
+  // ---------------------------------------------------------------------------
+  listRecordings: async (params: ListRecordingsParams = {}): Promise<PaginatedResponse<Recording>> => {
+    const query = buildQuery({
+      game_id: params.gameId,
+      storage_volume_id: params.storageVolumeId,
+      availability: params.availability,
+      review_status: params.reviewStatus,
+      include_deleted: params.includeDeleted,
+      search: params.search?.trim(),
+      sort_by: params.sortBy,
+      sort_dir: params.sortDir,
+      limit: params.limit ?? DEFAULT_PAGE_LIMIT,
+      offset: params.offset ?? 0,
+    })
+    const response = await apiRequest<PaginatedResponse<BackendRecording>>(
+      gameCutPath(`/recordings${query}`),
+    )
+    return {
+      ...response,
+      items: response.items.map(adaptRecording),
+    }
+  },
+
+  listAllRecordings: (params: Omit<ListRecordingsParams, 'limit' | 'offset'> = {}) =>
+    fetchAllPages((limit, offset) => gameCutApi.listRecordings({ ...params, limit, offset })),
+
+  getRecording: async (recordingId: number): Promise<Recording> => {
+    const response = await apiRequest<BackendRecording>(gameCutPath(`/recordings/${recordingId}`))
+    return adaptRecording(response)
+  },
+
+  // ---------------------------------------------------------------------------
+  // Projects
+  // ---------------------------------------------------------------------------
+  listProjects: async (
+    params: ListProjectsParams = {},
+    gameTitleById?: ReadonlyMap<number, string>,
+  ): Promise<PaginatedResponse<Project>> => {
+    const query = buildQuery({
+      game_id: params.gameId,
+      status: params.status,
+      search: params.search?.trim(),
+      sort_by: params.sortBy,
+      sort_dir: params.sortDir,
+      limit: params.limit ?? DEFAULT_PAGE_LIMIT,
+      offset: params.offset ?? 0,
+    })
+    const response = await apiRequest<PaginatedResponse<BackendProject>>(
+      gameCutPath(`/projects${query}`),
+    )
+    return {
+      ...response,
+      items: response.items.map((project) => adaptProject(project, gameTitleById)),
+    }
+  },
+
+  listAllProjects: (
+    params: Omit<ListProjectsParams, 'limit' | 'offset'> = {},
+    gameTitleById?: ReadonlyMap<number, string>,
+  ) =>
+    fetchAllPages((limit, offset) =>
+      gameCutApi.listProjects({ ...params, limit, offset }, gameTitleById),
+    ),
+
+  getProject: async (
+    projectId: number,
+    gameTitleById?: ReadonlyMap<number, string>,
+  ): Promise<Project> => {
+    const response = await apiRequest<BackendProject>(gameCutPath(`/projects/${projectId}`))
+    return adaptProject(response, gameTitleById)
+  },
+
+  createProject: async (
+    input: ProjectWriteInput,
+    gameTitleById?: ReadonlyMap<number, string>,
+  ): Promise<Project> => {
+    const response = await apiRequest<BackendProject>(gameCutPath('/projects'), {
+      method: 'POST',
+      body: JSON.stringify(toBackendProjectCreatePayload(input)),
+    })
+    return adaptProject(response, gameTitleById)
+  },
+
+  updateProject: async (
+    projectId: number,
+    input: ProjectUpdateInput,
+    gameTitleById?: ReadonlyMap<number, string>,
+  ): Promise<Project> => {
+    const response = await apiRequest<BackendProject>(gameCutPath(`/projects/${projectId}`), {
+      method: 'PATCH',
+      body: JSON.stringify(toBackendProjectUpdatePayload(input)),
+    })
+    return adaptProject(response, gameTitleById)
+  },
+
+  deleteProject: (projectId: number) =>
+    apiRequest<void>(gameCutPath(`/projects/${projectId}`), { method: 'DELETE' }),
+
+  // ---------------------------------------------------------------------------
+  // Project <-> Recording links (nested routes return bare arrays)
+  // ---------------------------------------------------------------------------
+  listProjectRecordings: (projectId: number) =>
+    apiRequest<BackendProjectRecording[]>(gameCutPath(`/projects/${projectId}/recordings`)),
+
+  attachProjectRecording: (projectId: number, input: ProjectRecordingAttachInput) =>
+    apiRequest<BackendProjectRecording>(gameCutPath(`/projects/${projectId}/recordings`), {
+      method: 'POST',
+      body: JSON.stringify({
+        recording_id: input.recording_id,
+        sort_order: input.sort_order ?? 0,
+        role: input.role ?? 'primary',
+        notes: normalizeNullableText(input.notes),
+      }),
+    }),
+
+  detachProjectRecording: (projectId: number, recordingId: number) =>
+    apiRequest<void>(gameCutPath(`/projects/${projectId}/recordings/${recordingId}`), {
+      method: 'DELETE',
+    }),
+
+  // ---------------------------------------------------------------------------
+  // Deliverables (no revision history, highlight_moment, or upload endpoints)
+  // ---------------------------------------------------------------------------
+  listProjectDeliverables: async (projectId: number): Promise<BackendDeliverable[]> => {
+    const items = await apiRequest<BackendDeliverable[]>(
+      gameCutPath(`/projects/${projectId}/deliverables`),
+    )
+    return items.map(adaptDeliverable)
+  },
+
+  createProjectDeliverable: async (
+    projectId: number,
+    input: DeliverableWriteInput,
+  ): Promise<BackendDeliverable> => {
+    const created = await apiRequest<BackendDeliverable>(
+      gameCutPath(`/projects/${projectId}/deliverables`),
+      {
+        method: 'POST',
+        body: JSON.stringify(toBackendDeliverableCreatePayload(input)),
+      },
+    )
+    return adaptDeliverable(created)
+  },
+
+  listDeliverables: async (
+    params: ListDeliverablesParams = {},
+  ): Promise<PaginatedResponse<BackendDeliverable>> => {
+    const query = buildQuery({
+      project_id: params.projectId,
+      deliverable_type: params.deliverableType,
+      lifecycle: params.lifecycle,
+      platform: params.platform,
+      review_done: params.reviewDone,
+      search: params.search?.trim(),
+      sort_by: params.sortBy,
+      sort_dir: params.sortDir,
+      limit: params.limit ?? DEFAULT_PAGE_LIMIT,
+      offset: params.offset ?? 0,
+    })
+    const response = await apiRequest<PaginatedResponse<BackendDeliverable>>(
+      gameCutPath(`/deliverables${query}`),
+    )
+    return {
+      ...response,
+      items: response.items.map(adaptDeliverable),
+    }
+  },
+
+  listAllDeliverables: (params: Omit<ListDeliverablesParams, 'limit' | 'offset'> = {}) =>
+    fetchAllPages((limit, offset) => gameCutApi.listDeliverables({ ...params, limit, offset })),
+
+  getDeliverable: async (deliverableId: number): Promise<BackendDeliverable> => {
+    const item = await apiRequest<BackendDeliverable>(gameCutPath(`/deliverables/${deliverableId}`))
+    return adaptDeliverable(item)
+  },
+
+  createDeliverable: async (
+    projectId: number,
+    input: DeliverableWriteInput,
+  ): Promise<BackendDeliverable> => {
+    const created = await apiRequest<BackendDeliverable>(gameCutPath('/deliverables'), {
+      method: 'POST',
+      body: JSON.stringify({
+        project_id: projectId,
+        ...toBackendDeliverableCreatePayload(input),
+      }),
+    })
+    return adaptDeliverable(created)
+  },
+
+  updateDeliverable: async (
+    deliverableId: number,
+    input: DeliverableUpdateInput,
+  ): Promise<BackendDeliverable> => {
+    const updated = await apiRequest<BackendDeliverable>(
+      gameCutPath(`/deliverables/${deliverableId}`),
+      {
+        method: 'PATCH',
+        body: JSON.stringify(toBackendDeliverableUpdatePayload(input)),
+      },
+    )
+    return adaptDeliverable(updated)
+  },
+
+  deleteDeliverable: (deliverableId: number) =>
+    apiRequest<void>(gameCutPath(`/deliverables/${deliverableId}`), { method: 'DELETE' }),
+
+  getDeliverableHistory: async (
+    deliverableId: number,
+  ): Promise<BackendDeliverableHistoryEntry[]> => {
+    const items = await apiRequest<BackendDeliverableHistoryEntry[]>(
+      gameCutPath(`/deliverables/${deliverableId}/history`),
+    )
+    return sortDeliverableHistory(items.map(adaptDeliverableHistoryEntry))
+  },
+
+  // ---------------------------------------------------------------------------
+  // Productions & Production Jobs (state tracking only — no FFmpeg execution)
+  // ---------------------------------------------------------------------------
+  listProductions: async (
+    params: ListProductionsParams = {},
+  ): Promise<PaginatedResponse<BackendProduction>> => {
+    const query = buildQuery({
+      project_id: params.projectId,
+      deliverable_id: params.deliverableId,
+      status: params.status,
+      sort_by: params.sortBy,
+      sort_dir: params.sortDir,
+      limit: params.limit ?? DEFAULT_PAGE_LIMIT,
+      offset: params.offset ?? 0,
+    })
+    const response = await apiRequest<PaginatedResponse<BackendProduction>>(
+      gameCutPath(`/productions${query}`),
+    )
+    return {
+      ...response,
+      items: response.items.map(adaptProduction),
+    }
+  },
+
+  listAllProductions: (params: Omit<ListProductionsParams, 'limit' | 'offset'> = {}) =>
+    fetchAllPages((limit, offset) => gameCutApi.listProductions({ ...params, limit, offset })),
+
+  getProduction: async (productionId: number): Promise<BackendProduction> => {
+    const item = await apiRequest<BackendProduction>(gameCutPath(`/productions/${productionId}`))
+    return adaptProduction(item)
+  },
+
+  createProduction: async (input: ProductionCreateInput): Promise<BackendProduction> => {
+    const created = await apiRequest<BackendProduction>(gameCutPath('/productions'), {
+      method: 'POST',
+      body: JSON.stringify(toBackendProductionCreatePayload(input)),
+    })
+    return adaptProduction(created)
+  },
+
+  updateProduction: async (
+    productionId: number,
+    input: ProductionUpdateInput,
+  ): Promise<BackendProduction> => {
+    const updated = await apiRequest<BackendProduction>(
+      gameCutPath(`/productions/${productionId}`),
+      {
+        method: 'PATCH',
+        body: JSON.stringify(toBackendProductionUpdatePayload(input)),
+      },
+    )
+    return adaptProduction(updated)
+  },
+
+  deleteProduction: (productionId: number) =>
+    apiRequest<void>(gameCutPath(`/productions/${productionId}`), { method: 'DELETE' }),
+
+  createProductionJob: async (
+    productionId: number,
+    input: ProductionJobCreateInput,
+  ): Promise<BackendProductionJob> => {
+    const created = await apiRequest<BackendProductionJob>(
+      gameCutPath(`/productions/${productionId}/jobs`),
+      {
+        method: 'POST',
+        body: JSON.stringify(toBackendProductionJobCreatePayload(input)),
+      },
+    )
+    return adaptProductionJob(created)
+  },
+
+  listProductionJobs: async (
+    params: ListProductionJobsParams = {},
+  ): Promise<PaginatedResponse<BackendProductionJob>> => {
+    const query = buildQuery({
+      production_id: params.productionId,
+      job_type: params.jobType,
+      status: params.status,
+      sort_by: params.sortBy,
+      sort_dir: params.sortDir,
+      limit: params.limit ?? DEFAULT_PAGE_LIMIT,
+      offset: params.offset ?? 0,
+    })
+    const response = await apiRequest<PaginatedResponse<BackendProductionJob>>(
+      gameCutPath(`/production-jobs${query}`),
+    )
+    return {
+      ...response,
+      items: response.items.map(adaptProductionJob),
+    }
+  },
+
+  listAllProductionJobs: (params: Omit<ListProductionJobsParams, 'limit' | 'offset'> = {}) =>
+    fetchAllPages((limit, offset) => gameCutApi.listProductionJobs({ ...params, limit, offset })),
+
+  getProductionJob: async (jobId: number): Promise<BackendProductionJob> => {
+    const item = await apiRequest<BackendProductionJob>(gameCutPath(`/production-jobs/${jobId}`))
+    return adaptProductionJob(item)
+  },
+
+  updateProductionJob: async (
+    jobId: number,
+    input: ProductionJobUpdateInput,
+  ): Promise<BackendProductionJob> => {
+    const updated = await apiRequest<BackendProductionJob>(
+      gameCutPath(`/production-jobs/${jobId}`),
+      {
+        method: 'PATCH',
+        body: JSON.stringify(toBackendProductionJobUpdatePayload(input)),
+      },
+    )
+    return adaptProductionJob(updated)
+  },
+
+  createJobAttempt: (jobId: number, input: JobAttemptCreateInput = {}) =>
+    apiRequest<BackendProductionJobAttempt>(gameCutPath(`/production-jobs/${jobId}/attempts`), {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateJobAttempt: (
+    jobId: number,
+    attemptId: number,
+    input: Partial<Omit<JobAttemptCreateInput, 'attempt_number' | 'started_at'>>,
+  ) =>
+    apiRequest<BackendProductionJobAttempt>(
+      gameCutPath(`/production-jobs/${jobId}/attempts/${attemptId}`),
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+    ),
+
+  listStorageVolumes: async (
+    params: ListStorageVolumesParams = {},
+  ): Promise<PaginatedResponse<BackendStorageVolume>> => {
+    const query = buildQuery({
+      is_online: params.isOnline,
+      is_default: params.isDefault,
+      limit: params.limit ?? DEFAULT_PAGE_LIMIT,
+      offset: params.offset ?? 0,
+    })
+    const response = await apiRequest<PaginatedResponse<BackendStorageVolume>>(
+      gameCutPath(`/storage-volumes${query}`),
+    )
+    return {
+      ...response,
+      items: response.items.map(adaptStorageVolume),
+    }
+  },
+
+  listAllStorageVolumes: (params: Omit<ListStorageVolumesParams, 'limit' | 'offset'> = {}) =>
+    fetchAllPages((limit, offset) =>
+      gameCutApi.listStorageVolumes({ ...params, limit, offset }),
+    ),
+
+  listStorageFiles: (params: ListStorageFilesParams = {}): Promise<StorageFileListResponse> => {
+    const query = buildQuery({
+      storage_volume_id: params.storageVolumeId ?? undefined,
+      subpath: params.subpath,
+      limit: params.limit ?? 200,
+    })
+    return apiRequest<StorageFileListResponse>(gameCutPath(`/recordings/storage-files${query}`))
+  },
+
+  importRecordings: async (input: RecordingImportRequest): Promise<RecordingImportResponse> => {
+    const response = await apiRequest<RawRecordingImportResponse>(gameCutPath('/recordings/import'), {
+      method: 'POST',
+      body: JSON.stringify({
+        storage_volume_id: input.storage_volume_id ?? null,
+        game_id: input.game_id ?? null,
+        relative_paths: input.relative_paths,
+        notes: normalizeNullableText(input.notes),
+        probe_metadata: input.probe_metadata ?? true,
+      }),
+    })
+    return adaptImportResponse(response)
+  },
+
+  uploadRecording: (input: UploadRecordingInput): Promise<Recording> =>
+    new Promise<Recording>((resolve, reject) => {
+      if (input.signal?.aborted) {
+        const abortError = new Error('Upload cancelled.')
+        abortError.name = 'AbortError'
+        reject(abortError)
+        return
+      }
+
+      const formData = new FormData()
+      formData.append('file', input.file, input.file.name)
+      if (input.storage_volume_id !== undefined && input.storage_volume_id !== null) {
+        formData.append('storage_volume_id', String(input.storage_volume_id))
+      }
+      if (input.game_id !== undefined && input.game_id !== null) {
+        formData.append('game_id', String(input.game_id))
+      }
+      const subdir = normalizeNullableText(input.subdir)
+      if (subdir) {
+        formData.append('subdir', subdir)
+      }
+      const notes = normalizeNullableText(input.notes)
+      if (notes) {
+        formData.append('notes', notes)
+      }
+      if (input.probe_metadata !== undefined) {
+        formData.append('probe_metadata', input.probe_metadata ? 'true' : 'false')
+      }
+
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', gameCutPath('/recordings/upload'))
+
+      const cleanupAbort = () => {
+        if (input.signal) {
+          input.signal.removeEventListener('abort', handleAbort)
+        }
+      }
+
+      const handleAbort = () => {
+        xhr.abort()
+      }
+
+      if (input.signal) {
+        input.signal.addEventListener('abort', handleAbort, { once: true })
+      }
+
+      xhr.upload.onprogress = (event) => {
+        if (!input.onProgress) return
+        const total = event.lengthComputable && event.total > 0 ? event.total : input.file.size
+        const loaded = Math.min(event.loaded, total || event.loaded)
+        const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0
+        input.onProgress({ loaded, total, percent })
+      }
+
+      xhr.onload = () => {
+        cleanupAbort()
+        let parsed: unknown = null
+        if (xhr.responseText) {
+          try {
+            parsed = JSON.parse(xhr.responseText)
+          } catch {
+            parsed = null
+          }
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          if (parsed && typeof parsed === 'object') {
+            input.onProgress?.({
+              loaded: input.file.size,
+              total: input.file.size,
+              percent: 100,
+            })
+            resolve(adaptRecording(parsed as BackendRecording))
+            return
+          }
+          reject(buildApiErrorFromPayload(xhr.status, { detail: 'Invalid JSON response from upload endpoint.' }))
+          return
+        }
+        reject(buildApiErrorFromPayload(xhr.status, parsed))
+      }
+
+      xhr.onerror = () => {
+        cleanupAbort()
+        reject(new Error('Network error while uploading recording. Please retry.'))
+      }
+
+      xhr.onabort = () => {
+        cleanupAbort()
+        const abortError = new Error('Upload cancelled.')
+        abortError.name = 'AbortError'
+        reject(abortError)
+      }
+
+      xhr.send(formData)
+    }),
+
+  listChannelAssets: async (params: {
+    project_id?: number
+    deliverable_id?: number
+    production_id?: number
+    asset_type?: ChannelAssetType
+    platform?: string
+    source?: ChannelAssetSource
+    status?: ChannelAssetStatus
+    limit?: number
+    offset?: number
+  } = {}): Promise<PaginatedResponse<BackendChannelAsset>> => {
+    type RawChannelAsset = BackendChannelAsset & { file_path?: string | null }
+    const page = await apiRequest<PaginatedResponse<RawChannelAsset>>(
+      gameCutPath(
+        `/channel-assets${buildQuery({
+          project_id: params.project_id,
+          deliverable_id: params.deliverable_id,
+          production_id: params.production_id,
+          asset_type: params.asset_type,
+          platform: params.platform,
+          source: params.source,
+          status: params.status,
+          limit: params.limit ?? 100,
+          offset: params.offset ?? 0,
+        })}`,
+      ),
+    )
+    // Never retain or leak backend local OS file_path values in frontend state.
+    return {
+      ...page,
+      items: page.items.map((item) => {
+        const { file_path: _omitted, ...safe } = item
+        void _omitted
+        return safe
+      }),
+    }
+  },
+}

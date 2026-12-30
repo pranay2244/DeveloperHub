@@ -1,0 +1,1056 @@
+from __future__ import annotations
+
+import errno
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat as stat_module
+import subprocess
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import UploadFile
+from werkzeug.utils import secure_filename
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.modules.gamecut.models import (
+    MediaMetadata,
+    Recording,
+    RecordingFileVersion,
+    StorageVolume,
+)
+from app.modules.gamecut.schemas.catalog import (
+    RecordingImportItemResult,
+    RecordingImportRequest,
+    RecordingImportResponse,
+    RecordingResponse,
+    StorageFileListResponse,
+    StorageMediaFileResponse,
+)
+from app.modules.gamecut.services import catalog_service
+from app.modules.gamecut.services.exceptions import (
+    ConflictError,
+    GameCutServiceError,
+    NotFoundError,
+    PayloadTooLargeError,
+    UnsupportedMediaTypeError,
+    ValidationError,
+    VolumeUnavailableError,
+)
+
+ALLOWED_VIDEO_EXTENSIONS: tuple[str, ...] = (
+    ".mp4",
+    ".mkv",
+    ".mov",
+    ".webm",
+    ".avi",
+    ".m4v",
+    ".ts",
+    ".m2ts",
+    ".mpg",
+    ".mpeg",
+)
+_ALLOWED_EXT_SET = frozenset(ALLOWED_VIDEO_EXTENSIONS)
+_ALLOWED_GENERIC_CONTENT_TYPES = frozenset({"", "application/octet-stream", "binary/octet-stream"})
+_HDR_TRANSFERS = frozenset({"smpte2084", "arib-std-b67"})
+_MAX_SCAN_LIMIT = 500
+_HASH_CHUNK_BYTES = 1024 * 1024
+_FFPROBE_TIMEOUT_SECONDS = 15
+_DIRECTORY_OPEN_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
+_FILE_READ_OPEN_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
+
+
+def _open_directory_chain(
+    parent_fd: int,
+    components: tuple[str, ...] | list[str],
+    *,
+    create: bool = False,
+) -> int:
+    """Open a child directory chain relative to a trusted directory descriptor."""
+    current_fd = os.dup(parent_fd)
+    try:
+        for component in components:
+            if create:
+                try:
+                    os.mkdir(component, mode=0o755, dir_fd=current_fd)
+                except FileExistsError:
+                    pass
+
+            try:
+                next_fd = os.open(component, _DIRECTORY_OPEN_FLAGS, dir_fd=current_fd)
+            except OSError as exc:
+                if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+                    raise ValidationError(
+                        "Storage paths must not contain symbolic links or non-directory components."
+                    ) from exc
+                raise
+
+            os.close(current_fd)
+            current_fd = next_fd
+
+        return current_fd
+    except Exception:
+        os.close(current_fd)
+        raise
+
+
+def validate_relative_path(raw_path: str, *, allow_empty: bool = False) -> Path:
+    """Validate a POSIX-style relative path without traversal, drive prefixes, or null bytes."""
+    cleaned = raw_path.strip()
+    if not cleaned:
+        if allow_empty:
+            return Path(".")
+        raise ValidationError("Relative path must not be empty.")
+    if "\x00" in cleaned or "\\" in cleaned:
+        raise ValidationError("Relative path contains invalid characters.")
+    if re.match(r"^[A-Za-z]:", cleaned):
+        raise ValidationError("Absolute drive paths are not allowed.")
+    candidate = Path(cleaned)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        raise ValidationError("Absolute paths and parent directory traversal are not allowed.")
+    return candidate
+
+
+def sanitize_relative_path(raw_path: str, *, allow_empty: bool = False) -> Path:
+    """Validate and sanitise each path component before filesystem use."""
+    validated = validate_relative_path(raw_path, allow_empty=allow_empty)
+    if validated == Path("."):
+        return validated
+
+    safe_parts: list[str] = []
+    for part in validated.parts:
+        safe_part = secure_filename(part)
+        if not safe_part or safe_part != part or safe_part in {".", ".."}:
+            raise ValidationError("Relative path contains an unsafe component.")
+        safe_parts.append(safe_part)
+
+    return Path(*safe_parts)
+
+
+def validate_video_extension(filename: str) -> str:
+    """Return lowercase extension if allowed; otherwise raise UnsupportedMediaTypeError."""
+    ext = Path(filename).suffix.lower()
+    if not ext or ext not in _ALLOWED_EXT_SET:
+        allowed = ", ".join(ALLOWED_VIDEO_EXTENSIONS)
+        raise UnsupportedMediaTypeError(
+            f"Unsupported video format '{ext or '(none)'}'. Allowed extensions: {allowed}."
+        )
+    return ext
+
+
+def validate_upload_content_type(content_type: str | None) -> None:
+    """Reject explicitly conflicting MIME types while allowing video/* and octet-stream."""
+    if not content_type:
+        return
+    normalized = content_type.split(";", 1)[0].strip().lower()
+    if normalized in _ALLOWED_GENERIC_CONTENT_TYPES:
+        return
+    if normalized.startswith("video/"):
+        return
+    raise UnsupportedMediaTypeError(
+        f"Unsupported Content-Type '{normalized}'. Expected a video/* media file."
+    )
+
+
+def sanitize_upload_filename(raw_filename: str | None) -> str:
+    """Strip directory parts, sanitize unsafe characters, and validate video extension."""
+    if not raw_filename or not raw_filename.strip():
+        raise ValidationError("Uploaded file must include a filename.")
+    # Handle both POSIX and Windows separators supplied by browsers.
+    basename = raw_filename.strip().replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not basename or basename in {".", ".."} or "\x00" in basename:
+        raise ValidationError("Invalid upload filename.")
+    ext = validate_video_extension(basename)
+    raw_stem = basename[: -len(ext)]
+    safe_stem = secure_filename(raw_stem)
+    if not safe_stem:
+        safe_stem = "recording"
+    max_stem_len = max(1, 200 - len(ext))
+    return f"{safe_stem[:max_stem_len]}{ext}"
+
+
+def _resolve_contained_path(
+    root: Path,
+    candidate: str | Path,
+    *,
+    allow_equal: bool = False,
+) -> Path:
+    """Resolve a candidate path and reject anything outside the approved storage root."""
+    root_path = os.path.realpath(os.fspath(root))
+    candidate_path = os.fspath(candidate)
+    if not os.path.isabs(candidate_path):
+        candidate_path = os.path.join(root_path, candidate_path)
+
+    resolved_path = os.path.realpath(candidate_path)
+
+    # Keep the accepted path on the positive startswith branch. CodeQL models
+    # that branch as the safe-access check after realpath normalization.
+    if resolved_path.startswith(root_path + os.sep):
+        return Path(resolved_path)
+    if allow_equal and resolved_path == root_path:
+        return Path(resolved_path)
+    raise ValidationError("Path escapes the approved media storage directory.")
+
+def _is_within_root(
+    resolved_target: Path,
+    resolved_root: Path,
+    *,
+    allow_equal: bool = False,
+) -> bool:
+    """Retain the explicit resolved-Path containment predicate for approved-root checks."""
+    if allow_equal and resolved_target == resolved_root:
+        return True
+    return resolved_target.is_relative_to(resolved_root) and resolved_target != resolved_root
+
+
+def resolve_storage_root(
+    db: Session,
+    settings: Settings,
+    storage_volume_id: int | None = None,
+    *,
+    create_if_default_missing: bool = False,
+) -> tuple[Path, StorageVolume | None]:
+    """Resolve an approved storage directory and optional StorageVolume row."""
+    approved_roots = [root.resolve() for root in settings.effective_vision_review_media_roots]
+    if not approved_roots:
+        raise VolumeUnavailableError("No approved media storage roots are configured.")
+
+    volume: StorageVolume | None = None
+    if storage_volume_id is not None:
+        volume = catalog_service.get_storage_volume(db, storage_volume_id)
+        if not volume.is_online:
+            raise VolumeUnavailableError(f"Storage volume '{volume.name}' is marked offline.")
+        root = Path(volume.mount_path).resolve()
+        if not any(_is_within_root(root, approved, allow_equal=True) for approved in approved_roots):
+            raise ValidationError(
+                f"Storage volume '{volume.name}' is outside approved media roots."
+            )
+    else:
+        default_stmt = (
+            select(StorageVolume)
+            .where(StorageVolume.is_default.is_(True), StorageVolume.is_online.is_(True))
+            .order_by(StorageVolume.id.asc())
+            .limit(1)
+        )
+        candidate_vol = db.execute(default_stmt).scalar_one_or_none()
+        if candidate_vol is not None:
+            candidate_root = Path(candidate_vol.mount_path).resolve()
+            if any(_is_within_root(candidate_root, approved, allow_equal=True) for approved in approved_roots):
+                volume = candidate_vol
+                root = candidate_root
+            else:
+                root = approved_roots[0]
+        else:
+            root = approved_roots[0]
+
+    try:
+        if create_if_default_missing and volume is None and not root.exists():
+            root.mkdir(parents=True, exist_ok=True)
+        if not root.exists() or not root.is_dir():
+            label = volume.name if volume is not None else "default media storage"
+            raise VolumeUnavailableError(f"Storage root for '{label}' is inaccessible.")
+    except VolumeUnavailableError:
+        raise
+    except OSError as exc:
+        label = volume.name if volume is not None else "default media storage"
+        raise VolumeUnavailableError(f"Storage root for '{label}' could not be accessed.") from exc
+
+    return root, volume
+
+
+def _compute_file_sha256_and_size(path: Path, approved_root: Path) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    total = 0
+    root_path = os.path.realpath(os.fspath(approved_root))
+    resolved_path = os.path.realpath(os.fspath(path))
+    if not resolved_path.startswith(root_path + os.sep):
+        raise ValidationError("Path escapes the approved media storage directory.")
+    with open(resolved_path, "rb") as handle:
+        while True:
+            chunk = handle.read(_HASH_CHUNK_BYTES)
+            if not chunk:
+                break
+            digest.update(chunk)
+            total += len(chunk)
+    return digest.hexdigest(), total
+
+
+def _parse_ratio(raw: Any) -> float | None:
+    if not isinstance(raw, str) or "/" not in raw:
+        return None
+    num_s, den_s = raw.split("/", 1)
+    try:
+        num = float(num_s)
+        den = float(den_s)
+    except ValueError:
+        return None
+    if den <= 0 or num <= 0:
+        return None
+    return round(num / den, 4)
+
+
+def _to_positive_int(raw: Any) -> int | None:
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def _to_non_negative_int(raw: Any) -> int | None:
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
+def _to_positive_float(raw: Any) -> float | None:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def probe_media_metadata(file_path: Path, *, fallback_extension: str) -> tuple[float | None, dict[str, Any]]:
+    """Probe technical media metadata safely with ffprobe (no shell), falling back gracefully."""
+    ext_format = fallback_extension.lstrip(".").lower() or None
+    fallback_meta: dict[str, Any] = {
+        "container_format": ext_format,
+        "is_hdr": False,
+    }
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin:
+        return None, fallback_meta
+
+    try:
+        proc = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v",
+                "error",
+                "-print_format",
+                "json",
+                "-show_format",
+                "-show_streams",
+                str(file_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=_FFPROBE_TIMEOUT_SECONDS,
+            shell=False,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None, fallback_meta
+
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None, fallback_meta
+
+    try:
+        raw_probe = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None, fallback_meta
+
+    if not isinstance(raw_probe, dict):
+        return None, fallback_meta
+
+    fmt = raw_probe.get("format") if isinstance(raw_probe.get("format"), dict) else {}
+    streams = raw_probe.get("streams") if isinstance(raw_probe.get("streams"), list) else []
+    video_stream = next(
+        (s for s in streams if isinstance(s, dict) and s.get("codec_type") == "video"),
+        None,
+    )
+    audio_streams = [s for s in streams if isinstance(s, dict) and s.get("codec_type") == "audio"]
+    subtitle_streams = [s for s in streams if isinstance(s, dict) and s.get("codec_type") == "subtitle"]
+    audio_stream = audio_streams[0] if audio_streams else None
+
+    duration = _to_positive_float(fmt.get("duration"))
+    if duration is None and video_stream is not None:
+        duration = _to_positive_float(video_stream.get("duration"))
+
+    format_name = fmt.get("format_name")
+    container = (
+        format_name.split(",", 1)[0].strip().lower()[:64]
+        if isinstance(format_name, str) and format_name.strip()
+        else ext_format
+    )
+
+    color_transfer = (
+        str(video_stream.get("color_transfer")).strip().lower()[:64]
+        if video_stream and video_stream.get("color_transfer")
+        else None
+    )
+    is_hdr = bool(color_transfer and color_transfer in _HDR_TRANSFERS)
+    hdr_format: str | None = None
+    if color_transfer == "smpte2084":
+        hdr_format = "HDR10"
+    elif color_transfer == "arib-std-b67":
+        hdr_format = "HLG"
+
+    fps = None
+    if video_stream is not None:
+        fps = _parse_ratio(video_stream.get("avg_frame_rate")) or _parse_ratio(
+            video_stream.get("r_frame_rate")
+        )
+
+    metadata: dict[str, Any] = {
+        "container_format": container,
+        "video_codec": (
+            str(video_stream.get("codec_name")).strip()[:64]
+            if video_stream and video_stream.get("codec_name")
+            else None
+        ),
+        "video_profile": (
+            str(video_stream.get("profile")).strip()[:64]
+            if video_stream and video_stream.get("profile")
+            else None
+        ),
+        "width": _to_positive_int(video_stream.get("width")) if video_stream else None,
+        "height": _to_positive_int(video_stream.get("height")) if video_stream else None,
+        "fps": fps,
+        "frame_count": _to_non_negative_int(video_stream.get("nb_frames")) if video_stream else None,
+        "bit_rate_bps": _to_non_negative_int(fmt.get("bit_rate"))
+        or (_to_non_negative_int(video_stream.get("bit_rate")) if video_stream else None),
+        "pixel_format": (
+            str(video_stream.get("pix_fmt")).strip()[:64]
+            if video_stream and video_stream.get("pix_fmt")
+            else None
+        ),
+        "color_space": (
+            str(video_stream.get("color_space")).strip()[:64]
+            if video_stream and video_stream.get("color_space")
+            else None
+        ),
+        "color_transfer": color_transfer,
+        "color_primaries": (
+            str(video_stream.get("color_primaries")).strip()[:64]
+            if video_stream and video_stream.get("color_primaries")
+            else None
+        ),
+        "is_hdr": is_hdr,
+        "hdr_format": hdr_format,
+        "audio_codec": (
+            str(audio_stream.get("codec_name")).strip()[:64]
+            if audio_stream and audio_stream.get("codec_name")
+            else None
+        ),
+        "audio_sample_rate_hz": (
+            _to_positive_int(audio_stream.get("sample_rate")) if audio_stream else None
+        ),
+        "audio_channels": (
+            _to_positive_int(audio_stream.get("channels")) if audio_stream else None
+        ),
+        "audio_track_count": len(audio_streams) if streams else None,
+        "subtitle_track_count": len(subtitle_streams) if streams else None,
+        "raw_probe_json": raw_probe,
+        "probed_at": datetime.now(timezone.utc),
+    }
+    return duration, metadata
+
+
+def find_duplicate_recording(
+    db: Session,
+    *,
+    storage_volume_id: int | None,
+    relative_path: str,
+    sha256: str | None = None,
+) -> Recording | None:
+    """Detect duplicate active recordings by (storage_volume_id, relative_path) or SHA-256."""
+    path_stmt = select(Recording).where(
+        Recording.is_deleted.is_(False),
+        Recording.relative_path == relative_path,
+    )
+    if storage_volume_id is None:
+        path_stmt = path_stmt.where(Recording.storage_volume_id.is_(None))
+    else:
+        path_stmt = path_stmt.where(Recording.storage_volume_id == storage_volume_id)
+
+    existing = db.execute(path_stmt.limit(1)).scalar_one_or_none()
+    if existing is not None:
+        return existing
+
+    if sha256:
+        hash_stmt = select(Recording).where(
+            Recording.is_deleted.is_(False),
+            Recording.sha256 == sha256,
+        )
+        return db.execute(hash_stmt.limit(1)).scalar_one_or_none()
+    return None
+
+
+def _build_verified_recording_response(recording: Recording) -> RecordingResponse:
+    response = RecordingResponse.model_validate(recording)
+    response.file_verified = True
+    for version in response.file_versions:
+        if version.is_current and version.is_available:
+            version.file_verified = True
+    return response
+
+
+def _persist_verified_recording(
+    db: Session,
+    *,
+    game_id: int | None,
+    storage_volume_id: int | None,
+    filename: str,
+    original_filename: str | None,
+    relative_path: str,
+    sha256: str,
+    file_size_bytes: int,
+    duration_seconds: float | None,
+    metadata_fields: dict[str, Any],
+    notes: str | None,
+) -> Recording:
+    now = datetime.now(timezone.utc)
+    recording = Recording(
+        game_id=game_id,
+        storage_volume_id=storage_volume_id,
+        filename=filename,
+        original_filename=original_filename,
+        relative_path=relative_path,
+        sha256=sha256,
+        file_size_bytes=file_size_bytes,
+        duration_seconds=duration_seconds,
+        availability="available",
+        review_status="unreviewed",
+        ingested_at=now,
+        notes=notes,
+    )
+    recording.media_metadata = MediaMetadata(**metadata_fields)
+    recording.file_versions.append(
+        RecordingFileVersion(
+            storage_volume_id=storage_volume_id,
+            version_number=1,
+            role="source",
+            relative_path=relative_path,
+            filename=filename,
+            sha256=sha256,
+            file_size_bytes=file_size_bytes,
+            duration_seconds=duration_seconds,
+            is_current=True,
+            is_available=True,
+            notes=notes,
+        )
+    )
+    db.add(recording)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise ConflictError(
+            "Recording conflicts with an existing (storage_volume_id, relative_path) entry."
+        ) from exc
+    return catalog_service.get_recording(db, recording.id)
+
+
+def list_storage_files(
+    db: Session,
+    settings: Settings,
+    *,
+    storage_volume_id: int | None = None,
+    subpath: str | None = None,
+    limit: int = 200,
+) -> StorageFileListResponse:
+    """List video files using directory descriptors confined to the approved root."""
+    capped_limit = max(1, min(limit, _MAX_SCAN_LIMIT))
+    root, volume = resolve_storage_root(
+        db,
+        settings,
+        storage_volume_id,
+        create_if_default_missing=True,
+    )
+    effective_volume_id = volume.id if volume is not None else None
+    volume_name = volume.name if volume is not None else "Default media storage"
+
+    rel_dir = sanitize_relative_path(subpath or "", allow_empty=True)
+    rel_parts = () if rel_dir == Path(".") else tuple(rel_dir.parts)
+
+    try:
+        root_fd = os.open(root, _DIRECTORY_OPEN_FLAGS)
+        try:
+            scan_fd = _open_directory_chain(root_fd, rel_parts)
+        finally:
+            os.close(root_fd)
+    except FileNotFoundError as exc:
+        raise NotFoundError(f"Storage directory '{rel_dir.as_posix()}' was not found.") from exc
+    except ValidationError:
+        raise
+    except OSError as exc:
+        raise NotFoundError(f"Storage directory '{rel_dir.as_posix()}' was not found.") from exc
+
+    existing_stmt = select(Recording.id, Recording.relative_path).where(Recording.is_deleted.is_(False))
+    if effective_volume_id is None:
+        existing_stmt = existing_stmt.where(Recording.storage_volume_id.is_(None))
+    else:
+        existing_stmt = existing_stmt.where(Recording.storage_volume_id == effective_volume_id)
+    existing_by_path = {rel: rec_id for rec_id, rel in db.execute(existing_stmt).all()}
+
+    def read_directory_entries(directory_fd: int) -> list[tuple[str, bool]]:
+        with os.scandir(directory_fd) as iterator:
+            entries: list[tuple[str, bool]] = []
+            for entry in iterator:
+                name = entry.name
+                if name.startswith("."):
+                    continue
+                try:
+                    is_directory = entry.is_dir(follow_symlinks=False)
+                except OSError:
+                    continue
+                entries.append((name, is_directory))
+        entries.sort(key=lambda item: f"{item[0]}/" if item[1] else item[0])
+        return entries
+
+    scan_fd_open = True
+    try:
+        initial_entries = read_directory_entries(scan_fd)
+    except OSError:
+        os.close(scan_fd)
+        scan_fd_open = False
+        initial_entries = []
+
+    discovered: list[StorageMediaFileResponse] = []
+    truncated = False
+    if initial_entries:
+        stack: list[tuple[int, tuple[str, ...], list[tuple[str, bool]], int]] = [
+            (scan_fd, rel_parts, initial_entries, 0)
+        ]
+    else:
+        stack = []
+        if scan_fd_open:
+            os.close(scan_fd)
+    try:
+        while stack:
+            directory_fd, parent_parts, entries, index = stack[-1]
+            if index >= len(entries):
+                os.close(directory_fd)
+                stack.pop()
+                continue
+
+            name, is_directory = entries[index]
+            stack[-1] = (directory_fd, parent_parts, entries, index + 1)
+
+            if is_directory:
+                child_fd: int | None = None
+                try:
+                    child_fd = os.open(name, _DIRECTORY_OPEN_FLAGS, dir_fd=directory_fd)
+                    child_entries = read_directory_entries(child_fd)
+                except OSError:
+                    if child_fd is not None:
+                        os.close(child_fd)
+                    continue
+                stack.append((child_fd, parent_parts + (name,), child_entries, 0))
+                continue
+
+            if name.endswith(".part") or name.endswith(".tmp"):
+                continue
+            extension = Path(name).suffix.lower()
+            if extension not in _ALLOWED_EXT_SET:
+                continue
+
+            try:
+                file_fd = os.open(name, _FILE_READ_OPEN_FLAGS, dir_fd=directory_fd)
+            except OSError:
+                # O_NOFOLLOW prevents a symlink from being followed if an entry changes.
+                continue
+            try:
+                file_stat = os.fstat(file_fd)
+            except OSError:
+                continue
+            finally:
+                os.close(file_fd)
+
+            if not stat_module.S_ISREG(file_stat.st_mode):
+                continue
+            if len(discovered) >= capped_limit:
+                truncated = True
+                break
+
+            relative_path = Path(*(parent_parts + (name,))).as_posix()
+            existing_id = existing_by_path.get(relative_path)
+            discovered.append(
+                StorageMediaFileResponse(
+                    relative_path=relative_path,
+                    filename=name,
+                    extension=extension,
+                    file_size_bytes=file_stat.st_size,
+                    modified_at=datetime.fromtimestamp(
+                        file_stat.st_mtime,
+                        tz=timezone.utc,
+                    ),
+                    storage_volume_id=effective_volume_id,
+                    already_imported=existing_id is not None,
+                    existing_recording_id=existing_id,
+                )
+            )
+    finally:
+        for pending_fd, _parts, _entries, _index in stack:
+            try:
+                os.close(pending_fd)
+            except OSError:
+                pass
+
+    normalized_subpath = None if rel_dir == Path(".") else rel_dir.as_posix()
+    return StorageFileListResponse(
+        storage_volume_id=effective_volume_id,
+        volume_name=volume_name,
+        subpath=normalized_subpath,
+        items=discovered,
+        total=len(discovered),
+        truncated=truncated,
+        allowed_extensions=list(ALLOWED_VIDEO_EXTENSIONS),
+    )
+
+
+def import_recordings(
+    db: Session,
+    settings: Settings,
+    payload: RecordingImportRequest,
+) -> RecordingImportResponse:
+    """Import selected existing media files from approved storage without duplicating DB rows."""
+    if payload.game_id is not None:
+        catalog_service.get_game(db, payload.game_id)
+
+    root, volume = resolve_storage_root(
+        db,
+        settings,
+        payload.storage_volume_id,
+        create_if_default_missing=True,
+    )
+    effective_volume_id = volume.id if volume is not None else None
+    notes = payload.notes.strip() if isinstance(payload.notes, str) and payload.notes.strip() else None
+
+    results: list[RecordingImportItemResult] = []
+    seen_in_batch: set[str] = set()
+    imported_count = 0
+    skipped_count = 0
+    error_count = 0
+
+    for raw_rel in payload.relative_paths:
+        fallback_name = raw_rel.strip().replace("\\", "/").rsplit("/", 1)[-1] or raw_rel
+        try:
+            rel_obj = sanitize_relative_path(raw_rel)
+            rel_posix = rel_obj.as_posix()
+            if rel_posix in seen_in_batch:
+                skipped_count += 1
+                results.append(
+                    RecordingImportItemResult(
+                        relative_path=rel_posix,
+                        filename=rel_obj.name,
+                        status="skipped_duplicate",
+                        reason="Duplicate path in import request.",
+                    )
+                )
+                continue
+            seen_in_batch.add(rel_posix)
+
+            ext = validate_video_extension(rel_obj.name)
+            root_path = os.path.realpath(os.fspath(root))
+            candidate_path = os.path.realpath(os.path.join(root_path, rel_obj.as_posix()))
+            if not candidate_path.startswith(root_path + os.sep):
+                raise ValidationError("Path escapes the approved media storage directory.")
+            resolved = Path(candidate_path)
+            if not resolved.exists() or not resolved.is_file():
+                raise NotFoundError(f"File '{rel_posix}' does not exist in storage.")
+
+            # Check path duplicate before hashing large files.
+            existing_by_path = find_duplicate_recording(
+                db,
+                storage_volume_id=effective_volume_id,
+                relative_path=rel_posix,
+            )
+            if existing_by_path is not None:
+                skipped_count += 1
+                results.append(
+                    RecordingImportItemResult(
+                        relative_path=rel_posix,
+                        filename=rel_obj.name,
+                        status="skipped_duplicate",
+                        recording_id=existing_by_path.id,
+                        reason=f"Already imported as recording #{existing_by_path.id}.",
+                    )
+                )
+                continue
+
+            sha256, file_size = _compute_file_sha256_and_size(resolved, root)
+            if file_size == 0:
+                raise ValidationError(f"File '{rel_posix}' is empty (0 bytes).")
+
+            existing_by_hash = find_duplicate_recording(
+                db,
+                storage_volume_id=effective_volume_id,
+                relative_path=rel_posix,
+                sha256=sha256,
+            )
+            if existing_by_hash is not None:
+                skipped_count += 1
+                results.append(
+                    RecordingImportItemResult(
+                        relative_path=rel_posix,
+                        filename=rel_obj.name,
+                        status="skipped_duplicate",
+                        recording_id=existing_by_hash.id,
+                        reason=(
+                            f"Duplicate file content matches existing recording "
+                            f"#{existing_by_hash.id} ({existing_by_hash.filename})."
+                        ),
+                    )
+                )
+                continue
+
+            if payload.probe_metadata:
+                duration, metadata_fields = probe_media_metadata(resolved, fallback_extension=ext)
+            else:
+                duration = None
+                metadata_fields = {"container_format": ext.lstrip("."), "is_hdr": False}
+
+            created = _persist_verified_recording(
+                db,
+                game_id=payload.game_id,
+                storage_volume_id=effective_volume_id,
+                filename=rel_obj.name,
+                original_filename=rel_obj.name,
+                relative_path=rel_posix,
+                sha256=sha256,
+                file_size_bytes=file_size,
+                duration_seconds=duration,
+                metadata_fields=metadata_fields,
+                notes=notes,
+            )
+            imported_count += 1
+            results.append(
+                RecordingImportItemResult(
+                    relative_path=rel_posix,
+                    filename=rel_obj.name,
+                    status="imported",
+                    recording_id=created.id,
+                    recording=_build_verified_recording_response(created),
+                )
+            )
+        except GameCutServiceError as exc:
+            error_count += 1
+            results.append(
+                RecordingImportItemResult(
+                    relative_path=raw_rel,
+                    filename=fallback_name,
+                    status="error",
+                    reason=exc.message,
+                )
+            )
+        except OSError:
+            error_count += 1
+            results.append(
+                RecordingImportItemResult(
+                    relative_path=raw_rel,
+                    filename=fallback_name,
+                    status="error",
+                    reason="Storage read error while importing file.",
+                )
+            )
+
+    return RecordingImportResponse(
+        imported_count=imported_count,
+        skipped_count=skipped_count,
+        error_count=error_count,
+        results=results,
+    )
+
+
+async def upload_recording(
+    db: Session,
+    settings: Settings,
+    *,
+    file: UploadFile,
+    storage_volume_id: int | None = None,
+    game_id: int | None = None,
+    subdir: str | None = None,
+    notes: str | None = None,
+    probe_metadata: bool = True,
+) -> RecordingResponse:
+    """Stream an upload through a trusted directory descriptor without path races."""
+    if game_id is not None:
+        catalog_service.get_game(db, game_id)
+
+    original_filename = (file.filename or "").strip() or None
+    safe_filename = sanitize_upload_filename(file.filename)
+    ext = Path(safe_filename).suffix.lower()
+    validate_upload_content_type(file.content_type)
+
+    root, volume = resolve_storage_root(
+        db,
+        settings,
+        storage_volume_id,
+        create_if_default_missing=True,
+    )
+    effective_volume_id = volume.id if volume is not None else None
+    rel_subdir = sanitize_relative_path(subdir or "", allow_empty=True)
+    rel_parts = () if rel_subdir == Path(".") else tuple(rel_subdir.parts)
+
+    max_bytes = settings.max_recording_upload_bytes
+    chunk_size = settings.media_stream_chunk_size
+    target_fd: int | None = None
+    tmp_name: str | None = None
+    final_name: str | None = None
+
+    try:
+        try:
+            root_fd = os.open(root, _DIRECTORY_OPEN_FLAGS)
+            try:
+                target_fd = _open_directory_chain(root_fd, rel_parts, create=True)
+            finally:
+                os.close(root_fd)
+        except ValidationError:
+            raise
+        except OSError as exc:
+            raise VolumeUnavailableError(
+                "Could not create or access upload directory on media storage."
+            ) from exc
+
+        digest = hashlib.sha256()
+        bytes_written = 0
+
+        # Create a private temporary file relative to the already-open target directory.
+        for _attempt in range(10):
+            candidate_tmp = f".upload-{uuid.uuid4().hex}.part"
+            try:
+                tmp_fd = os.open(
+                    candidate_tmp,
+                    os.O_WRONLY
+                    | os.O_CREAT
+                    | os.O_EXCL
+                    | getattr(os, "O_NOFOLLOW", 0)
+                    | getattr(os, "O_CLOEXEC", 0),
+                    0o600,
+                    dir_fd=target_fd,
+                )
+            except FileExistsError:
+                continue
+            tmp_name = candidate_tmp
+            break
+        else:
+            raise VolumeUnavailableError("Could not allocate a temporary upload file.")
+
+        try:
+            with os.fdopen(tmp_fd, "wb") as handle:
+                while True:
+                    chunk = await file.read(chunk_size)
+                    if not chunk:
+                        break
+                    bytes_written += len(chunk)
+                    if bytes_written > max_bytes:
+                        raise PayloadTooLargeError(
+                            f"Uploaded file exceeds maximum allowed size of {max_bytes} bytes."
+                        )
+                    digest.update(chunk)
+                    handle.write(chunk)
+                handle.flush()
+                os.fsync(handle.fileno())
+        except OSError as exc:
+            raise VolumeUnavailableError(
+                "Storage write error while saving uploaded file."
+            ) from exc
+
+        if bytes_written == 0:
+            raise ValidationError("Uploaded file is empty (0 bytes).")
+
+        sha256 = digest.hexdigest()
+        existing_by_hash = db.execute(
+            select(Recording)
+            .where(Recording.is_deleted.is_(False), Recording.sha256 == sha256)
+            .limit(1)
+        ).scalar_one_or_none()
+        if existing_by_hash is not None:
+            raise ConflictError(
+                f"This recording is already stored as recording #{existing_by_hash.id} ({existing_by_hash.filename})."
+            )
+
+        # Hard-linking the completed temporary file gives us an atomic no-overwrite
+        # operation. A collision simply retries with a fresh generated suffix.
+        stem = safe_filename[: -len(ext)] if ext else safe_filename
+        for attempt in range(10):
+            if attempt == 0:
+                candidate_name = safe_filename
+            else:
+                candidate_name = f"{stem}_{uuid.uuid4().hex[:8]}{ext}"
+            try:
+                os.link(
+                    tmp_name,
+                    candidate_name,
+                    src_dir_fd=target_fd,
+                    dst_dir_fd=target_fd,
+                    follow_symlinks=False,
+                )
+            except FileExistsError:
+                continue
+            except OSError as exc:
+                raise VolumeUnavailableError(
+                    "Failed to finalize uploaded file in media storage."
+                ) from exc
+            final_name = candidate_name
+            os.unlink(tmp_name, dir_fd=target_fd)
+            tmp_name = None
+            break
+        else:
+            raise VolumeUnavailableError("Could not allocate a unique recording filename.")
+
+        os.fsync(target_fd)
+        relative_parts = rel_parts + (final_name,)
+        rel_posix = Path(*relative_parts).as_posix()
+        final_path = root.joinpath(*relative_parts)
+
+        if probe_metadata:
+            duration, metadata_fields = probe_media_metadata(final_path, fallback_extension=ext)
+        else:
+            duration = None
+            metadata_fields = {"container_format": ext.lstrip("."), "is_hdr": False}
+
+        cleaned_notes = notes.strip() if isinstance(notes, str) and notes.strip() else None
+        created = _persist_verified_recording(
+            db,
+            game_id=game_id,
+            storage_volume_id=effective_volume_id,
+            filename=final_name,
+            original_filename=original_filename,
+            relative_path=rel_posix,
+            sha256=sha256,
+            file_size_bytes=bytes_written,
+            duration_seconds=duration,
+            metadata_fields=metadata_fields,
+            notes=cleaned_notes,
+        )
+        return _build_verified_recording_response(created)
+    except Exception:
+        if target_fd is not None:
+            if tmp_name is not None:
+                try:
+                    os.unlink(tmp_name, dir_fd=target_fd)
+                except OSError:
+                    pass
+            if final_name is not None:
+                try:
+                    os.unlink(final_name, dir_fd=target_fd)
+                except OSError:
+                    pass
+        raise
+    finally:
+        if target_fd is not None:
+            os.close(target_fd)
+        await file.close()
