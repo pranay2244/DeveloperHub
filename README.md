@@ -108,7 +108,7 @@ From the repository root (note: this repository uses npm workspaces with `fronte
 
 ```bash
 cp .env.example .env
-npm ci          # requires a committed package-lock.json (use `npm install` if absent)
+npm ci
 npm run dev:local
 ```
 
@@ -151,7 +151,7 @@ Copy root `.env.example` to `.env`. These variables are **server-only** (loaded 
 | --- | --- | --- |
 | `API_MODE` | `real` | `real` (strict proxy to FastAPI) or `mock` (in-memory preview data). |
 | `DEV_PORT` | `5173` (real) / `3000` (mock) | Vite dev/preview port. |
-| `ALLOWED_HOSTS` | *(empty -> strict loopback defaults)* | Optional comma-separated host allowlist for Vite DNS rebinding protection. |
+| `ALLOWED_HOSTS` | *(empty -> strict loopback defaults)* | Optional comma-separated host allowlist for Vite DNS rebinding protection (e.g. `my-workstation.local,192.168.1.50` for LAN/mDNS access). |
 | `DEVELOPERHUB_API_URL` | `http://127.0.0.1:8000` | Target backend URL when `API_MODE=real`. |
 
 ## Testing & Verification
@@ -182,7 +182,7 @@ npm run build    # tsc -b && vite build
 - **Completed through:** Phase 8 (GameCut/CodeAcademy/Calendar/Pipeline/Analytics/YouTube publishing frontend wiring) and Phase 9.1–9.3 (vault crypto core, database schema `0011`, and Settings authentication/security guard).
 - **Not yet implemented:** Settings configuration & credential CRUD APIs, browser-based YouTube OAuth callback routes, `RuntimeConfigResolver` and worker vault integration, Ollama SSRF-hardened management & task routing, Settings Centre UI, and the GameCut Games catalogue.
 - **Database scope:** Designed as a single-instance local-first SQLite application.
-- **Lockfile note:** The repository currently tracks `bun.lock` at the root without a committed `package-lock.json`. Running `npm ci` in CI or locally requires generating and committing `package-lock.json`.
+- **Package manager:** Standardized on npm workspaces with a single committed root `package-lock.json`.
 
 ## Security Configuration & Secret Handling
 

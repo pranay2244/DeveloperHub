@@ -5870,40 +5870,67 @@ test('Overview backend endpoints isolate partial failures without falling back t
   }
 })
 
-test('vite config always includes  in allowedHosts without hardcoding true', () => {
+test('vite config derives allowedHosts strictly from ALLOWED_HOSTS without hardcoded hostnames', () => {
   const originalAllowedHosts = process.env.ALLOWED_HOSTS
   const originalApiMode = process.env.API_MODE
+  const originalDevHost = process.env.DEV_HOST
+  const originalDevPort = process.env.DEV_PORT
   const resolver = viteConfig as (env: { mode: string; command: string }) => {
-    server?: { allowedHosts?: string[] | true; host?: string; port?: number }
-    preview?: { allowedHosts?: string[] | true; host?: string; port?: number }
+    server?: { allowedHosts?: string[] | true; host?: string; port?: number; proxy?: Record<string, unknown> }
+    preview?: { allowedHosts?: string[] | true; host?: string; port?: number; proxy?: Record<string, unknown> }
   }
 
   try {
     delete process.env.API_MODE
     delete process.env.ALLOWED_HOSTS
-    const defaultCfg = resolver({ mode: 'development', command: 'serve' })
-    assert.ok(Array.isArray(defaultCfg.server?.allowedHosts))
-    assert.equal(defaultCfg.server?.allowedHosts?.includes(''), true)
-    assert.equal(defaultCfg.preview?.allowedHosts?.includes(''), true)
-    assert.equal(defaultCfg.server?.host, '0.0.0.0')
+    delete process.env.DEV_HOST
+    delete process.env.DEV_PORT
 
-    process.env.ALLOWED_HOSTS = 'custom.local, 192.168.1.50'
+    const defaultCfg = resolver({ mode: 'development', command: 'serve' })
+    assert.equal(defaultCfg.server?.allowedHosts, undefined)
+    assert.equal(defaultCfg.preview?.allowedHosts, undefined)
+    assert.equal(defaultCfg.server?.host, '0.0.0.0')
+    assert.equal(defaultCfg.server?.port, 5173)
+    assert.equal(defaultCfg.preview?.host, '0.0.0.0')
+    assert.equal(defaultCfg.preview?.port, 5173)
+    assert.deepEqual(Object.keys(defaultCfg.server?.proxy ?? {}), ['/api'])
+
+    process.env.ALLOWED_HOSTS = '   '
+    const blankCfg = resolver({ mode: 'development', command: 'serve' })
+    assert.equal(blankCfg.server?.allowedHosts, undefined)
+    assert.equal(blankCfg.preview?.allowedHosts, undefined)
+
+    process.env.ALLOWED_HOSTS = 'custom.local, 192.168.1.50, dev-workstation.local, custom.local'
+    process.env.DEV_HOST = '127.0.0.1'
+    process.env.DEV_PORT = '5174'
     const customCfg = resolver({ mode: 'development', command: 'serve' })
-    assert.deepEqual(customCfg.server?.allowedHosts, [
-      'custom.local',
-      '192.168.1.50',
-      '',
-    ])
-    assert.deepEqual(customCfg.preview?.allowedHosts, [
-      'custom.local',
-      '192.168.1.50',
-      '',
-    ])
+    const expectedHosts = ['custom.local', '192.168.1.50', 'dev-workstation.local']
+    assert.deepEqual(customCfg.server?.allowedHosts, expectedHosts)
+    assert.deepEqual(customCfg.preview?.allowedHosts, expectedHosts)
+    assert.equal(customCfg.server?.host, '127.0.0.1')
+    assert.equal(customCfg.server?.port, 5174)
+    assert.equal(customCfg.preview?.host, '127.0.0.1')
+    assert.equal(customCfg.preview?.port, 5174)
+
+    process.env.API_MODE = 'mock'
+    process.env.ALLOWED_HOSTS = '.run.app'
+    delete process.env.DEV_HOST
+    delete process.env.DEV_PORT
+    const mockCfg = resolver({ mode: 'development', command: 'serve' })
+    assert.equal(mockCfg.server?.port, 3000)
+    assert.equal(mockCfg.preview?.port, 3000)
+    assert.deepEqual(mockCfg.server?.allowedHosts, ['.run.app'])
+    assert.deepEqual(mockCfg.preview?.allowedHosts, ['.run.app'])
+    assert.deepEqual(mockCfg.server?.proxy, {})
   } finally {
     if (originalAllowedHosts === undefined) delete process.env.ALLOWED_HOSTS
     else process.env.ALLOWED_HOSTS = originalAllowedHosts
     if (originalApiMode === undefined) delete process.env.API_MODE
     else process.env.API_MODE = originalApiMode
+    if (originalDevHost === undefined) delete process.env.DEV_HOST
+    else process.env.DEV_HOST = originalDevHost
+    if (originalDevPort === undefined) delete process.env.DEV_PORT
+    else process.env.DEV_PORT = originalDevPort
   }
 })
 

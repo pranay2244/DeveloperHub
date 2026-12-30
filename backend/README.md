@@ -1,23 +1,21 @@
-# DeveloperHub Unified Backend (Phase 1)
+# DeveloperHub Unified Backend
 
-Unified FastAPI backend designed to host GameCut, CodeAcademy, and shared DeveloperHub modules on a single SQLite database, a single SQLAlchemy declarative `Base`, and a single Alembic migration history.
+Unified FastAPI backend hosting GameCut, CodeAcademy, Calendar, Pipeline Orchestration, and shared modules on a single SQLite database, a single SQLAlchemy declarative `Base`, and a single Alembic migration history.
 
-## Phase 1 Scope
+## Current Architecture
 
-- FastAPI application factory (`app/main.py`) with CORS allowlist (`http://localhost:5173`, `http://localhost:3000`).
+- FastAPI application factory (`app/main.py`) with configurable CORS allowlist (`http://localhost:5173`, `http://localhost:3000` by default).
 - Environment-driven configuration (`app/core/config.py`, `.env.example`).
 - Single SQLAlchemy 2.x `Base` (`app/db/base.py`) with deterministic naming conventions.
 - Single SQLite engine and session factory (`app/db/session.py`) targeting `backend/data/developerhub.db` with `PRAGMA foreign_keys = ON`, `PRAGMA journal_mode = WAL`, and `PRAGMA busy_timeout = 5000`.
-- Alembic configured against `app.models.Base.metadata` (`alembic.ini`, `migrations/env.py`, `migrations/versions/0001_initial_schema.py`). Schema changes are managed exclusively through Alembic—`Base.metadata.create_all()` is never used.
+- Alembic configured against `app.models.Base.metadata` (`alembic.ini`, `migrations/env.py`, `migrations/versions/` through `0011_settings_and_credential_vault.py`). Schema changes are managed exclusively through Alembic—`Base.metadata.create_all()` is never used.
 - `GET /api/health` verifying live database connectivity and SQLite PRAGMAs (`503` on database errors).
-- Placeholder module packages under `app/modules/gamecut/`, `app/modules/codeacademy/`, and `app/modules/shared/`.
-- Automated pytest suite under `tests/`.
-
-GameCut and CodeAcademy ORM models, services, and API routers are intentionally deferred to Phase 2+.
+- Domain modules under `app/modules/` (`gamecut`, `codeacademy`, `calendar`, `pipeline`, `shared/analytics`, `shared/settings`).
+- Automated pytest suite under `tests/` (uses `httpx2` for Starlette/FastAPI `TestClient`).
 
 ## Prerequisites
 
-- Python 3.12+
+- Python 3.11+ (3.12 recommended)
 
 ## Setup
 
@@ -87,7 +85,7 @@ Tests run against an isolated temporary SQLite database migrated strictly with A
 
 ## Configuration Reference
 
-See `.env.example` for all supported environment variables:
+See `backend/.env.example` for all supported environment variables, including the Vault (`VAULT_*`) and Settings Auth/Security Guard (`SETTINGS_*`) variables added in Phase 9:
 
 | Variable | Default | Description |
 | --- | --- | --- |

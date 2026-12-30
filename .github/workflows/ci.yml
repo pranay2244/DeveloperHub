@@ -109,20 +109,12 @@ jobs:
         with:
           persist-credentials: false
 
-      # Once package-lock.json is committed at the repository root, enable:
-      #   cache: npm
-      #   cache-dependency-path: package-lock.json
       - name: Set up Node.js 22
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-
-      - name: Verify npm lockfile exists
-        run: |
-          if [ ! -f package-lock.json ]; then
-            echo "::error::package-lock.json is missing at the repository root. Generate and commit it before running reproducible npm ci."
-            exit 1
-          fi
+          cache: npm
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies cleanly
         run: npm ci
@@ -178,13 +170,6 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-
-      - name: Verify npm lockfile exists
-        run: |
-          if [ ! -f package-lock.json ]; then
-            echo "::error::package-lock.json is missing at the repository root. Generate and commit it before running npm audit."
-            exit 1
-          fi
 
       - name: Run npm audit
         run: npm audit --audit-level=high
