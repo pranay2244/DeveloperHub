@@ -531,7 +531,14 @@ def list_storage_files(
     volume_name = volume.name if volume is not None else "Default media storage"
 
     rel_dir = sanitize_relative_path(subpath or "", allow_empty=True)
-    scan_dir = _resolve_contained_path(root, rel_dir.as_posix(), allow_equal=True)
+    root_path = os.path.realpath(os.fspath(root))
+    scan_candidate = os.path.realpath(os.path.join(root_path, rel_dir.as_posix()))
+    if scan_candidate == root_path:
+        scan_dir = Path(scan_candidate)
+    elif scan_candidate.startswith(root_path + os.sep):
+        scan_dir = Path(scan_candidate)
+    else:
+        raise ValidationError("Path escapes the approved media storage directory.")
     if not scan_dir.exists() or not scan_dir.is_dir():
         raise NotFoundError(f"Storage directory '{rel_dir.as_posix()}' was not found.")
 
@@ -589,17 +596,11 @@ def list_storage_files(
                 resolved_link = full_path.resolve(strict=True)
             except OSError:
                 continue
-            if not _is_within_root(resolved_link, root):
+            resolved_entry = os.path.realpath(os.fspath(resolved_link if is_symlink else full_path))
+            root_path = os.path.realpath(os.fspath(root))
+            if not resolved_entry.startswith(root_path + os.sep):
                 continue
-            try:
-                target_path = _resolve_contained_path(root, resolved_link)
-            except ValidationError:
-                continue
-        else:
-            try:
-                target_path = _resolve_contained_path(root, full_path)
-            except ValidationError:
-                continue
+            target_path = Path(resolved_entry)
         try:
             stat = target_path.stat()
         except OSError:
@@ -677,7 +678,11 @@ def import_recordings(
             seen_in_batch.add(rel_posix)
 
             ext = validate_video_extension(rel_obj.name)
-            resolved = _resolve_contained_path(root, rel_obj.as_posix())
+            root_path = os.path.realpath(os.fspath(root))
+            candidate_path = os.path.realpath(os.path.join(root_path, rel_obj.as_posix()))
+            if not candidate_path.startswith(root_path + os.sep):
+                raise ValidationError("Path escapes the approved media storage directory.")
+            resolved = Path(candidate_path)
             if not resolved.exists() or not resolved.is_file():
                 raise NotFoundError(f"File '{rel_posix}' does not exist in storage.")
 
@@ -823,7 +828,14 @@ async def upload_recording(
     effective_volume_id = volume.id if volume is not None else None
 
     rel_subdir = sanitize_relative_path(subdir or "", allow_empty=True)
-    target_dir = _resolve_contained_path(root, rel_subdir.as_posix(), allow_equal=True)
+    root_path = os.path.realpath(os.fspath(root))
+    target_candidate = os.path.realpath(os.path.join(root_path, rel_subdir.as_posix()))
+    if target_candidate == root_path:
+        target_dir = Path(target_candidate)
+    elif target_candidate.startswith(root_path + os.sep):
+        target_dir = Path(target_candidate)
+    else:
+        raise ValidationError("Path escapes the approved media storage directory.")
 
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -878,7 +890,11 @@ async def upload_recording(
             )
 
         candidate_target = _choose_non_colliding_target(target_dir, safe_filename)
-        candidate_target = _resolve_contained_path(root, candidate_target)
+        root_path = os.path.realpath(os.fspath(root))
+        final_candidate = os.path.realpath(os.fspath(candidate_target))
+        if not final_candidate.startswith(root_path + os.sep):
+            raise ValidationError("Path escapes the approved media storage directory.")
+        candidate_target = Path(final_candidate)
 
         try:
             os.replace(tmp_path, candidate_target)
