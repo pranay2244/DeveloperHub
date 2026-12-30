@@ -46,7 +46,7 @@ def configure_sqlite_pragmas(
 
 
 def create_db_engine(settings: Settings | None = None) -> Engine:
-    """Create a configured SQLAlchemy engine for the single DeveloperHub SQLite database."""
+    """Create a configured SQLAlchemy engine for the single StudioDeck SQLite database."""
     cfg = settings or get_settings()
     database_url = cfg.effective_database_url
     is_sqlite = make_url(database_url).drivername.startswith("sqlite")
