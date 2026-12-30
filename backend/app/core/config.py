@@ -10,7 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Resolve backend root dynamically so no machine-specific paths are hardcoded.
 BACKEND_DIR: Path = Path(__file__).resolve().parents[2]
-DEFAULT_DB_PATH: Path = BACKEND_DIR / "data" / "developerhub.db"
+DEFAULT_DB_PATH: Path = BACKEND_DIR / "data" / "studiodeck.db"
 
 
 class Settings(BaseSettings):
@@ -23,13 +23,13 @@ class Settings(BaseSettings):
         case_sensitive=False,
     )
 
-    app_name: str = "DeveloperHub API"
+    app_name: str = "StudioDeck API"
     app_env: Literal["development", "test", "production"] = "development"
     api_prefix: str = "/api"
     host: str = "127.0.0.1"
     port: int = 8000
 
-    # When empty, resolves dynamically to backend/data/developerhub.db
+    # When empty, resolves dynamically to backend/data/studiodeck.db
     database_url: str = ""
     sqlite_busy_timeout_ms: int = Field(default=5000, ge=1000)
     sqlite_wal_enabled: bool = True
