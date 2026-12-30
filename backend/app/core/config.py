@@ -102,6 +102,15 @@ class Settings(BaseSettings):
     ai_max_cost_per_job_usd: float = Field(default=0.0, ge=0.0)
     ai_max_proposed_edits: int = Field(default=25, ge=1, le=50)
 
+    # Credential vault master key configuration (infrastructure-only; never stored in SQLite).
+    # Leave blank if vault-backed integrations are unused; non-vault features stay operational.
+    # Generate with: python -c "import os, base64; print(base64.urlsafe_b64encode(os.urandom(32)).rstrip(b'=').decode())"
+    vault_master_key: str = ""
+    vault_active_key_id: str = ""
+    # Optional JSON object mapping key_id -> base64url-encoded 32-byte key for key rotation:
+    # {"k1": "<base64url-32-bytes>", "k2": "<base64url-32-bytes>"}
+    vault_master_keys_json: str = ""
+
     @property
     def effective_ai_provider(self) -> str:
         return self.ai_provider.strip().lower()
