@@ -19,8 +19,14 @@ def _get_app_settings(request: Request) -> Settings:
 
 
 @router.post("", response_model=GameResponse, status_code=status.HTTP_201_CREATED, summary="Create a game")
-def create_game(payload: GameCreate, db: Session = Depends(get_db)) -> GameResponse:
-    return GameResponse.model_validate(catalog_service.create_game(db, payload))
+def create_game(
+    payload: GameCreate,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(_get_app_settings),
+) -> GameResponse:
+    return GameResponse.model_validate(
+        catalog_service.create_game(db, payload, settings=settings)
+    )
 
 
 @router.get("", response_model=PaginatedResponse[GameResponse], summary="List games")
@@ -87,26 +93,53 @@ async def upload_game_image(
     return GameResponse.model_validate(game)
 
 
+def _if_none_match_matches(header_value: str | None, etag: str) -> bool:
+    if not header_value:
+        return False
+    target = etag.strip()
+    for part in header_value.split(","):
+        token = part.strip()
+        if token == "*":
+            return True
+        if token.startswith("W/"):
+            token = token[2:].strip()
+        if token == target:
+            return True
+    return False
+
+
 @router.get(
     "/{game_id}/image",
     summary="Serve a game's managed cover image",
 )
 def get_game_image(
     game_id: int,
+    request: Request,
+    v: str | None = Query(default=None),
     db: Session = Depends(get_db),
     settings: Settings = Depends(_get_app_settings),
-) -> FileResponse:
+) -> Response:
     game = catalog_service.get_game(db, game_id)
     if not game.image_asset_key:
-        raise NotFoundError(f"Game {game_id} has no uploaded image.")
+        raise NotFoundError(f"Game {game_id} has no managed image.")
     stored = game_image_service.resolve_game_image_path(settings, game.image_asset_key)
+    etag = f'"{stored.asset_key}"'
+    cache_control = (
+        "public, max-age=31536000, immutable"
+        if v == stored.asset_key
+        else "public, max-age=300, must-revalidate"
+    )
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "ETag": etag,
+        "Cache-Control": cache_control,
+    }
+    if _if_none_match_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
     return FileResponse(
         path=stored.path,
         media_type=stored.media_type,
-        headers={
-            "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "public, max-age=300",
-        },
+        headers=headers,
     )
 
 

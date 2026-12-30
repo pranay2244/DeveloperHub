@@ -148,11 +148,13 @@ class GameResponse(OrmSchema):
     @model_validator(mode="after")
     def _populate_resolved_image_url(self) -> GameResponse:
         if self.image_asset_key:
-            self.resolved_image_url = f"/api/gamecut/games/{self.id}/image"
-        elif self.image_url:
-            self.resolved_image_url = self.image_url
+            self.resolved_image_url = (
+                f"/api/gamecut/games/{self.id}/image?v={self.image_asset_key}"
+            )
         else:
             self.resolved_image_url = None
+        # Never expose original external URLs in API responses; all images are served by StudioDeck.
+        self.image_url = None
         return self
 
 

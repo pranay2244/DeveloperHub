@@ -13,7 +13,8 @@ import {
   Unlink,
 } from 'lucide-react'
 import { PageHeader } from '../../components/layout/PageHeader'
-import { CustomSelect } from '../../components/ui/SelectControls'
+import { CustomSelect, SearchableSelect } from '../../components/ui/SelectControls'
+import { buildGameSelectOptions } from '../../components/ui/selectUtils'
 import { EmptyState, Modal, Panel } from '../../components/ui/UiPrimitives'
 import {
   CORE_DELIVERABLE_TYPE_LABELS,
@@ -304,6 +305,8 @@ export function ProjectFormModal({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
+  const gameOptions = useMemo(() => buildGameSelectOptions(games), [games])
+
   const toggleRecording = (id: number) => {
     setSelectedRecIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
@@ -380,15 +383,18 @@ export function ProjectFormModal({
           </label>
           <div className="form-field">
             <span>Game (optional)</span>
-            <CustomSelect
+            <SearchableSelect
               id="gc-project-game"
               ariaLabel="Select game"
               value={gameId}
               onChange={setGameId}
-              options={[
-                { value: '', label: 'None linked' },
-                ...games.map((g) => ({ value: String(g.id), label: g.title })),
-              ]}
+              options={gameOptions}
+              placeholder="None linked"
+              searchPlaceholder="Search games by title, platform, genre..."
+              emptyMessage="No games match your search."
+              noOptionsMessage="No games in catalogue yet."
+              allowClear
+              clearLabel="Clear linked game"
             />
             {games.length === 0 ? (
               <span className="gc-field-hint">

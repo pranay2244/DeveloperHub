@@ -59,10 +59,44 @@ RECORDING_SORT_COLUMNS = {
 # --- Games ---
 
 
-def create_game(db: Session, payload: GameCreate) -> Game:
-    game = Game(**payload.model_dump())
+def create_game(
+    db: Session,
+    payload: GameCreate,
+    *,
+    settings: Settings | None = None,
+) -> Game:
+    # Check duplicate slug before performing any outbound image fetch.
+    existing_id = db.execute(select(Game.id).where(Game.slug == payload.slug)).scalar_one_or_none()
+    if existing_id is not None:
+        raise ConflictError(f"Game with slug '{payload.slug}' already exists.")
+
+    data = payload.model_dump()
+    external_url = data.pop("image_url", None)
+    new_asset_key: str | None = None
+    active_settings: Settings | None = settings
+
+    if external_url:
+        if active_settings is None:
+            from app.core.config import get_settings
+
+            active_settings = get_settings()
+        new_asset_key, _media_type = game_image_service.ingest_remote_game_image(
+            active_settings,
+            external_url,
+        )
+        data["image_asset_key"] = new_asset_key
+        data["image_url"] = None
+    else:
+        data["image_url"] = None
+
+    game = Game(**data)
     db.add(game)
-    commit_or_conflict(db, f"Game with slug '{payload.slug}' already exists.")
+    try:
+        commit_or_conflict(db, f"Game with slug '{payload.slug}' already exists.")
+    except Exception:
+        if active_settings is not None and new_asset_key:
+            game_image_service.cleanup_asset_key_unchecked(active_settings, new_asset_key)
+        raise
     db.refresh(game)
     return game
 
@@ -111,16 +145,43 @@ def update_game(
     old_asset_key = game.image_asset_key
     updates = payload.model_dump(exclude_unset=True)
 
-    # Maintain mutual exclusivity between external URL and managed uploaded asset.
-    if "image_url" in updates and updates["image_url"] is not None:
-        updates["image_asset_key"] = None
+    # Check duplicate slug before performing any outbound image fetch.
+    if "slug" in updates and updates["slug"] is not None and updates["slug"] != game.slug:
+        conflict_id = db.execute(
+            select(Game.id).where(Game.slug == updates["slug"], Game.id != game_id)
+        ).scalar_one_or_none()
+        if conflict_id is not None:
+            raise ConflictError("Update conflicts with an existing game slug.")
+
+    new_asset_key: str | None = None
+    active_settings: Settings | None = settings
+    if "image_url" in updates:
+        external_url = updates.pop("image_url")
+        if external_url:
+            if active_settings is None:
+                from app.core.config import get_settings
+
+                active_settings = get_settings()
+            new_asset_key, _media_type = game_image_service.ingest_remote_game_image(
+                active_settings,
+                external_url,
+            )
+            updates["image_asset_key"] = new_asset_key
+            updates["image_url"] = None
+        else:
+            updates["image_url"] = None
 
     apply_updates(game, updates, non_nullable_fields=frozenset({"slug", "title"}))
-    commit_or_conflict(db, "Update conflicts with an existing game slug.")
+    try:
+        commit_or_conflict(db, "Update conflicts with an existing game slug.")
+    except Exception:
+        if active_settings is not None and new_asset_key:
+            game_image_service.cleanup_asset_key_unchecked(active_settings, new_asset_key)
+        raise
     db.refresh(game)
 
-    if settings is not None and old_asset_key and old_asset_key != game.image_asset_key:
-        game_image_service.remove_asset_if_unreferenced(db, settings, old_asset_key)
+    if active_settings is not None and old_asset_key and old_asset_key != game.image_asset_key:
+        game_image_service.remove_asset_if_unreferenced(db, active_settings, old_asset_key)
 
     return game
 
@@ -139,8 +200,7 @@ def set_game_image_asset(
         db.commit()
     except Exception:
         db.rollback()
-        images_dir = game_image_service.get_game_images_dir(settings, create=False)
-        game_image_service.cleanup_image_file_unchecked(images_dir / asset_key)
+        game_image_service.cleanup_asset_key_unchecked(settings, asset_key)
         raise
     db.refresh(game)
     if old_asset_key and old_asset_key != asset_key:

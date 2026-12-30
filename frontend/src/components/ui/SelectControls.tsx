@@ -1,12 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Check, ChevronDown, Search, X } from 'lucide-react'
+import { filterSelectOptions, type SelectOption } from './selectUtils'
 
-export interface SelectOption {
-  value: string
-  label: string
-  description?: string
-  disabled?: boolean
-}
+export type { SelectOption }
 
 function useOutsideClose(
   ref: React.RefObject<HTMLDivElement | null>,
@@ -232,6 +228,9 @@ export function SearchableSelect({
   placeholder = 'Select an option',
   searchPlaceholder = 'Search...',
   emptyMessage = 'No matching options',
+  noOptionsMessage,
+  allowClear = false,
+  clearLabel = 'Clear selection',
   ariaLabel,
   id,
   disabled,
@@ -242,6 +241,9 @@ export function SearchableSelect({
   placeholder?: string
   searchPlaceholder?: string
   emptyMessage?: string
+  noOptionsMessage?: string
+  allowClear?: boolean
+  clearLabel?: string
   ariaLabel?: string
   id?: string
   disabled?: boolean
@@ -262,14 +264,7 @@ export function SearchableSelect({
     [options, value],
   )
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return options
-    return options.filter((opt) => {
-      const hay = `${opt.label} ${opt.description ?? ''}`.toLowerCase()
-      return hay.includes(q)
-    })
-  }, [options, query])
+  const filtered = useMemo(() => filterSelectOptions(options, query), [options, query])
 
   useOutsideClose(containerRef, open, () => {
     setOpen(false)
@@ -361,38 +356,59 @@ export function SearchableSelect({
   const activeOptionId =
     open && activeIndex >= 0 ? `${listboxId}-opt-${activeIndex}` : undefined
 
+  const showClearButton = allowClear && Boolean(selected) && !disabled
+  const resolvedEmptyMessage =
+    options.length === 0 && !query.trim() ? (noOptionsMessage ?? emptyMessage) : emptyMessage
+
   return (
     <div
       ref={containerRef}
       className={`cselect${open ? ' is-open' : ''}`}
       onKeyDown={handleKeyDown}
     >
-      <button
-        ref={triggerRef}
-        id={id}
-        type="button"
-        disabled={disabled}
-        className="cselect-trigger"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-controls={open ? listboxId : undefined}
-        aria-label={ariaLabel}
-        onClick={() => {
-          if (open) {
-            setOpen(false)
-            setQuery('')
-          } else {
-            setOpen(true)
-          }
-        }}
-      >
-        <span className="cselect-value">
-          <span className={selected ? 'cselect-label' : 'cselect-placeholder'}>
-            {selected ? selected.label : placeholder}
+      <div className={`cselect-trigger-wrap${showClearButton ? ' has-clear' : ''}`}>
+        <button
+          ref={triggerRef}
+          id={id}
+          type="button"
+          disabled={disabled}
+          className="cselect-trigger"
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          aria-controls={open ? listboxId : undefined}
+          aria-label={ariaLabel}
+          onClick={() => {
+            if (open) {
+              setOpen(false)
+              setQuery('')
+            } else {
+              setOpen(true)
+            }
+          }}
+        >
+          <span className="cselect-value">
+            <span className={selected ? 'cselect-label' : 'cselect-placeholder'}>
+              {selected ? selected.label : placeholder}
+            </span>
           </span>
-        </span>
-        <ChevronDown size={14} className={`cselect-chevron${open ? ' rotated' : ''}`} aria-hidden="true" />
-      </button>
+          <ChevronDown size={14} className={`cselect-chevron${open ? ' rotated' : ''}`} aria-hidden="true" />
+        </button>
+        {showClearButton ? (
+          <button
+            type="button"
+            className="cselect-trigger-clear"
+            aria-label={clearLabel}
+            onClick={() => {
+              onChange('')
+              setQuery('')
+              setOpen(false)
+              triggerRef.current?.focus()
+            }}
+          >
+            <X size={12} aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
 
       {open ? (
         <div className="cselect-menu cselect-menu-searchable">
@@ -460,7 +476,7 @@ export function SearchableSelect({
                 )
               })
             ) : (
-              <div className="cselect-empty">{emptyMessage}</div>
+              <div className="cselect-empty">{resolvedEmptyMessage}</div>
             )}
           </div>
         </div>

@@ -1505,6 +1505,37 @@ code {
   width: 100%;
 }
 
+.cselect-trigger-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.cselect-trigger-wrap.has-clear .cselect-trigger {
+  padding-right: 48px;
+}
+
+.cselect-trigger-clear {
+  position: absolute;
+  top: 50%;
+  right: 26px;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 0;
+}
+
+.cselect-trigger-clear:hover,
+.cselect-trigger-clear:focus-visible {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
 .cselect-trigger {
   width: 100%;
   height: 32px;

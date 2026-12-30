@@ -800,21 +800,21 @@ export function normalizeSafeHttpImageUrl(raw: string | null | undefined): strin
 }
 
 export function resolveGameImageUrl(game: BackendGame): string | null {
-  const hasManaged = Boolean(game.image_asset_key)
-  if (hasManaged) {
+  const assetKey = typeof game.image_asset_key === 'string' ? game.image_asset_key.trim() : ''
+  if (assetKey) {
     const fallbackBase = `/api/gamecut/games/${game.id}/image`
     const base =
       typeof game.resolved_image_url === 'string' &&
       SAFE_GAME_IMAGE_API_PATH_RE.test(game.resolved_image_url)
         ? game.resolved_image_url.split('?', 1)[0]
         : fallbackBase
-    const version = encodeURIComponent(game.image_asset_key ?? game.updated_at ?? '')
-    return version ? `${base}?v=${version}` : base
+    return `${base}?v=${encodeURIComponent(assetKey)}`
   }
-  const candidate = (game.resolved_image_url ?? game.image_url ?? '').trim()
-  if (!candidate) return null
-  if (SAFE_GAME_IMAGE_API_PATH_RE.test(candidate)) return candidate
-  return normalizeSafeHttpImageUrl(candidate)
+  const candidate = typeof game.resolved_image_url === 'string' ? game.resolved_image_url.trim() : ''
+  if (candidate && SAFE_GAME_IMAGE_API_PATH_RE.test(candidate)) {
+    return candidate
+  }
+  return null
 }
 
 export function parseDefaultTagsInput(raw: string): string[] | null {
@@ -848,17 +848,18 @@ function normalizeOptionalReleaseYear(raw: number | string | null | undefined): 
 }
 
 export function adaptGame(raw: BackendGame): BackendGame {
-  const imageUrl = typeof raw.image_url === 'string' ? raw.image_url.trim() || null : null
   const imageAssetKey =
     typeof raw.image_asset_key === 'string' ? raw.image_asset_key.trim() || null : null
+  const candidateResolved =
+    typeof raw.resolved_image_url === 'string' ? raw.resolved_image_url.trim() : ''
   const resolved = imageAssetKey
-    ? `/api/gamecut/games/${raw.id}/image`
-    : typeof raw.resolved_image_url === 'string' && raw.resolved_image_url.trim()
-      ? raw.resolved_image_url.trim()
-      : imageUrl
+    ? `/api/gamecut/games/${raw.id}/image?v=${encodeURIComponent(imageAssetKey)}`
+    : SAFE_GAME_IMAGE_API_PATH_RE.test(candidateResolved)
+      ? candidateResolved
+      : null
   return {
     ...raw,
-    image_url: imageUrl,
+    image_url: null,
     image_asset_key: imageAssetKey,
     resolved_image_url: resolved,
   }

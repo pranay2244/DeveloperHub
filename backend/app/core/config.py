@@ -47,8 +47,21 @@ class Settings(BaseSettings):
     media_stream_chunk_size: int = Field(default=1024 * 1024, ge=65536, le=8 * 1024 * 1024)
     # Maximum single recording upload size in bytes (default 10 GiB).
     max_recording_upload_bytes: int = Field(default=10 * 1024 * 1024 * 1024, ge=1024)
-    # Maximum single game cover image upload size in bytes (default 5 MiB).
+    # Maximum single game cover image upload or remote download size in bytes (default 5 MiB).
     max_game_image_upload_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
+    # Optional persistent directory for managed game cover images.
+    # Leave blank to default dynamically to <primary_media_root>/game_images (backend/data/media/game_images).
+    game_images_storage_dir: str = ""
+    # Optimised catalogue rendition maximum width/height in pixels (aspect ratio preserved).
+    game_image_max_dimension: int = Field(default=800, ge=64, le=4096)
+    # WebP encoding quality for optimised game images.
+    game_image_webp_quality: int = Field(default=82, ge=30, le=100)
+    # Maximum decoded source pixel count to guard against decompression-bomb images.
+    game_image_max_source_pixels: int = Field(default=40_000_000, ge=100_000, le=100_000_000)
+    # Timeouts and redirect limit for SSRF-safe backend image retrieval from external URLs.
+    game_image_fetch_connect_timeout_seconds: float = Field(default=5.0, ge=0.5, le=30.0)
+    game_image_fetch_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
+    game_image_fetch_max_redirects: int = Field(default=3, ge=0, le=10)
 
     # Server-side YouTube Data API v3 & YouTube Analytics API integration (optional).
     # Leave blank when OAuth credentials are not configured; never expose secrets to clients.
@@ -215,6 +228,18 @@ class Settings(BaseSettings):
                 path = BACKEND_DIR / path
             roots.append(path.resolve())
         return roots
+
+    @property
+    def effective_game_images_dir(self) -> Path:
+        raw = self.game_images_storage_dir.strip()
+        if raw:
+            path = Path(raw)
+            if not path.is_absolute():
+                path = BACKEND_DIR / path
+            return path.resolve(strict=False)
+        roots = self.effective_vision_review_media_roots
+        primary_root = roots[0] if roots else (BACKEND_DIR / "data" / "media").resolve()
+        return (primary_root / "game_images").resolve(strict=False)
 
     @property
     def youtube_credentials_configured(self) -> bool:
