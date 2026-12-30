@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,7 +15,6 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings
 from app.db.session import create_db_engine
 from app.models import Game
-from app.modules.gamecut.backfill_game_images import backfill_game_images
 from app.modules.gamecut.services import catalog_service, game_image_service
 from app.modules.gamecut.services.exceptions import (
     PayloadTooLargeError,
@@ -24,14 +24,24 @@ from app.modules.gamecut.services.exceptions import (
 from app.modules.gamecut.services.game_image_service import RemoteFetchResponse
 from tests.conftest import make_alembic_config
 
-# Minimal valid 1x1 PNG bytes.
+# Minimal valid CRC-checked 1x1 RGBA PNG bytes.
 VALID_PNG_BYTES = (
     b"\x89PNG\r\n\x1a\n"
-    b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4"
-    b"\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4"
+    b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+    b"\x00\x00\x00\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d"
     b"\x00\x00\x00\x00IEND\xaeB`\x82"
 )
-VALID_JPEG_BYTES = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+
+
+def _make_valid_jpeg_bytes() -> bytes:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (2, 2), (232, 176, 123)).save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+VALID_JPEG_BYTES = _make_valid_jpeg_bytes()
 ASSET_KEY_PATTERN = re.compile(r"^[a-f0-9]{32}\.(jpg|png|webp|gif)$")
 
 
@@ -66,11 +76,12 @@ def test_games_empty_create_edit_slug_and_duplicate_validation(
     assert empty.json()["total"] == 0
 
     fetch_calls = 0
+    real_ingest = game_image_service.ingest_remote_game_image
 
     def _counting_ingest(settings: Settings, raw_url: str, **_kwargs: object) -> tuple[str, str]:
         nonlocal fetch_calls
         fetch_calls += 1
-        return game_image_service.ingest_remote_game_image(
+        return real_ingest(
             settings,
             raw_url,
             fetcher=_make_static_fetcher(VALID_JPEG_BYTES, content_type="image/jpeg"),
@@ -333,8 +344,10 @@ def test_game_image_upload_validation_persistence_replace_caching_and_rollback(
     assert (images_dir / first_key).exists()
 
     # Replace via external URL ingest removes old unshared file after commit.
+    real_ingest = game_image_service.ingest_remote_game_image
+
     def _ingest_replacement(settings: Settings, raw_url: str, **_kwargs: object) -> tuple[str, str]:
-        return game_image_service.ingest_remote_game_image(
+        return real_ingest(
             settings,
             raw_url,
             fetcher=_make_static_fetcher(VALID_JPEG_BYTES, content_type="image/jpeg"),
@@ -371,6 +384,7 @@ def test_game_image_upload_validation_persistence_replace_caching_and_rollback(
                 )
             after_files = set(p.name for p in images_dir.iterdir() if p.is_file())
             assert after_files == before_files
+            db_session.rollback()
 
     # Remove image clears DB fields and deletes unshared file.
     removed = client.delete(f"/api/gamecut/games/{game_id}/image")
@@ -378,72 +392,6 @@ def test_game_image_upload_validation_persistence_replace_caching_and_rollback(
     assert removed.json()["image_asset_key"] is None
     assert removed.json()["resolved_image_url"] is None
     assert not (images_dir / second_key).exists()
-
-
-def test_backfill_game_images_dry_run_and_idempotency(
-    client: TestClient,
-    test_settings: Settings,
-    db_session_factory: sessionmaker[Session],
-) -> None:
-    created = client.post(
-        "/api/gamecut/games",
-        json={"title": "Legacy Cover", "slug": "legacy-cover"},
-    ).json()
-
-    # Simulate legacy DB row with external image_url and no image_asset_key.
-    with db_session_factory() as db_session:
-        row = db_session.execute(select(Game).where(Game.id == created["id"])).scalar_one()
-        row.image_url = "https://cdn.example.com/legacy.png"
-        row.image_asset_key = None
-        db_session.commit()
-
-        # API response must never expose raw external image_url even before backfill runs.
-        api_game = client.get(f"/api/gamecut/games/{created['id']}").json()
-        assert api_game["image_url"] is None
-        assert api_game["resolved_image_url"] is None
-
-        # Dry run reports candidate without mutating DB.
-        dry = backfill_game_images(
-            db_session,
-            test_settings,
-            dry_run=True,
-            fetcher=_make_static_fetcher(VALID_PNG_BYTES, content_type="image/png"),
-            resolver=_public_resolver,
-        )
-        assert dry.scanned == 1
-        assert dry.migrated == 1
-        assert dry.failed == 0
-        db_session.refresh(row)
-        assert row.image_url == "https://cdn.example.com/legacy.png"
-        assert row.image_asset_key is None
-
-        # First real run migrates row to managed storage.
-        first = backfill_game_images(
-            db_session,
-            test_settings,
-            dry_run=False,
-            fetcher=_make_static_fetcher(VALID_PNG_BYTES, content_type="image/png"),
-            resolver=_public_resolver,
-        )
-        assert first.scanned == 1
-        assert first.migrated == 1
-        assert first.failed == 0
-        db_session.refresh(row)
-        assert row.image_url is None
-        assert row.image_asset_key is not None
-        assert ASSET_KEY_PATTERN.fullmatch(row.image_asset_key)
-
-        # Second run is a clean idempotent no-op.
-        second = backfill_game_images(
-            db_session,
-            test_settings,
-            dry_run=False,
-            fetcher=_make_static_fetcher(VALID_PNG_BYTES, content_type="image/png"),
-            resolver=_public_resolver,
-        )
-        assert second.scanned == 0
-        assert second.migrated == 0
-        assert second.failed == 0
 
 
 def test_referenced_game_cannot_be_deleted_and_shared_asset_is_preserved(

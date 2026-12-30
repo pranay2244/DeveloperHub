@@ -220,6 +220,12 @@ def validate_external_image_url(raw_url: str | None) -> str | None:
     hostname = parsed.hostname.strip().lower().rstrip(".")
     if hostname in {"localhost"} or hostname.endswith(".localhost") or hostname.endswith(".local"):
         raise ValidationError("Image URL host must be a public address.")
+    try:
+        ip_literal = ipaddress.ip_address(hostname)
+    except ValueError:
+        ip_literal = None
+    if ip_literal is not None and not _is_public_ip(ip_literal):
+        raise ValidationError("Remote image URL must point to a public IP address.")
     return cleaned
 
 
