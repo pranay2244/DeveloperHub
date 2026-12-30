@@ -145,19 +145,18 @@ def _resolve_contained_path(
     *,
     allow_equal: bool = False,
 ) -> Path:
-    """Resolve a path and enforce a separator-aware containment check for CodeQL and runtime."""
-    root_path = os.path.realpath(os.fspath(root))
-    candidate_path = os.fspath(candidate)
-    if not os.path.isabs(candidate_path):
-        candidate_path = os.path.join(root_path, candidate_path)
+    """Resolve a candidate path and reject anything outside the approved storage root."""
+    root_path = Path(root).resolve()
+    candidate_path = Path(candidate)
+    if not candidate_path.is_absolute():
+        candidate_path = root_path / candidate_path
 
-    resolved_path = os.path.realpath(candidate_path)
-    root_prefix = os.path.join(root_path, "")
-    if resolved_path != root_path and not resolved_path.startswith(root_prefix):
+    resolved_path = candidate_path.resolve()
+    if not resolved_path.is_relative_to(root_path):
         raise ValidationError("Path escapes the approved media storage directory.")
     if not allow_equal and resolved_path == root_path:
         raise ValidationError("A file path must identify an item inside the storage root.")
-    return Path(resolved_path)
+    return resolved_path
 
 def _is_within_root(
     resolved_target: Path,
