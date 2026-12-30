@@ -604,95 +604,97 @@ def list_storage_files(
         existing_stmt = existing_stmt.where(Recording.storage_volume_id == effective_volume_id)
     existing_by_path = {rel: rec_id for rec_id, rel in db.execute(existing_stmt).all()}
 
-    discovered: list[StorageMediaFileResponse] = []
-    truncated = False
-    # Each stack entry owns its directory descriptor until it is scanned.
-    stack: list[tuple[int, tuple[str, ...]]] = [(scan_fd, rel_parts)]
-
-    try:
-        while stack:
-            directory_fd, parent_parts = stack.pop()
-            should_stop = False
-            try:
+    def read_directory_entries(directory_fd: int) -> list[tuple[str, bool]]:
+        with os.scandir(directory_fd) as iterator:
+            entries: list[tuple[str, bool]] = []
+            for entry in iterator:
+                name = entry.name
+                if name.startswith("."):
+                    continue
                 try:
-                    with os.scandir(directory_fd) as iterator:
-                        entries: list[tuple[str, bool]] = []
-                        for entry in iterator:
-                            name = entry.name
-                            if name.startswith("."):
-                                continue
-                            try:
-                                is_directory = entry.is_dir(follow_symlinks=False)
-                            except OSError:
-                                continue
-                            entries.append((name, is_directory))
+                    is_directory = entry.is_dir(follow_symlinks=False)
                 except OSError:
                     continue
+                entries.append((name, is_directory))
+        entries.sort(
+            key=lambda item: f"{item[0]}/" if item[1] else item[0]
+        )
+        return entries
 
-                entries.sort(
-                    key=lambda item: f"{item[0]}/" if item[1] else item[0],
-                    reverse=True,
-                )
-                for name, is_directory in entries:
-                    if is_directory:
-                        try:
-                            child_fd = os.open(name, _DIRECTORY_OPEN_FLAGS, dir_fd=directory_fd)
-                        except OSError:
-                            # This also rejects a directory replaced by a symbolic link.
-                            continue
-                        stack.append((child_fd, parent_parts + (name,)))
-                        continue
-
-                    if name.endswith(".part") or name.endswith(".tmp"):
-                        continue
-                    extension = Path(name).suffix.lower()
-                    if extension not in _ALLOWED_EXT_SET:
-                        continue
-
-                    try:
-                        file_fd = os.open(name, _FILE_READ_OPEN_FLAGS, dir_fd=directory_fd)
-                    except OSError:
-                        # O_NOFOLLOW prevents a symlink from being followed if an entry changes.
-                        continue
-                    try:
-                        file_stat = os.fstat(file_fd)
-                    except OSError:
-                        continue
-                    finally:
-                        os.close(file_fd)
-
-                    if not stat_module.S_ISREG(file_stat.st_mode):
-                        continue
-                    if len(discovered) >= capped_limit:
-                        truncated = True
-                        should_stop = True
-                        break
-
-                    relative_parts = parent_parts + (name,)
-                    relative_path = Path(*relative_parts).as_posix()
-                    existing_id = existing_by_path.get(relative_path)
-                    discovered.append(
-                        StorageMediaFileResponse(
-                            relative_path=relative_path,
-                            filename=name,
-                            extension=extension,
-                            file_size_bytes=file_stat.st_size,
-                            modified_at=datetime.fromtimestamp(
-                                file_stat.st_mtime,
-                                tz=timezone.utc,
-                            ),
-                            storage_volume_id=effective_volume_id,
-                            already_imported=existing_id is not None,
-                            existing_recording_id=existing_id,
-                        )
-                    )
-            finally:
+    discovered: list[StorageMediaFileResponse] = []
+    truncated = False
+    try:
+        # Keep one open descriptor per active directory depth. This preserves
+        # the existing sorted depth-first order without building path strings.
+        stack: list[tuple[int, tuple[str, ...], list[tuple[str, bool]], int]] = [
+            (scan_fd, rel_parts, read_directory_entries(scan_fd), 0)
+        ]
+        while stack:
+            directory_fd, parent_parts, entries, index = stack[-1]
+            if index >= len(entries):
                 os.close(directory_fd)
+                stack.pop()
+                continue
 
-            if should_stop:
+            name, is_directory = entries[index]
+            stack[-1] = (directory_fd, parent_parts, entries, index + 1)
+
+            if is_directory:
+                try:
+                    child_fd = os.open(name, _DIRECTORY_OPEN_FLAGS, dir_fd=directory_fd)
+                    child_entries = read_directory_entries(child_fd)
+                except OSError:
+                    try:
+                        os.close(child_fd)
+                    except (OSError, UnboundLocalError):
+                        pass
+                    continue
+                stack.append((child_fd, parent_parts + (name,), child_entries, 0))
+                continue
+
+            if name.endswith(".part") or name.endswith(".tmp"):
+                continue
+            extension = Path(name).suffix.lower()
+            if extension not in _ALLOWED_EXT_SET:
+                continue
+
+            try:
+                file_fd = os.open(name, _FILE_READ_OPEN_FLAGS, dir_fd=directory_fd)
+            except OSError:
+                # O_NOFOLLOW prevents a symlink from being followed if an entry changes.
+                continue
+            try:
+                file_stat = os.fstat(file_fd)
+            except OSError:
+                continue
+            finally:
+                os.close(file_fd)
+
+            if not stat_module.S_ISREG(file_stat.st_mode):
+                continue
+            if len(discovered) >= capped_limit:
+                truncated = True
                 break
+
+            relative_path = Path(*(parent_parts + (name,))).as_posix()
+            existing_id = existing_by_path.get(relative_path)
+            discovered.append(
+                StorageMediaFileResponse(
+                    relative_path=relative_path,
+                    filename=name,
+                    extension=extension,
+                    file_size_bytes=file_stat.st_size,
+                    modified_at=datetime.fromtimestamp(
+                        file_stat.st_mtime,
+                        tz=timezone.utc,
+                    ),
+                    storage_volume_id=effective_volume_id,
+                    already_imported=existing_id is not None,
+                    existing_recording_id=existing_id,
+                )
+            )
     finally:
-        for pending_fd, _pending_parts in stack:
+        for pending_fd, _parts, _entries, _index in stack:
             try:
                 os.close(pending_fd)
             except OSError:
