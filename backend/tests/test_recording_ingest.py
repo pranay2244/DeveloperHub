@@ -111,6 +111,40 @@ def test_storage_paths_reject_unsafe_components_but_allow_nested_paths(
     assert not (test_media_root / "unsafe folder").exists()
 
 
+def test_storage_paths_reject_symlinks_escaping_approved_root(
+    client: TestClient,
+    test_media_root: Path,
+) -> None:
+    outside_dir = test_media_root.parent / "outside-media"
+    outside_dir.mkdir()
+    outside_file = outside_dir / "secret.mp4"
+    outside_file.write_bytes(b"outside-media")
+
+    (test_media_root / "linked-dir").symlink_to(outside_dir, target_is_directory=True)
+    (test_media_root / "linked-file.mp4").symlink_to(outside_file)
+
+    # A symlink used as a requested subdirectory must not escape the storage root.
+    listing = client.get(
+        "/api/gamecut/recordings/storage-files",
+        params={"subpath": "linked-dir"},
+    )
+    assert listing.status_code == 422, listing.text
+
+    # Escaping symlink entries are omitted from the root listing.
+    root_listing = client.get("/api/gamecut/recordings/storage-files")
+    assert root_listing.status_code == 200, root_listing.text
+    listed_paths = {item["relative_path"] for item in root_listing.json()["items"]}
+    assert "linked-file.mp4" not in listed_paths
+
+    # Importing through an escaping symlink is reported as an item error.
+    imported = client.post(
+        "/api/gamecut/recordings/import",
+        json={"relative_paths": ["linked-file.mp4"], "probe_metadata": False},
+    )
+    assert imported.status_code == 200, imported.text
+    assert imported.json()["error_count"] == 1
+
+
 def test_import_recordings_persists_metadata_and_skips_duplicates(
     client: TestClient,
     test_media_root: Path,
