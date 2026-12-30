@@ -78,3 +78,6 @@ backend/data/media/*
 backend/data/vision_review/*
 !backend/data/vision_review/.gitkeep
 !backend/data/.gitkeep
+
+# Root package.json is local tooling only
+/package.json
