@@ -104,10 +104,11 @@ python -m app.modules.gamecut.worker          # continuous polling loop
 
 ### 5. Frontend Setup
 
-From the repository root (note: this repository uses npm workspaces with `frontend/`):
+The frontend is a standalone npm project inside `frontend/`:
 
 ```bash
 cp .env.example .env
+cd frontend
 npm ci
 npm run dev:local
 ```
@@ -115,14 +116,8 @@ npm run dev:local
 Run in isolated mock preview mode (no backend required):
 
 ```bash
-npm run dev:mock
-```
-
-Or run directly inside `frontend/`:
-
-```bash
 cd frontend
-npm run dev:local
+npm run dev:mock
 ```
 
 ## Environment Configuration
@@ -169,9 +164,10 @@ All backend tests use isolated temporary SQLite databases migrated strictly with
 
 ### Frontend
 
-From the repository root (or inside `frontend/`):
+From `frontend/`:
 
 ```bash
+cd frontend
 npm run lint     # tsc -b --noEmit
 npm test         # node --experimental-strip-types --test dev/dualEnv.test.ts dev/youtubePublishingAndVideoAnalytics.test.ts
 npm run build    # tsc -b && vite build
@@ -182,7 +178,7 @@ npm run build    # tsc -b && vite build
 - **Completed through:** Phase 8 (GameCut/CodeAcademy/Calendar/Pipeline/Analytics/YouTube publishing frontend wiring) and Phase 9.1–9.3 (vault crypto core, database schema `0011`, and Settings authentication/security guard).
 - **Not yet implemented:** Settings configuration & credential CRUD APIs, browser-based YouTube OAuth callback routes, `RuntimeConfigResolver` and worker vault integration, Ollama SSRF-hardened management & task routing, Settings Centre UI, and the GameCut Games catalogue.
 - **Database scope:** Designed as a single-instance local-first SQLite application.
-- **Package manager:** Standardized on npm workspaces with a single committed root `package-lock.json`.
+- **Package manager:** Standalone npm project in `frontend/` with `frontend/package.json` and `frontend/package-lock.json`.
 
 ## Security Configuration & Secret Handling
 
@@ -211,7 +207,7 @@ Additional design and API reference docs live under [`docs/`](docs/):
 3. Never commit secrets, database files, personal hostnames, or local machine paths.
 4. Before opening a PR, run the relevant checks locally:
    - Backend: `python -m compileall -q app migrations tests && pytest`
-   - Frontend: `npm run lint && npm test && npm run build`
+   - Frontend (from `frontend/`): `npm run lint && npm test && npm run build`
 5. Contributions to DeveloperHub are accepted under the repository's `GPL-3.0-or-later` licence.
 
 ## Licence

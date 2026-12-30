@@ -4,16 +4,17 @@ Unified React + TypeScript + Vite frontend for GameCut, Vision Review, CodeAcade
 
 - Proxies all `/api/*` requests in real mode to the unified FastAPI backend (`DEVELOPERHUB_API_URL`, default `http://127.0.0.1:8000`).
 - Supports isolated mock preview mode (`API_MODE=mock`) for UI development without a running backend.
-- Managed as an npm workspace from the repository root (single committed `package-lock.json`).
+- Standalone npm project using `frontend/package.json` and `frontend/package-lock.json`.
 
 ## Local Setup & Scripts
 
-From the repository root:
+Copy the root environment template if needed, then run commands from `frontend/`:
 
 ```bash
-cp .env.example .env
+cp .env.example .env   # from repository root
+cd frontend
 npm ci
-npm run dev:local   # API_MODE=real on port 5173 (requires unified backend on :8000)
+npm run dev:local      # API_MODE=real on port 5173 (requires unified backend on :8000)
 ```
 
 Other common commands:
