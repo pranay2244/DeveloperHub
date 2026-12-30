@@ -162,9 +162,15 @@ def test_encrypt_decrypt_round_trip_and_envelope_structure(plaintext: str) -> No
     assert envelope.fingerprint_hmac == expected_fp
     assert len(envelope.fingerprint_hmac) == 64
 
-    # Repr must not reveal ciphertext, tag, nonce, plaintext, or master key.
+    # Repr must only expose non-secret metadata fields.
     env_repr = repr(envelope)
-    assert plaintext not in env_repr
+    assert env_repr == (
+        f"EncryptedEnvelope(envelope_version={ENVELOPE_VERSION}, "
+        f"cipher_alg={CIPHER_ALG_AES_256_GCM!r}, key_id='k1', "
+        f"aad_version={AAD_VERSION})"
+    )
+    if len(plaintext) >= 4:
+        assert plaintext not in env_repr
     assert key_b64 not in env_repr
     assert envelope.ciphertext_b64 not in env_repr
     assert envelope.tag_b64 not in env_repr
