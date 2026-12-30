@@ -616,19 +616,21 @@ def list_storage_files(
                 except OSError:
                     continue
                 entries.append((name, is_directory))
-        entries.sort(
-            key=lambda item: f"{item[0]}/" if item[1] else item[0]
-        )
+        entries.sort(key=lambda item: f"{item[0]}/" if item[1] else item[0])
         return entries
+
+    try:
+        initial_entries = read_directory_entries(scan_fd)
+    except OSError:
+        os.close(scan_fd)
+        initial_entries = []
 
     discovered: list[StorageMediaFileResponse] = []
     truncated = False
+    stack: list[tuple[int, tuple[str, ...], list[tuple[str, bool]], int]] = (
+        [(scan_fd, rel_parts, initial_entries, 0)] if initial_entries else []
+    )
     try:
-        # Keep one open descriptor per active directory depth. This preserves
-        # the existing sorted depth-first order without building path strings.
-        stack: list[tuple[int, tuple[str, ...], list[tuple[str, bool]], int]] = [
-            (scan_fd, rel_parts, read_directory_entries(scan_fd), 0)
-        ]
         while stack:
             directory_fd, parent_parts, entries, index = stack[-1]
             if index >= len(entries):
@@ -640,14 +642,13 @@ def list_storage_files(
             stack[-1] = (directory_fd, parent_parts, entries, index + 1)
 
             if is_directory:
+                child_fd: int | None = None
                 try:
                     child_fd = os.open(name, _DIRECTORY_OPEN_FLAGS, dir_fd=directory_fd)
                     child_entries = read_directory_entries(child_fd)
                 except OSError:
-                    try:
+                    if child_fd is not None:
                         os.close(child_fd)
-                    except (OSError, UnboundLocalError):
-                        pass
                     continue
                 stack.append((child_fd, parent_parts + (name,), child_entries, 0))
                 continue
