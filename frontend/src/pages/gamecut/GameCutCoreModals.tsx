@@ -276,6 +276,7 @@ export function ProjectFormModal({
   games,
   recordings,
   gameTitleById,
+  onOpenGames,
   onClose,
   onSaved,
 }: {
@@ -283,6 +284,7 @@ export function ProjectFormModal({
   games: BackendGame[]
   recordings: Recording[]
   gameTitleById: ReadonlyMap<number, string>
+  onOpenGames?: () => void
   onClose: () => void
   onSaved: (saved: Project) => Promise<void>
 }) {
@@ -388,6 +390,16 @@ export function ProjectFormModal({
                 ...games.map((g) => ({ value: String(g.id), label: g.title })),
               ]}
             />
+            {games.length === 0 ? (
+              <span className="gc-field-hint">
+                No games in catalogue yet.{' '}
+                {onOpenGames ? (
+                  <button type="button" className="text-btn" onClick={onOpenGames}>
+                    Open Games catalogue
+                  </button>
+                ) : null}
+              </span>
+            ) : null}
           </div>
           <div className="form-field">
             <span>Status</span>

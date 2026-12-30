@@ -3,7 +3,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+import re
+from urllib.parse import urlparse
+
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.modules.gamecut.schemas.common import (
     FileVersionRole,
@@ -12,6 +15,46 @@ from app.modules.gamecut.schemas.common import (
     RecordingReviewStatus,
     VolumeType,
 )
+
+_GAME_SLUG_RE = re.compile(r"^[a-z0-9]+(?:[-_][a-z0-9]+)*$")
+
+
+def _normalize_game_slug(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip().lower()
+    if not cleaned:
+        raise ValueError("Slug cannot be empty.")
+    if not _GAME_SLUG_RE.fullmatch(cleaned):
+        raise ValueError(
+            "Slug must be URL-safe (lowercase letters, numbers, hyphens, or underscores)."
+        )
+    return cleaned
+
+
+def _normalize_game_title(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("Title cannot be empty.")
+    return cleaned
+
+
+def _normalize_game_image_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > 2048:
+        raise ValueError("Image URL must be 2048 characters or fewer.")
+    if "\x00" in cleaned or "\r" in cleaned or "\n" in cleaned:
+        raise ValueError("Image URL contains invalid control characters.")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("Image URL must be a valid http:// or https:// URL.")
+    return cleaned
 
 
 # --- Games ---
@@ -26,6 +69,26 @@ class GameCreate(OrmSchema):
     release_year: int | None = Field(default=None, ge=1950, le=2100)
     description: str | None = None
     default_tags: list[str] | None = None
+    image_url: str | None = Field(default=None, max_length=2048)
+
+    @field_validator("slug")
+    @classmethod
+    def _validate_slug(cls, value: str) -> str:
+        result = _normalize_game_slug(value)
+        assert result is not None
+        return result
+
+    @field_validator("title")
+    @classmethod
+    def _validate_title(cls, value: str) -> str:
+        result = _normalize_game_title(value)
+        assert result is not None
+        return result
+
+    @field_validator("image_url")
+    @classmethod
+    def _validate_image_url(cls, value: str | None) -> str | None:
+        return _normalize_game_image_url(value)
 
 
 class GameUpdate(OrmSchema):
@@ -37,6 +100,33 @@ class GameUpdate(OrmSchema):
     release_year: int | None = Field(default=None, ge=1950, le=2100)
     description: str | None = None
     default_tags: list[str] | None = None
+    image_url: str | None = Field(default=None, max_length=2048)
+    # Only explicit null is allowed here to clear a managed upload; keys are server-generated.
+    image_asset_key: str | None = None
+
+    @field_validator("slug")
+    @classmethod
+    def _validate_slug(cls, value: str | None) -> str | None:
+        return _normalize_game_slug(value)
+
+    @field_validator("title")
+    @classmethod
+    def _validate_title(cls, value: str | None) -> str | None:
+        return _normalize_game_title(value)
+
+    @field_validator("image_url")
+    @classmethod
+    def _validate_image_url(cls, value: str | None) -> str | None:
+        return _normalize_game_image_url(value)
+
+    @field_validator("image_asset_key")
+    @classmethod
+    def _validate_asset_key(cls, value: str | None) -> str | None:
+        if value is not None:
+            raise ValueError(
+                "Managed image asset keys cannot be set directly; use the image upload endpoint."
+            )
+        return None
 
 
 class GameResponse(OrmSchema):
@@ -49,8 +139,21 @@ class GameResponse(OrmSchema):
     release_year: int | None
     description: str | None
     default_tags: list[str] | None
+    image_url: str | None = None
+    image_asset_key: str | None = None
+    resolved_image_url: str | None = None
     created_at: datetime
     updated_at: datetime
+
+    @model_validator(mode="after")
+    def _populate_resolved_image_url(self) -> GameResponse:
+        if self.image_asset_key:
+            self.resolved_image_url = f"/api/gamecut/games/{self.id}/image"
+        elif self.image_url:
+            self.resolved_image_url = self.image_url
+        else:
+            self.resolved_image_url = None
+        return self
 
 
 # --- Storage Volumes ---

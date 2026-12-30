@@ -7,6 +7,7 @@ import type { CreateCalendarEventInput } from '../services/calendarRepository'
 import { PROJECT_STATUS_LABELS } from '../services/gameCutAdapter'
 import { gameCutApi } from '../services/gameCutApi'
 import { LIFECYCLE_LABELS, getProjectProgress, productionApi } from '../services/productionApi'
+import { shouldLoadGameCutProductionData } from '../utils/routeDataRequirements'
 import type {
   BackendGame,
   GameCutView,
@@ -30,6 +31,7 @@ import {
   ProjectFormModal,
   RecordingDetailModal,
 } from './gamecut/GameCutCoreModals'
+import { GamesCatalogView } from './gamecut/GamesCatalogView'
 import { RecordingIngestModal, type RecordingIngestTab } from './gamecut/RecordingIngestModal'
 import { NewReviewModal } from './vision-review/NewReviewModal'
 import { PublishingWizardModal } from './vision-review/PublishingWizardModal'
@@ -55,12 +57,17 @@ export function GameCutPage({
   selectedDeliverableId,
   recordings,
   games,
+  gamesLoading,
+  gamesError,
   projects,
   gameCutState,
   isMockMode,
   initialNewProjectOpen,
   onConsumedInitialNewProject,
   onRefreshWorkspace,
+  onRefreshGames,
+  onRefreshRecordings,
+  onRefreshProjects,
   onCreateCalendarEvent,
   onNavigate,
 }: {
@@ -71,15 +78,23 @@ export function GameCutPage({
   selectedDeliverableId?: string
   recordings: Recording[]
   games: BackendGame[]
+  gamesLoading?: boolean
+  gamesError?: string
   projects: Project[]
   gameCutState: ServiceState
   isMockMode: boolean
   initialNewProjectOpen?: boolean
   onConsumedInitialNewProject?: () => void
   onRefreshWorkspace: () => Promise<void>
+  onRefreshGames?: () => Promise<void>
+  onRefreshRecordings?: () => Promise<void>
+  onRefreshProjects?: () => Promise<void>
   onCreateCalendarEvent: (input: CreateCalendarEventInput) => string | Promise<string>
   onNavigate: (next: RouteState) => void
 }) {
+  const refreshGames = onRefreshGames ?? onRefreshWorkspace
+  const refreshRecordings = onRefreshRecordings ?? onRefreshWorkspace
+  const refreshProjects = onRefreshProjects ?? onRefreshWorkspace
   const [ingestModal, setIngestModal] = useState<{ open: boolean; tab: RecordingIngestTab }>({
     open: false,
     tab: 'upload',
@@ -106,6 +121,7 @@ export function GameCutPage({
   } | null>(null)
   const isMockModeRef = useRef(isMockMode)
   isMockModeRef.current = isMockMode
+  const productionLoadedMockRef = useRef(false)
 
   const gameTitleById = useMemo(() => {
     const map = new Map<number, string>()
@@ -165,9 +181,15 @@ export function GameCutPage({
   }, [])
 
   useEffect(() => {
+    if (!isMockMode) {
+      productionLoadedMockRef.current = false
+    }
     if (gameCutState !== 'online') return
+    if (!shouldLoadGameCutProductionData(view, isMockMode)) return
+    if (productionLoadedMockRef.current) return
+    productionLoadedMockRef.current = true
     void loadProductionData()
-  }, [gameCutState, isMockMode, loadProductionData])
+  }, [gameCutState, isMockMode, view, loadProductionData])
 
   const handleConfirmDeleteProject = async () => {
     if (!projectToDelete) return
@@ -180,7 +202,7 @@ export function GameCutPage({
       if (selectedCoreProjectId === deletedId) {
         setSelectedCoreProjectId(null)
       }
-      await onRefreshWorkspace()
+      await refreshProjects()
     } catch (err) {
       setCoreDeleteError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -317,6 +339,19 @@ export function GameCutPage({
     />
   ) : null
 
+  if (view === 'games') {
+    return (
+      <GamesCatalogView
+        games={games}
+        loading={Boolean(gamesLoading)}
+        error={gamesError ?? ''}
+        isMockMode={isMockMode}
+        onRetry={refreshGames}
+        onRefresh={refreshGames}
+      />
+    )
+  }
+
   if (view === 'recordings') {
     return (
       <div className="page-stack">
@@ -412,7 +447,7 @@ export function GameCutPage({
           <RecordingIngestModal
             initialTab={ingestModal.tab}
             games={games}
-            onSuccess={onRefreshWorkspace}
+            onSuccess={refreshRecordings}
             onClose={() => setIngestModal((prev) => ({ ...prev, open: false }))}
           />
         ) : null}
@@ -563,9 +598,13 @@ export function GameCutPage({
             games={games}
             recordings={recordings}
             gameTitleById={gameTitleById}
+            onOpenGames={() => {
+              setCoreProjectFormTarget({ open: false, project: null })
+              onNavigate({ section: 'service', service: 'gamecut', view: 'games' })
+            }}
             onClose={() => setCoreProjectFormTarget({ open: false, project: null })}
             onSaved={async () => {
-              await onRefreshWorkspace()
+              await refreshProjects()
             }}
           />
         ) : null}
@@ -599,7 +638,7 @@ export function GameCutPage({
                 reviewId: String(reviewId),
               })
             }
-            onChanged={onRefreshWorkspace}
+            onChanged={refreshProjects}
             onClose={() => setSelectedCoreProjectId(null)}
           />
         ) : null}
@@ -1028,7 +1067,7 @@ export function GameCutPage({
               reviewId: String(reviewId),
             })
           }
-          onChanged={onRefreshWorkspace}
+          onChanged={refreshProjects}
           onClose={() => setSelectedCoreProjectId(null)}
         />
       ) : null}
@@ -1038,9 +1077,13 @@ export function GameCutPage({
           games={games}
           recordings={recordings}
           gameTitleById={gameTitleById}
+          onOpenGames={() => {
+            setCoreProjectFormTarget({ open: false, project: null })
+            onNavigate({ section: 'service', service: 'gamecut', view: 'games' })
+          }}
           onClose={() => setCoreProjectFormTarget({ open: false, project: null })}
           onSaved={async () => {
-            await onRefreshWorkspace()
+            await refreshProjects()
           }}
         />
       ) : null}
@@ -1086,7 +1129,7 @@ export function GameCutPage({
         <RecordingIngestModal
           initialTab={ingestModal.tab}
           games={games}
-          onSuccess={onRefreshWorkspace}
+          onSuccess={refreshRecordings}
           onClose={() => setIngestModal((prev) => ({ ...prev, open: false }))}
         />
       ) : null}

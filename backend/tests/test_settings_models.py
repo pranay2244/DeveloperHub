@@ -46,7 +46,7 @@ from app.modules.shared.settings.vault.types import (
 from tests.conftest import make_alembic_config
 
 PREVIOUS_MIGRATION_HEAD = "0010_youtube_video_analytics"
-CURRENT_MIGRATION_HEAD = "0011_settings_and_credential_vault"
+CURRENT_MIGRATION_HEAD = "0012_game_catalogue_images"
 
 EXPECTED_SETTINGS_TABLES: set[str] = {
     "settings_app_settings",

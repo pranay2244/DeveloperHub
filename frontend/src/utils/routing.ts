@@ -2,6 +2,7 @@ import type { CodeAcademyView, GameCutView, RouteState, ScopeFilter } from '../t
 
 const GAMECUT_VIEWS: readonly GameCutView[] = [
   'dashboard',
+  'games',
   'recordings',
   'projects',
   'vision-review',

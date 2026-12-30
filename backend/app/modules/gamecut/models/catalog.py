@@ -46,6 +46,8 @@ class Game(TimestampMixin, Base):
     release_year: Mapped[int | None] = mapped_column(Integer, nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     default_tags: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    image_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    image_asset_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     recordings: Mapped[list[Recording]] = relationship(
         "Recording",

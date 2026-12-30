@@ -1,14 +1,21 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, status
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.modules.gamecut.schemas.catalog import GameCreate, GameResponse, GameUpdate
 from app.modules.gamecut.schemas.common import PaginatedResponse, SortDirection
-from app.modules.gamecut.services import catalog_service
+from app.modules.gamecut.services import catalog_service, game_image_service
+from app.modules.gamecut.services.exceptions import NotFoundError
 
 router = APIRouter(prefix="/games", tags=["gamecut-games"])
+
+
+def _get_app_settings(request: Request) -> Settings:
+    return getattr(request.app.state, "settings", get_settings())
 
 
 @router.post("", response_model=GameResponse, status_code=status.HTTP_201_CREATED, summary="Create a game")
@@ -55,11 +62,73 @@ def update_game(
     game_id: int,
     payload: GameUpdate,
     db: Session = Depends(get_db),
+    settings: Settings = Depends(_get_app_settings),
 ) -> GameResponse:
-    return GameResponse.model_validate(catalog_service.update_game(db, game_id, payload))
+    return GameResponse.model_validate(
+        catalog_service.update_game(db, game_id, payload, settings=settings)
+    )
+
+
+@router.post(
+    "/{game_id}/image",
+    response_model=GameResponse,
+    summary="Upload and attach a cover image for a game",
+)
+async def upload_game_image(
+    game_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(_get_app_settings),
+) -> GameResponse:
+    # Verify the target game exists before storing any uploaded bytes on disk.
+    catalog_service.get_game(db, game_id)
+    asset_key, _media_type = await game_image_service.store_uploaded_game_image(settings, file)
+    game = catalog_service.set_game_image_asset(db, settings, game_id, asset_key)
+    return GameResponse.model_validate(game)
+
+
+@router.get(
+    "/{game_id}/image",
+    summary="Serve a game's managed cover image",
+)
+def get_game_image(
+    game_id: int,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(_get_app_settings),
+) -> FileResponse:
+    game = catalog_service.get_game(db, game_id)
+    if not game.image_asset_key:
+        raise NotFoundError(f"Game {game_id} has no uploaded image.")
+    stored = game_image_service.resolve_game_image_path(settings, game.image_asset_key)
+    return FileResponse(
+        path=stored.path,
+        media_type=stored.media_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "public, max-age=300",
+        },
+    )
+
+
+@router.delete(
+    "/{game_id}/image",
+    response_model=GameResponse,
+    summary="Remove a game's cover image",
+)
+def delete_game_image(
+    game_id: int,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(_get_app_settings),
+) -> GameResponse:
+    game = catalog_service.clear_game_image(db, settings, game_id)
+    return GameResponse.model_validate(game)
 
 
 @router.delete("/{game_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete a game")
-def delete_game(game_id: int, db: Session = Depends(get_db)) -> Response:
-    catalog_service.delete_game(db, game_id)
+def delete_game(
+    game_id: int,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(_get_app_settings),
+) -> Response:
+    catalog_service.delete_game(db, game_id, settings=settings)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

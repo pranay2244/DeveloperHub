@@ -94,7 +94,7 @@ ALL_EXPECTED_TABLES: set[str] = (
     | EXPECTED_YOUTUBE_UPLOAD_TABLES
     | EXPECTED_SETTINGS_TABLES
 )
-CURRENT_MIGRATION_HEAD = "0011_settings_and_credential_vault"
+CURRENT_MIGRATION_HEAD = "0012_game_catalogue_images"
 
 
 def _base_event_kwargs(**overrides: object) -> dict[str, object]:
