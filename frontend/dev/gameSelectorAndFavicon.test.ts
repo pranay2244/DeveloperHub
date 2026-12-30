@@ -102,7 +102,8 @@ test('StudioDeck favicon assets exist, are valid local SVG/PNG files, and are li
   const svg = readFileSync(svgPath, 'utf8')
   assert.match(svg, /<svg[\s\S]*aria-label="StudioDeck"/)
   assert.ok(!svg.includes('vitejs.dev'), 'favicon.svg must not be the default Vite logo')
-  assert.ok(svg.includes('#0b0e14') && svg.includes('#a6f0d2'))
+  assert.ok(!svg.includes('<rect'), 'favicon.svg must have a transparent background with no rect frame')
+  assert.ok(svg.includes('#34c99e') && svg.includes('#4f8ff0') && svg.includes('#e09250'))
 
   const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
   const png32 = readFileSync(png32Path)
