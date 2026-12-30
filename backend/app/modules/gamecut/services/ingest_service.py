@@ -146,19 +146,20 @@ def _resolve_contained_path(
     allow_equal: bool = False,
 ) -> Path:
     """Resolve a candidate path and reject anything outside the approved storage root."""
-    # realpath is the CodeQL-recognised normalization operation. Keep the
-    # containment guard in this function, immediately after normalization.
     root_path = os.path.realpath(os.fspath(root))
     candidate_path = os.fspath(candidate)
     if not os.path.isabs(candidate_path):
         candidate_path = os.path.join(root_path, candidate_path)
 
     resolved_path = os.path.realpath(candidate_path)
-    if not resolved_path.startswith(root_path + os.sep) and not (
-        allow_equal and resolved_path == root_path
-    ):
-        raise ValidationError("Path escapes the approved media storage directory.")
-    return Path(resolved_path)
+
+    # Keep the accepted path on the positive startswith branch. CodeQL models
+    # that branch as the safe-access check after realpath normalization.
+    if resolved_path.startswith(root_path + os.sep):
+        return Path(resolved_path)
+    if allow_equal and resolved_path == root_path:
+        return Path(resolved_path)
+    raise ValidationError("Path escapes the approved media storage directory.")
 
 def _is_within_root(
     resolved_target: Path,
