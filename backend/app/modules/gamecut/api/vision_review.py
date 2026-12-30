@@ -31,6 +31,13 @@ def _get_app_settings(request: Request) -> Settings:
     return getattr(request.app.state, "settings", get_settings())
 
 
+def _safe_header_filename(raw_name: str) -> str:
+    """Strip CR/LF, control chars, quotes, and separators from a Content-Disposition filename."""
+    cleaned = raw_name.replace("\\", "/").rsplit("/", 1)[-1]
+    cleaned = "".join(ch for ch in cleaned if 32 <= ord(ch) < 127 and ch not in {'"', "\\"})
+    return cleaned.strip() or "media"
+
+
 def _build_media_response(
     request: Request,
     media: media_service.ResolvedMediaFile,
@@ -38,10 +45,11 @@ def _build_media_response(
     chunk_size: int,
 ) -> Response:
     byte_range = media_service.parse_byte_range(range_header, media.file_size)
+    safe_filename = _safe_header_filename(media.filename)
     headers = {
         "Accept-Ranges": "bytes",
         "Content-Length": str(byte_range.content_length),
-        "Content-Disposition": f'inline; filename="{media.filename}"',
+        "Content-Disposition": f'inline; filename="{safe_filename}"',
     }
     status_code = status.HTTP_200_OK
     if byte_range.is_partial:

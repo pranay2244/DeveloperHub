@@ -583,6 +583,10 @@ def validate_resumable_session_url(session_url: str) -> str:
     host = (parsed.hostname or "").lower()
     if parsed.scheme.lower() != "https":
         raise YouTubeValidationError("Resumable upload session URL must use https://.")
+    if parsed.username is not None or parsed.password is not None:
+        raise YouTubeValidationError("Resumable upload session URL must not contain credentials.")
+    if parsed.port not in (None, 443):
+        raise YouTubeValidationError("Resumable upload session URL must use the default HTTPS port.")
     if host != "www.googleapis.com" and not host.endswith(".googleapis.com"):
         raise YouTubeValidationError(
             "Resumable upload session URL host is not an approved Google API endpoint."

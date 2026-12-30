@@ -154,7 +154,7 @@ jobs:
           python -m pip install -e . pip-audit
 
       - name: Run pip-audit
-        run: pip-audit --desc on
+        run: pip-audit --skip-editable --desc on
 
   audit-npm:
     name: Dependency Audit (npm)
