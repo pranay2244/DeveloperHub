@@ -52,6 +52,7 @@ import type {
   YouTubeAnalyticsBundle,
 } from './types/domain'
 import type { VisionReviewSummary } from './types/visionReview'
+import { createResourceCoordinator } from './services/workspaceFetchController'
 import { formatHashRoute, parseHashRoute } from './utils/routing'
 
 function readInitialRoute(): RouteState {
@@ -99,7 +100,9 @@ export default function App() {
   const [content, setContent] = useState<ContentPiece[]>([])
   const [topicsError, setTopicsError] = useState('')
   const [contentError, setContentError] = useState('')
-  const [codeAcademyLoading, setCodeAcademyLoading] = useState(false)
+  const [topicsLoading, setTopicsLoading] = useState(false)
+  const [contentLoading, setContentLoading] = useState(false)
+  const codeAcademyLoading = topicsLoading || contentLoading
   const [codeAcademyUpdatedAt, setCodeAcademyUpdatedAt] = useState<string | null>(null)
   const [visionStateSlice, setVisionStateSlice] = useState<OverviewSlice<AdaptedVisionReviewState>>({
     data: null,
@@ -131,6 +134,15 @@ export default function App() {
   const overviewExtrasLoadedRef = useRef(false)
   const overviewRunsSeqRef = useRef(0)
   const lastOverviewRunsSigRef = useRef('')
+  const gamesCacheRef = useRef<BackendGame[]>([])
+  const gamesFetchSeqRef = useRef(0)
+  const recordingsFetchSeqRef = useRef(0)
+  const projectsFetchSeqRef = useRef(0)
+  const topicsFetchSeqRef = useRef(0)
+  const contentFetchSeqRef = useRef(0)
+  const routeRef = useRef<RouteState>(route)
+  routeRef.current = route
+  const routeKey = formatHashRoute(route)
   const isOverviewPage = route.section === 'global' && route.page === 'overview'
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([])
   const [calendarLoading, setCalendarLoading] = useState(false)
@@ -139,13 +151,15 @@ export default function App() {
     fromDate: string | null
     toDate: string | null
   }>(() => computeMonthGridRange(todayIsoDate()))
-  const [calendarRefreshKey, setCalendarRefreshKey] = useState(0)
   const calendarFetchSeqRef = useRef(0)
+  const calendarLoadedKeyRef = useRef<string | null>(null)
   const isCalendarPage = route.section === 'global' && route.page === 'calendar'
   const effectiveCalendarRange = useMemo(
     () => (isCalendarPage ? calendarRange : { fromDate: null, toDate: null }),
     [isCalendarPage, calendarRange],
   )
+  const effectiveCalendarRangeRef = useRef(effectiveCalendarRange)
+  effectiveCalendarRangeRef.current = effectiveCalendarRange
 
   const backendState: ServiceState = !healthChecked
     ? 'checking'
@@ -156,6 +170,8 @@ export default function App() {
   const codeAcademyState: ServiceState = backendState
   const isGameCutMockMode = isMockMode
   const calendarMode: CalendarMode = isMockMode ? 'mock' : 'real'
+  const calendarModeRef = useRef<CalendarMode>(calendarMode)
+  calendarModeRef.current = calendarMode
   const healthResolved = healthChecked
 
   const [selectedContentId, setSelectedContentId] = useState<number | null>(null)
@@ -364,159 +380,165 @@ export default function App() {
     })
   }, [])
 
-  const loadOverviewExtras = useCallback(async () => {
+  const loadOverviewExtras = useCallback(async (): Promise<boolean> => {
     overviewExtrasLoadedRef.current = true
-    await Promise.allSettled([loadOverviewVisionReview(), loadOverviewYouTube()])
+    const results = await Promise.allSettled([loadOverviewVisionReview(), loadOverviewYouTube()])
+    return results.every((r) => r.status === 'fulfilled')
   }, [loadOverviewVisionReview, loadOverviewYouTube])
 
-  const refresh = useCallback(async () => {
-    setIsRefreshing(true)
-    setRecordingsLoading(true)
-    setGamesLoading(true)
-    setProjectsLoading(true)
-    setCodeAcademyLoading(true)
-    setError('')
+  const loadHealth = useCallback(async (): Promise<boolean> => {
     try {
-      const [healthResult, recordingsResult, gamesResult, topicsResult, contentResult] =
-        await Promise.allSettled([
-          healthApi.check(),
-          gameCutApi.listAllRecordings(),
-          gameCutApi.listAllGames(),
-          codeAcademyApi.listAllTopics(),
-          codeAcademyApi.listAllContentPieces(),
-        ])
-
-      const now = new Date().toISOString()
-      const gameTitleById = new Map<number, string>()
-      if (gamesResult.status === 'fulfilled') {
-        setGames(gamesResult.value)
-        setGamesError('')
-        for (const game of gamesResult.value) {
-          gameTitleById.set(game.id, game.title)
-        }
-      } else {
-        const reason = gamesResult.reason
-        setGamesError(reason instanceof Error ? reason.message : 'Could not load GameCut games.')
-      }
-      setGamesLoading(false)
-
-      let projectsFailed = false
-      try {
-        const projectList = await gameCutApi.listAllProjects({}, gameTitleById)
-        setProjects(projectList)
-        setProjectsError('')
-        setProjectsUpdatedAt(now)
-      } catch (projErr) {
-        projectsFailed = true
-        setProjectsError(
-          projErr instanceof Error ? projErr.message : 'Could not load GameCut projects.',
-        )
-      } finally {
-        setProjectsLoading(false)
-      }
-
-      let degradedMessage = ''
-      if (healthResult.status === 'fulfilled') {
-        const { health, isMockMode: mockHeader } = healthResult.value
-        const isHealthy = health.status === 'ok' && health.database.status === 'ok'
-        setBackendHealth(health)
-        setIsMockMode(mockHeader)
-        setHealthChecked(true)
-        if (!isHealthy) {
-          degradedMessage = health.database.error
+      const { health, isMockMode: mockHeader } = await healthApi.check()
+      const isHealthy = health.status === 'ok' && health.database.status === 'ok'
+      setBackendHealth(health)
+      setIsMockMode(mockHeader)
+      setHealthChecked(true)
+      if (!isHealthy) {
+        setError(
+          health.database.error
             ? `Backend database health check failed (${health.database.error}).`
-            : 'Backend database health check reported a degraded state.'
-        }
-      } else {
-        setBackendHealth(null)
-        setIsMockMode(false)
-        setHealthChecked(true)
-      }
-
-      if (recordingsResult.status === 'fulfilled') {
-        setRecordings(recordingsResult.value)
-        setRecordingsError('')
-        setRecordingsUpdatedAt(now)
-      } else {
-        const reason = recordingsResult.reason
-        setRecordingsError(
-          reason instanceof Error ? reason.message : 'Could not load GameCut recordings.',
+            : 'Backend database health check reported a degraded state.',
         )
       }
-      setRecordingsLoading(false)
-
-      if (topicsResult.status === 'fulfilled') {
-        setTopics(topicsResult.value)
-        setTopicsError('')
-        setCodeAcademyUpdatedAt(now)
-      } else {
-        const reason = topicsResult.reason
-        setTopicsError(reason instanceof Error ? reason.message : 'Could not load topics.')
-      }
-
-      if (contentResult.status === 'fulfilled') {
-        setContent(contentResult.value)
-        setContentError('')
-        setCodeAcademyUpdatedAt(now)
-        setSelectedContentId((prev) =>
-          prev !== null && contentResult.value.some((item) => item.id === prev) ? prev : null,
-        )
-      } else {
-        const reason = contentResult.reason
-        setContentError(reason instanceof Error ? reason.message : 'Could not load content pieces.')
-      }
-
-      if (degradedMessage) {
-        setError(degradedMessage)
-      } else if (
-        projectsFailed ||
-        recordingsResult.status === 'rejected' ||
-        gamesResult.status === 'rejected' ||
-        topicsResult.status === 'rejected' ||
-        contentResult.status === 'rejected'
-      ) {
-        setError('Some module data could not be loaded. Check the backend services.')
-      }
-      setCalendarRefreshKey((prev) => prev + 1)
-    } finally {
-      setIsRefreshing(false)
-      setCodeAcademyLoading(false)
+      return isHealthy
+    } catch {
+      setBackendHealth(null)
+      setIsMockMode(false)
+      setHealthChecked(true)
+      return false
     }
   }, [])
 
-  useEffect(() => {
-    void refresh()
-  }, [refresh])
+  const loadGames = useCallback(async (): Promise<boolean> => {
+    const seq = gamesFetchSeqRef.current + 1
+    gamesFetchSeqRef.current = seq
+    setGamesLoading(true)
+    try {
+      const list = await gameCutApi.listAllGames()
+      if (seq !== gamesFetchSeqRef.current) return false
+      gamesCacheRef.current = list
+      setGames(list)
+      setGamesError('')
+      return true
+    } catch (err) {
+      if (seq !== gamesFetchSeqRef.current) return false
+      setGamesError(err instanceof Error ? err.message : 'Could not load GameCut games.')
+      return false
+    } finally {
+      if (seq === gamesFetchSeqRef.current) {
+        setGamesLoading(false)
+      }
+    }
+  }, [])
 
-  useEffect(() => {
-    if (!isOverviewPage || overviewExtrasLoadedRef.current) return
-    void loadOverviewExtras()
-  }, [isOverviewPage, loadOverviewExtras])
+  const loadRecordings = useCallback(async (): Promise<boolean> => {
+    const seq = recordingsFetchSeqRef.current + 1
+    recordingsFetchSeqRef.current = seq
+    setRecordingsLoading(true)
+    try {
+      const list = await gameCutApi.listAllRecordings()
+      if (seq !== recordingsFetchSeqRef.current) return false
+      setRecordings(list)
+      setRecordingsError('')
+      setRecordingsUpdatedAt(new Date().toISOString())
+      return true
+    } catch (err) {
+      if (seq !== recordingsFetchSeqRef.current) return false
+      setRecordingsError(err instanceof Error ? err.message : 'Could not load GameCut recordings.')
+      return false
+    } finally {
+      if (seq === recordingsFetchSeqRef.current) {
+        setRecordingsLoading(false)
+      }
+    }
+  }, [])
 
-  useEffect(() => {
-    if (!isOverviewPage || !healthResolved || codeAcademyLoading || contentError) return
-    const sig = content.map((item) => `${item.id}:${item.updated_at ?? ''}`).join('|')
-    if (lastOverviewRunsSigRef.current === sig) return
-    lastOverviewRunsSigRef.current = sig
-    void loadOverviewRunSummary(content)
-  }, [isOverviewPage, healthResolved, codeAcademyLoading, contentError, content, loadOverviewRunSummary])
+  const loadProjects = useCallback(async (): Promise<boolean> => {
+    const seq = projectsFetchSeqRef.current + 1
+    projectsFetchSeqRef.current = seq
+    setProjectsLoading(true)
+    const gameTitleById = new Map<number, string>()
+    for (const game of gamesCacheRef.current) {
+      gameTitleById.set(game.id, game.title)
+    }
+    try {
+      const projectList = await gameCutApi.listAllProjects({}, gameTitleById)
+      if (seq !== projectsFetchSeqRef.current) return false
+      setProjects(projectList)
+      setProjectsError('')
+      setProjectsUpdatedAt(new Date().toISOString())
+      return true
+    } catch (err) {
+      if (seq !== projectsFetchSeqRef.current) return false
+      setProjectsError(err instanceof Error ? err.message : 'Could not load GameCut projects.')
+      return false
+    } finally {
+      if (seq === projectsFetchSeqRef.current) {
+        setProjectsLoading(false)
+      }
+    }
+  }, [])
 
-  const handleRefreshOverview = useCallback(async () => {
-    lastOverviewRunsSigRef.current = ''
-    await Promise.allSettled([refresh(), loadOverviewExtras()])
-  }, [refresh, loadOverviewExtras])
+  const loadTopics = useCallback(async (): Promise<boolean> => {
+    const seq = topicsFetchSeqRef.current + 1
+    topicsFetchSeqRef.current = seq
+    setTopicsLoading(true)
+    try {
+      const list = await codeAcademyApi.listAllTopics()
+      if (seq !== topicsFetchSeqRef.current) return false
+      setTopics(list)
+      setTopicsError('')
+      setCodeAcademyUpdatedAt(new Date().toISOString())
+      return true
+    } catch (err) {
+      if (seq !== topicsFetchSeqRef.current) return false
+      setTopicsError(err instanceof Error ? err.message : 'Could not load topics.')
+      return false
+    } finally {
+      if (seq === topicsFetchSeqRef.current) {
+        setTopicsLoading(false)
+      }
+    }
+  }, [])
+
+  const loadContent = useCallback(async (): Promise<boolean> => {
+    const seq = contentFetchSeqRef.current + 1
+    contentFetchSeqRef.current = seq
+    setContentLoading(true)
+    try {
+      const list = await codeAcademyApi.listAllContentPieces()
+      if (seq !== contentFetchSeqRef.current) return false
+      setContent(list)
+      setContentError('')
+      setCodeAcademyUpdatedAt(new Date().toISOString())
+      setSelectedContentId((prev) =>
+        prev !== null && list.some((item) => item.id === prev) ? prev : null,
+      )
+      return true
+    } catch (err) {
+      if (seq !== contentFetchSeqRef.current) return false
+      setContentError(err instanceof Error ? err.message : 'Could not load content pieces.')
+      return false
+    } finally {
+      if (seq === contentFetchSeqRef.current) {
+        setContentLoading(false)
+      }
+    }
+  }, [])
 
   const loadCalendarEvents = useCallback(
     async (
       mode: CalendarMode,
       range: { fromDate: string | null; toDate: string | null },
-    ) => {
+    ): Promise<boolean> => {
+      const key = `${mode}:${range.fromDate ?? ''}:${range.toDate ?? ''}`
       if (mode === 'mock') {
         calendarFetchSeqRef.current += 1
+        calendarLoadedKeyRef.current = key
         setCalendarLoading(false)
         setCalendarError('')
         setCalendarEvents(calendarRepository.list('mock'))
-        return
+        return true
       }
       const seq = calendarFetchSeqRef.current + 1
       calendarFetchSeqRef.current = seq
@@ -527,12 +549,16 @@ export default function App() {
           fromDate: range.fromDate,
           toDate: range.toDate,
         })
-        if (seq !== calendarFetchSeqRef.current) return
+        if (seq !== calendarFetchSeqRef.current) return false
+        calendarLoadedKeyRef.current = key
         setCalendarEvents(items)
         setCalendarError('')
+        return true
       } catch (err) {
-        if (seq !== calendarFetchSeqRef.current) return
+        if (seq !== calendarFetchSeqRef.current) return false
+        calendarLoadedKeyRef.current = null
         setCalendarError(err instanceof Error ? err.message : 'Could not load calendar events.')
+        return false
       } finally {
         if (seq === calendarFetchSeqRef.current) {
           setCalendarLoading(false)
@@ -542,10 +568,115 @@ export default function App() {
     [],
   )
 
+  const coordinator = useMemo(
+    () =>
+      createResourceCoordinator({
+        health: loadHealth,
+        games: loadGames,
+        recordings: loadRecordings,
+        projects: loadProjects,
+        topics: loadTopics,
+        content: loadContent,
+        calendar: () => loadCalendarEvents(calendarModeRef.current, effectiveCalendarRangeRef.current),
+        overviewExtras: loadOverviewExtras,
+        overviewRuns: async () => true,
+      }),
+    [
+      loadHealth,
+      loadGames,
+      loadRecordings,
+      loadProjects,
+      loadTopics,
+      loadContent,
+      loadCalendarEvents,
+      loadOverviewExtras,
+    ],
+  )
+
+  // Global startup: check only genuinely global service health/mode once.
   useEffect(() => {
-    if (!healthResolved) return
+    void loadHealth()
+  }, [loadHealth])
+
+  // Route-scoped lazy loading: fetch only missing resources required by the active route.
+  useEffect(() => {
+    void coordinator.ensureRoute(routeRef.current)
+  }, [coordinator, routeKey])
+
+  const refreshActiveRoute = useCallback(async () => {
+    setIsRefreshing(true)
+    setError('')
+    const current = routeRef.current
+    if (current.section === 'global' && current.page === 'overview') {
+      lastOverviewRunsSigRef.current = ''
+    }
+    try {
+      await coordinator.ensureRoute(current, { force: true, includeHealth: true })
+    } finally {
+      setIsRefreshing(false)
+    }
+  }, [coordinator])
+
+  const refreshGamesOnly = useCallback(async () => {
+    await coordinator.refreshResource('games')
+    // Invalidate projects so navigating to Projects refreshes game titles without fetching them now.
+    coordinator.invalidate('projects')
+  }, [coordinator])
+
+  const refreshRecordingsOnly = useCallback(async () => {
+    await coordinator.refreshResource('recordings')
+  }, [coordinator])
+
+  const refreshProjectsOnly = useCallback(async () => {
+    if (!coordinator.isLoaded('games')) {
+      await coordinator.refreshResource('games')
+    }
+    await coordinator.refreshResource('projects')
+  }, [coordinator])
+
+  const refreshContentOnly = useCallback(async () => {
+    lastOverviewRunsSigRef.current = ''
+    await coordinator.refreshResource('content')
+  }, [coordinator])
+
+  const refreshCodeAcademy = useCallback(async () => {
+    lastOverviewRunsSigRef.current = ''
+    await Promise.allSettled([
+      coordinator.refreshResource('topics'),
+      coordinator.refreshResource('content'),
+    ])
+  }, [coordinator])
+
+  useEffect(() => {
+    if (!isOverviewPage || overviewExtrasLoadedRef.current) return
+    void loadOverviewExtras()
+  }, [isOverviewPage, loadOverviewExtras])
+
+  useEffect(() => {
+    if (!isOverviewPage || !healthResolved || contentLoading || contentError) return
+    const sig = content.map((item) => `${item.id}:${item.updated_at ?? ''}`).join('|')
+    if (lastOverviewRunsSigRef.current === sig) return
+    lastOverviewRunsSigRef.current = sig
+    void loadOverviewRunSummary(content)
+  }, [isOverviewPage, healthResolved, contentLoading, contentError, content, loadOverviewRunSummary])
+
+  const handleRefreshOverview = useCallback(async () => {
+    await refreshActiveRoute()
+  }, [refreshActiveRoute])
+
+  useEffect(() => {
+    if (!healthResolved || (!isCalendarPage && !isOverviewPage)) return
+    const key = `${calendarMode}:${effectiveCalendarRange.fromDate ?? ''}:${effectiveCalendarRange.toDate ?? ''}`
+    if (calendarLoadedKeyRef.current === key) return
     void loadCalendarEvents(calendarMode, effectiveCalendarRange)
-  }, [healthResolved, calendarMode, effectiveCalendarRange, calendarRefreshKey, loadCalendarEvents])
+  }, [
+    healthResolved,
+    isCalendarPage,
+    isOverviewPage,
+    calendarMode,
+    effectiveCalendarRange,
+    loadCalendarEvents,
+  ])
 
   const clearSelectedRunsState = useCallback(() => {
     runsFetchSeqRef.current += 1
@@ -597,7 +728,7 @@ export default function App() {
         await codeAcademyApi.createTopic(payload)
       }
       setModal(null)
-      await refresh()
+      await coordinator.refreshResource('topics')
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       setTopicModalError(message)
@@ -621,7 +752,7 @@ export default function App() {
       if (clearsSelected) {
         clearSelectedRunsState()
       }
-      await refresh()
+      await refreshCodeAcademy()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -699,7 +830,7 @@ export default function App() {
         await codeAcademyApi.createContentPiece(payload)
       }
       setModal(null)
-      await refresh()
+      await refreshContentOnly()
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       setContentModalError(message)
@@ -720,7 +851,7 @@ export default function App() {
       if (selectedContentId === targetId) {
         clearSelectedRunsState()
       }
-      await refresh()
+      await refreshContentOnly()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -806,7 +937,7 @@ export default function App() {
         navigate({ section: 'service', service: 'codeacademy', view: 'runs' })
       }
       await loadRuns(contentId)
-      await refresh()
+      await refreshContentOnly()
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       setRunsActionError(message)
@@ -1008,7 +1139,7 @@ export default function App() {
           gameCutState={gameCutState}
           codeAcademyState={codeAcademyState}
           isRefreshing={isRefreshing}
-          onRefresh={() => void refresh()}
+          onRefresh={() => void refreshActiveRoute()}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onGoHome={() => navigate({ section: 'global', page: 'overview' })}
         />
@@ -1054,10 +1185,10 @@ export default function App() {
           projectsUpdatedAt={projectsUpdatedAt}
           topics={topics}
           topicsError={topicsError}
-          topicsLoading={codeAcademyLoading}
+          topicsLoading={topicsLoading}
           content={content}
           contentError={contentError}
-          contentLoading={codeAcademyLoading}
+          contentLoading={contentLoading}
           codeAcademyUpdatedAt={codeAcademyUpdatedAt}
           calendarEvents={calendarEvents}
           calendarLoading={calendarLoading}
@@ -1083,11 +1214,11 @@ export default function App() {
         <PipelinePage
           selectedRunId={route.runId}
           content={content}
-          contentLoading={codeAcademyLoading}
+          contentLoading={contentLoading}
           contentError={contentError}
           isMockMode={isMockMode}
-          onRetryData={() => void refresh()}
-          onRefreshWorkspace={refresh}
+          onRetryData={() => void refreshContentOnly()}
+          onRefreshWorkspace={refreshContentOnly}
           onNavigate={navigate}
         />
       ) : null}
@@ -1136,7 +1267,10 @@ export default function App() {
           isMockMode={isGameCutMockMode}
           initialNewProjectOpen={openNewProjectModal}
           onConsumedInitialNewProject={consumeInitialNewProject}
-          onRefreshWorkspace={refresh}
+          onRefreshWorkspace={refreshActiveRoute}
+          onRefreshGames={refreshGamesOnly}
+          onRefreshRecordings={refreshRecordingsOnly}
+          onRefreshProjects={refreshProjectsOnly}
           onCreateCalendarEvent={handleCreateEvent}
           onNavigate={navigate}
         />
@@ -1165,7 +1299,7 @@ export default function App() {
           isCreatingWorkflow={creatingWorkflow}
           updatingStageId={updatingStageId}
           onNavigate={navigate}
-          onRetryData={() => void refresh()}
+          onRetryData={() => void refreshCodeAcademy()}
           onNewTopic={openNewTopic}
           onEditTopic={openEditTopic}
           onDeleteTopic={setTopicToDelete}
