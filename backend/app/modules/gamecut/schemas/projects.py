@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_serializer
 
 from app.modules.gamecut.schemas.catalog import RecordingSummaryResponse
 from app.modules.gamecut.schemas.common import (
@@ -166,6 +166,7 @@ class ProjectResponse(OrmSchema):
     editing_preferences: str | None
     status: ProjectStatus
     target_publish_at: datetime | None
+    completed_at: datetime | None = None
     recordings: list[ProjectRecordingResponse] = Field(
         default_factory=list,
         validation_alias="recording_links",
@@ -173,3 +174,13 @@ class ProjectResponse(OrmSchema):
     deliverables: list[DeliverableResponse] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
+
+    @field_serializer("target_publish_at", "completed_at")
+    def _serialize_utc_datetime(self, value: datetime | None) -> str | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        else:
+            value = value.astimezone(timezone.utc)
+        return value.isoformat().replace("+00:00", "Z")

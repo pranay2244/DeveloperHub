@@ -35,7 +35,7 @@ const GAMECUT_ITEMS: Array<{ view: GameCutView; label: string; icon: typeof Film
   { view: 'games', label: 'Games', icon: Gamepad2 },
   { view: 'recordings', label: 'Recordings', icon: Film },
   { view: 'vision-review', label: 'Vision Review', icon: Eye },
-  { view: 'review-history', label: 'Review History', icon: History },
+  { view: 'review-history', label: 'History', icon: History },
   { view: 'projects', label: 'Projects', icon: FolderKanban },
   { view: 'renders', label: 'Renders & Exports', icon: Sparkles },
 ]

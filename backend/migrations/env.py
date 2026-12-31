@@ -86,6 +86,13 @@ def run_migrations_online() -> None:
                 wal_enabled=settings.sqlite_wal_enabled,
                 is_file_db=is_file_db,
             )
+            # Disable FK checks during Alembic migrations so SQLite batch table rebuilds
+            # do not trigger ON DELETE CASCADE on child tables.
+            cursor = dbapi_connection.cursor()
+            try:
+                cursor.execute("PRAGMA foreign_keys = OFF")
+            finally:
+                cursor.close()
 
     with connectable.connect() as connection:
         context.configure(
@@ -97,6 +104,13 @@ def run_migrations_online() -> None:
 
         with context.begin_transaction():
             context.run_migrations()
+
+        if is_sqlite:
+            fk_violations = connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+            if fk_violations:
+                raise RuntimeError(
+                    f"SQLite foreign_key_check failed after migration: {fk_violations}"
+                )
 
     connectable.dispose()
 

@@ -33,6 +33,7 @@ def create_project(payload: ProjectCreate, db: Session = Depends(get_db)) -> Pro
 def list_projects(
     game_id: int | None = Query(default=None, ge=1),
     status_filter: ProjectStatus | None = Query(default=None, alias="status"),
+    exclude_status: ProjectStatus | None = Query(default=None),
     search: str | None = Query(default=None),
     sort_by: str = Query(default="created_at"),
     sort_dir: SortDirection = Query(default="desc"),
@@ -44,6 +45,7 @@ def list_projects(
         db,
         game_id=game_id,
         status=status_filter,
+        exclude_status=exclude_status,
         search=search,
         sort_by=sort_by,
         sort_dir=sort_dir,

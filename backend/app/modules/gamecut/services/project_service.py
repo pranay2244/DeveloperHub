@@ -15,6 +15,7 @@ from app.modules.gamecut.models import (
     VisionReviewEditPlanRevision,
     VisionReviewRevision,
 )
+from app.modules.gamecut.models.common import utcnow
 from app.modules.gamecut.schemas.common import SortDirection
 from app.modules.gamecut.schemas.projects import (
     DeliverableCreate,
@@ -39,6 +40,7 @@ PROJECT_SORT_COLUMNS = {
     "name": Project.name,
     "status": Project.status,
     "target_publish_at": Project.target_publish_at,
+    "completed_at": Project.completed_at,
     "created_at": Project.created_at,
 }
 
@@ -65,7 +67,11 @@ def _project_eager_options() -> tuple[object, ...]:
 def create_project(db: Session, payload: ProjectCreate) -> Project:
     if payload.game_id is not None:
         get_game(db, payload.game_id)
-    project = Project(**payload.model_dump())
+    data = payload.model_dump()
+    if data.get("target_publish_at") is not None:
+        data["target_publish_at"] = _normalize_utc_timestamp(data["target_publish_at"])
+    completed_at = utcnow() if data.get("status") == "completed" else None
+    project = Project(**data, completed_at=completed_at)
     db.add(project)
     commit_or_conflict(db, f"Project with slug '{payload.slug}' already exists.")
     return get_project(db, project.id)
@@ -76,6 +82,7 @@ def list_projects(
     *,
     game_id: int | None = None,
     status: str | None = None,
+    exclude_status: str | None = None,
     search: str | None = None,
     sort_by: str = "created_at",
     sort_dir: SortDirection = "desc",
@@ -87,6 +94,8 @@ def list_projects(
         stmt = stmt.where(Project.game_id == game_id)
     if status:
         stmt = stmt.where(Project.status == status)
+    if exclude_status:
+        stmt = stmt.where(Project.status != exclude_status)
     if search:
         pattern = f"%{escape_like(search.strip())}%"
         stmt = stmt.where(
@@ -119,10 +128,19 @@ def get_project(db: Session, project_id: int) -> Project:
 
 def update_project(db: Session, project_id: int, payload: ProjectUpdate) -> Project:
     project = get_project(db, project_id)
+    previous_status = project.status
     updates = payload.model_dump(exclude_unset=True)
     if "game_id" in updates and updates["game_id"] is not None:
         get_game(db, updates["game_id"])
+    if updates.get("target_publish_at") is not None:
+        updates["target_publish_at"] = _normalize_utc_timestamp(updates["target_publish_at"])
     apply_updates(project, updates, non_nullable_fields=frozenset({"name", "status"}))
+    next_status = project.status
+    if next_status == "completed":
+        if previous_status != "completed" or project.completed_at is None:
+            project.completed_at = utcnow()
+    elif previous_status == "completed":
+        project.completed_at = None
     commit_or_conflict(db, "Update conflicts with an existing project slug.")
     return get_project(db, project_id)
 

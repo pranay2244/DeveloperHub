@@ -88,6 +88,8 @@ export default function App() {
   const [recordings, setRecordings] = useState<Recording[]>([])
   const [recordingsError, setRecordingsError] = useState('')
   const [recordingsLoading, setRecordingsLoading] = useState(false)
+  const [recordingsLoaded, setRecordingsLoaded] = useState(false)
+  const [historyRefreshSignal, setHistoryRefreshSignal] = useState(0)
   const [recordingsUpdatedAt, setRecordingsUpdatedAt] = useState<string | null>(null)
   const [games, setGames] = useState<BackendGame[]>([])
   const [gamesLoading, setGamesLoading] = useState(false)
@@ -439,6 +441,7 @@ export default function App() {
       const list = await gameCutApi.listAllRecordings()
       if (seq !== recordingsFetchSeqRef.current) return false
       setRecordings(list)
+      setRecordingsLoaded(true)
       setRecordingsError('')
       setRecordingsUpdatedAt(new Date().toISOString())
       return true
@@ -462,7 +465,10 @@ export default function App() {
       gameTitleById.set(game.id, game.title)
     }
     try {
-      const projectList = await gameCutApi.listAllProjects({}, gameTitleById)
+      const projectList = await gameCutApi.listAllProjects(
+        { excludeStatus: 'completed' },
+        gameTitleById,
+      )
       if (seq !== projectsFetchSeqRef.current) return false
       setProjects(projectList)
       setProjectsError('')
@@ -610,6 +616,13 @@ export default function App() {
     if (current.section === 'global' && current.page === 'overview') {
       lastOverviewRunsSigRef.current = ''
     }
+    if (
+      current.section === 'service' &&
+      current.service === 'gamecut' &&
+      current.view === 'review-history'
+    ) {
+      setHistoryRefreshSignal((prev) => prev + 1)
+    }
     try {
       await coordinator.ensureRoute(current, { force: true, includeHealth: true })
     } finally {
@@ -625,6 +638,22 @@ export default function App() {
 
   const refreshRecordingsOnly = useCallback(async () => {
     await coordinator.refreshResource('recordings')
+  }, [coordinator])
+
+  const ensureGamesLoaded = useCallback(async () => {
+    if (!coordinator.isLoaded('games')) {
+      await coordinator.refreshResource('games')
+    }
+  }, [coordinator])
+
+  const ensureRecordingsLoaded = useCallback(async () => {
+    if (!coordinator.isLoaded('recordings')) {
+      await coordinator.refreshResource('recordings')
+    }
+  }, [coordinator])
+
+  const invalidateProjects = useCallback(() => {
+    coordinator.invalidate('projects')
   }, [coordinator])
 
   const refreshProjectsOnly = useCallback(async () => {
@@ -1259,10 +1288,12 @@ export default function App() {
           selectedProjectId={route.projectId}
           selectedDeliverableId={route.deliverableId}
           recordings={recordings}
+          recordingsLoaded={recordingsLoaded}
           games={games}
           gamesLoading={gamesLoading}
           gamesError={gamesError}
           projects={projects}
+          historyRefreshSignal={historyRefreshSignal}
           gameCutState={gameCutState}
           isMockMode={isGameCutMockMode}
           initialNewProjectOpen={openNewProjectModal}
@@ -1271,6 +1302,9 @@ export default function App() {
           onRefreshGames={refreshGamesOnly}
           onRefreshRecordings={refreshRecordingsOnly}
           onRefreshProjects={refreshProjectsOnly}
+          onEnsureGames={ensureGamesLoaded}
+          onEnsureRecordings={ensureRecordingsLoaded}
+          onInvalidateProjects={invalidateProjects}
           onCreateCalendarEvent={handleCreateEvent}
           onNavigate={navigate}
         />

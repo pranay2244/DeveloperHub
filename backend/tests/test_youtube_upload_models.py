@@ -32,7 +32,7 @@ from app.modules.shared.analytics.services.youtube_client import YouTubeValidati
 from tests.conftest import make_alembic_config
 
 PREVIOUS_MIGRATION_HEAD = "0008_pipeline_links"
-CURRENT_MIGRATION_HEAD = "0012_game_catalogue_images"
+CURRENT_MIGRATION_HEAD = "0013_project_completed_at_and_on_hold"
 
 SAMPLE_SHA256 = "a" * 64
 SAMPLE_SESSION_URI = (

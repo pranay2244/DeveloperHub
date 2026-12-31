@@ -56,10 +56,12 @@ export function GameCutPage({
   selectedProjectId,
   selectedDeliverableId,
   recordings,
+  recordingsLoaded = true,
   games,
   gamesLoading,
   gamesError,
   projects,
+  historyRefreshSignal,
   gameCutState,
   isMockMode,
   initialNewProjectOpen,
@@ -68,6 +70,9 @@ export function GameCutPage({
   onRefreshGames,
   onRefreshRecordings,
   onRefreshProjects,
+  onEnsureGames,
+  onEnsureRecordings,
+  onInvalidateProjects,
   onCreateCalendarEvent,
   onNavigate,
 }: {
@@ -77,10 +82,12 @@ export function GameCutPage({
   selectedProjectId?: string
   selectedDeliverableId?: string
   recordings: Recording[]
+  recordingsLoaded?: boolean
   games: BackendGame[]
   gamesLoading?: boolean
   gamesError?: string
   projects: Project[]
+  historyRefreshSignal?: number
   gameCutState: ServiceState
   isMockMode: boolean
   initialNewProjectOpen?: boolean
@@ -89,6 +96,9 @@ export function GameCutPage({
   onRefreshGames?: () => Promise<void>
   onRefreshRecordings?: () => Promise<void>
   onRefreshProjects?: () => Promise<void>
+  onEnsureGames?: () => Promise<void>
+  onEnsureRecordings?: () => Promise<void>
+  onInvalidateProjects?: () => void
   onCreateCalendarEvent: (input: CreateCalendarEventInput) => string | Promise<string>
   onNavigate: (next: RouteState) => void
 }) {
@@ -108,6 +118,8 @@ export function GameCutPage({
   const [projectToDelete, setProjectToDelete] = useState<Project | null>(null)
   const [coreDeleteError, setCoreDeleteError] = useState('')
   const [deletingProject, setDeletingProject] = useState(false)
+  const [projectsFeedback, setProjectsFeedback] = useState<string | null>(null)
+  const [localHistoryRefresh, setLocalHistoryRefresh] = useState(0)
   const [selectedRecordingId, setSelectedRecordingId] = useState<number | null>(null)
 
   const [reviewProjects, setReviewProjects] = useState<ReviewProject[]>([])
@@ -202,7 +214,12 @@ export function GameCutPage({
       if (selectedCoreProjectId === deletedId) {
         setSelectedCoreProjectId(null)
       }
-      await refreshProjects()
+      if (view === 'review-history') {
+        onInvalidateProjects?.()
+        setLocalHistoryRefresh((prev) => prev + 1)
+      } else {
+        await refreshProjects()
+      }
     } catch (err) {
       setCoreDeleteError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -478,6 +495,21 @@ export function GameCutPage({
           </div>
         ) : null}
 
+        {projectsFeedback ? (
+          <div className="inline-notice gc-notice-ok" role="status">
+            <span>{projectsFeedback}</span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() =>
+                onNavigate({ section: 'service', service: 'gamecut', view: 'review-history' })
+              }
+            >
+              Open History
+            </button>
+          </div>
+        ) : null}
+
         {isMockMode && reviewProjects.length ? (
           <Panel title="Review projects (Mock Vision Review)" meta={`${reviewProjects.length} active`} flush>
             <div className="list-table">
@@ -577,16 +609,27 @@ export function GameCutPage({
             </div>
           ) : (
             <EmptyState
-              title="No projects found"
-              description="Create a GameCut project to organize recordings, deliverables, and metadata-tracked production runs."
+              title="No active projects"
+              description="Create a GameCut project to organize recordings, deliverables, and production runs. Completed projects live in History."
               action={
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => setCoreProjectFormTarget({ open: true, project: null })}
-                >
-                  <Plus size={14} /> New Project
-                </button>
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => setCoreProjectFormTarget({ open: true, project: null })}
+                  >
+                    <Plus size={14} /> New Project
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() =>
+                      onNavigate({ section: 'service', service: 'gamecut', view: 'review-history' })
+                    }
+                  >
+                    <History size={14} /> View History
+                  </button>
+                </div>
               }
             />
           )}
@@ -597,13 +640,20 @@ export function GameCutPage({
             project={coreProjectFormTarget.project}
             games={games}
             recordings={recordings}
+            recordingsLoaded={recordingsLoaded}
+            onEnsureRecordings={onEnsureRecordings}
             gameTitleById={gameTitleById}
             onOpenGames={() => {
               setCoreProjectFormTarget({ open: false, project: null })
               onNavigate({ section: 'service', service: 'gamecut', view: 'games' })
             }}
             onClose={() => setCoreProjectFormTarget({ open: false, project: null })}
-            onSaved={async () => {
+            onSaved={async (saved) => {
+              if (saved.status === 'completed') {
+                setProjectsFeedback(`Moved "${saved.name}" to History.`)
+              } else {
+                setProjectsFeedback(null)
+              }
               await refreshProjects()
             }}
           />
@@ -613,6 +663,8 @@ export function GameCutPage({
           <ProjectDetailModal
             projectId={selectedCoreProjectId}
             recordings={recordings}
+            recordingsLoaded={recordingsLoaded}
+            onEnsureRecordings={onEnsureRecordings}
             gameTitleById={gameTitleById}
             onEditProject={(proj) => {
               setSelectedCoreProjectId(null)
@@ -736,26 +788,135 @@ export function GameCutPage({
   }
 
   if (view === 'review-history') {
+    const combinedRefreshSignal = (historyRefreshSignal ?? 0) + localHistoryRefresh
     return (
-      <ReviewHistoryView
-        isMockMode={isMockMode}
-        onOpenReview={(reviewId) =>
-          onNavigate({
-            section: 'service',
-            service: 'gamecut',
-            view: 'vision-review',
-            reviewId: String(reviewId),
-          })
-        }
-        onOpenCandidate={(candidateKey) =>
-          onNavigate({
-            section: 'service',
-            service: 'gamecut',
-            view: 'vision-review',
-            candidateId: candidateKey,
-          })
-        }
-      />
+      <>
+        <ReviewHistoryView
+          isMockMode={isMockMode}
+          games={games}
+          refreshSignal={combinedRefreshSignal}
+          onEnsureGames={onEnsureGames}
+          onOpenProject={(projectId) => setSelectedCoreProjectId(projectId)}
+          onProjectStatusChanged={() => {
+            onInvalidateProjects?.()
+          }}
+          onOpenReview={(reviewId) =>
+            onNavigate({
+              section: 'service',
+              service: 'gamecut',
+              view: 'vision-review',
+              reviewId: String(reviewId),
+            })
+          }
+          onOpenCandidate={(candidateKey) =>
+            onNavigate({
+              section: 'service',
+              service: 'gamecut',
+              view: 'vision-review',
+              candidateId: candidateKey,
+            })
+          }
+        />
+
+        {selectedCoreProjectId !== null ? (
+          <ProjectDetailModal
+            projectId={selectedCoreProjectId}
+            recordings={recordings}
+            recordingsLoaded={recordingsLoaded}
+            onEnsureRecordings={onEnsureRecordings}
+            gameTitleById={gameTitleById}
+            onEditProject={(proj) => {
+              setSelectedCoreProjectId(null)
+              setCoreProjectFormTarget({ open: true, project: proj })
+            }}
+            onDeleteProject={(proj) => {
+              setCoreDeleteError('')
+              setProjectToDelete(proj)
+            }}
+            onOpenCandidate={(candidateKey) =>
+              onNavigate({
+                section: 'service',
+                service: 'gamecut',
+                view: 'vision-review',
+                candidateId: candidateKey,
+              })
+            }
+            onOpenReview={(reviewId) =>
+              onNavigate({
+                section: 'service',
+                service: 'gamecut',
+                view: 'vision-review',
+                reviewId: String(reviewId),
+              })
+            }
+            onChanged={async () => {
+              onInvalidateProjects?.()
+              setLocalHistoryRefresh((prev) => prev + 1)
+            }}
+            onClose={() => setSelectedCoreProjectId(null)}
+          />
+        ) : null}
+
+        {coreProjectFormTarget.open ? (
+          <ProjectFormModal
+            project={coreProjectFormTarget.project}
+            games={games}
+            recordings={recordings}
+            recordingsLoaded={recordingsLoaded}
+            onEnsureRecordings={onEnsureRecordings}
+            gameTitleById={gameTitleById}
+            onOpenGames={() => {
+              setCoreProjectFormTarget({ open: false, project: null })
+              onNavigate({ section: 'service', service: 'gamecut', view: 'games' })
+            }}
+            onClose={() => setCoreProjectFormTarget({ open: false, project: null })}
+            onSaved={async () => {
+              onInvalidateProjects?.()
+              setLocalHistoryRefresh((prev) => prev + 1)
+            }}
+          />
+        ) : null}
+
+        {projectToDelete ? (
+          <Modal
+            title="Delete project"
+            subtitle={`Remove "${projectToDelete.name}" and its linked deliverables and production runs?`}
+            onClose={() => setProjectToDelete(null)}
+          >
+            <div className="gc-modal-stack">
+              {coreDeleteError ? (
+                <div className="inline-notice notice-error" role="alert">
+                  <span>{coreDeleteError}</span>
+                </div>
+              ) : null}
+              <p className="body-copy">
+                This removes the project record via{' '}
+                <code>DELETE /api/gamecut/projects/{projectToDelete.id}</code>. Linked recordings
+                remain in the recordings library.
+              </p>
+            </div>
+            <div className="modal-actions">
+              <div className="modal-actions-spacer" />
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={deletingProject}
+                onClick={() => setProjectToDelete(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={deletingProject}
+                onClick={() => void handleConfirmDeleteProject()}
+              >
+                {deletingProject ? 'Deleting...' : 'Delete project'}
+              </button>
+            </div>
+          </Modal>
+        ) : null}
+      </>
     )
   }
 
@@ -1042,6 +1203,8 @@ export function GameCutPage({
         <ProjectDetailModal
           projectId={selectedCoreProjectId}
           recordings={recordings}
+          recordingsLoaded={recordingsLoaded}
+          onEnsureRecordings={onEnsureRecordings}
           gameTitleById={gameTitleById}
           onEditProject={(proj) => {
             setSelectedCoreProjectId(null)
@@ -1076,6 +1239,8 @@ export function GameCutPage({
           project={coreProjectFormTarget.project}
           games={games}
           recordings={recordings}
+          recordingsLoaded={recordingsLoaded}
+          onEnsureRecordings={onEnsureRecordings}
           gameTitleById={gameTitleById}
           onOpenGames={() => {
             setCoreProjectFormTarget({ open: false, project: null })

@@ -96,7 +96,13 @@ export type GameCutRecordingReviewStatus =
   | 'flagged'
   | 'archived'
 export type GameCutFileVersionRole = 'source' | 'proxy' | 'remux' | 'trimmed' | 'archive' | 'backup'
-export type GameCutProjectStatus = 'draft' | 'active' | 'in_review' | 'completed' | 'archived'
+export type GameCutProjectStatus =
+  | 'draft'
+  | 'active'
+  | 'on_hold'
+  | 'in_review'
+  | 'completed'
+  | 'archived'
 export type GameCutProjectRecordingRole =
   | 'primary'
   | 'b_roll'
@@ -389,6 +395,7 @@ export interface BackendProject {
   editing_preferences: string | null
   status: GameCutProjectStatus
   target_publish_at: string | null
+  completed_at: string | null
   recordings: BackendProjectRecording[]
   deliverables: BackendDeliverable[]
   created_at: string
@@ -494,6 +501,7 @@ export interface Project {
   editing_preferences?: string | null
   status?: GameCutProjectStatus
   target_publish_at?: string | null
+  completed_at?: string | null
   recordings?: BackendProjectRecording[]
   deliverables?: BackendDeliverable[]
   created_at?: string

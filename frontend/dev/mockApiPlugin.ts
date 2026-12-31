@@ -452,8 +452,9 @@ type MockCoreProject = {
   description: string | null
   creative_direction: string | null
   editing_preferences: string | null
-  status: 'draft' | 'active' | 'in_review' | 'completed' | 'archived'
+  status: 'draft' | 'active' | 'on_hold' | 'in_review' | 'completed' | 'archived'
   target_publish_at: string | null
+  completed_at: string | null
   created_at: string
   updated_at: string
 }
@@ -1449,6 +1450,7 @@ function createInitialMockStore() {
       editing_preferences: 'Trim menu pauses, preserve boss audio',
       status: 'active',
       target_publish_at: null,
+      completed_at: null,
       created_at: seedTimestamp,
       updated_at: seedTimestamp,
     },
@@ -3513,14 +3515,41 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
         if (method === 'GET') {
           const gameIdParam = getQueryParam(queryString, 'game_id')
           const statusFilter = getQueryParam(queryString, 'status')
+          const excludeStatus = getQueryParam(queryString, 'exclude_status')
           const search = (getQueryParam(queryString, 'search') ?? '').trim().toLowerCase()
+          const sortBy = (getQueryParam(queryString, 'sort_by') ?? 'created_at').trim()
+          const sortDir = (getQueryParam(queryString, 'sort_dir') ?? 'desc').trim().toLowerCase()
           const filtered = store.coreProjects.filter((p) => {
             if (gameIdParam && p.game_id !== Number(gameIdParam)) return false
             if (statusFilter && p.status !== statusFilter) return false
-            if (search && !p.name.toLowerCase().includes(search) && !(p.slug ?? '').toLowerCase().includes(search)) {
+            if (excludeStatus && p.status === excludeStatus) return false
+            if (
+              search &&
+              !p.name.toLowerCase().includes(search) &&
+              !(p.slug ?? '').toLowerCase().includes(search) &&
+              !(p.description ?? '').toLowerCase().includes(search)
+            ) {
               return false
             }
             return true
+          })
+          const dir = sortDir === 'asc' ? 1 : -1
+          filtered.sort((a, b) => {
+            let cmp = 0
+            if (sortBy === 'name') cmp = a.name.localeCompare(b.name)
+            else if (sortBy === 'status') cmp = a.status.localeCompare(b.status)
+            else if (sortBy === 'completed_at') {
+              const ta = a.completed_at ? Date.parse(a.completed_at) : 0
+              const tb = b.completed_at ? Date.parse(b.completed_at) : 0
+              cmp = ta - tb
+            } else if (sortBy === 'target_publish_at') {
+              const ta = a.target_publish_at ? Date.parse(a.target_publish_at) : 0
+              const tb = b.target_publish_at ? Date.parse(b.target_publish_at) : 0
+              cmp = ta - tb
+            } else if (sortBy === 'id') cmp = a.id - b.id
+            else cmp = Date.parse(a.created_at) - Date.parse(b.created_at)
+            if (cmp !== 0) return cmp * dir
+            return b.id - a.id
           })
           return sendJson(res, 200, paginateCore(filtered.map(buildCoreProjectResponse)))
         }
@@ -3535,6 +3564,11 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
           const gameId = typeof body.game_id === 'number' ? body.game_id : null
           if (gameId !== null && !store.coreGames.some((g) => g.id === gameId)) {
             return sendJson(res, 404, { code: 'not_found', detail: `Game ${gameId} not found.` })
+          }
+          const nextStatus = (typeof body.status === 'string' ? body.status : 'draft') as MockCoreProject['status']
+          const allowedStatuses = new Set(['draft', 'active', 'on_hold', 'in_review', 'completed', 'archived'])
+          if (!allowedStatuses.has(nextStatus)) {
+            return sendJson(res, 422, { code: 'validation_error', detail: `Invalid project status '${nextStatus}'.` })
           }
           const now = new Date().toISOString()
           const created: MockCoreProject = {
@@ -3551,11 +3585,12 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
               typeof body.editing_preferences === 'string' && body.editing_preferences.trim()
                 ? body.editing_preferences.trim()
                 : null,
-            status: (typeof body.status === 'string' ? body.status : 'draft') as MockCoreProject['status'],
+            status: nextStatus,
             target_publish_at:
               typeof body.target_publish_at === 'string' && body.target_publish_at.trim()
                 ? body.target_publish_at.trim()
                 : null,
+            completed_at: nextStatus === 'completed' ? now : null,
             created_at: now,
             updated_at: now,
           }
@@ -3611,8 +3646,22 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
                 ? body.editing_preferences.trim()
                 : null
           }
+          const now = new Date().toISOString()
           if (typeof body.status === 'string') {
-            project.status = body.status as MockCoreProject['status']
+            const allowedStatuses = new Set(['draft', 'active', 'on_hold', 'in_review', 'completed', 'archived'])
+            if (!allowedStatuses.has(body.status)) {
+              return sendJson(res, 422, { code: 'validation_error', detail: `Invalid project status '${body.status}'.` })
+            }
+            const previousStatus = project.status
+            const nextStatus = body.status as MockCoreProject['status']
+            project.status = nextStatus
+            if (nextStatus === 'completed') {
+              if (previousStatus !== 'completed' || !project.completed_at) {
+                project.completed_at = now
+              }
+            } else if (previousStatus === 'completed') {
+              project.completed_at = null
+            }
           }
           if ('target_publish_at' in body) {
             project.target_publish_at =
@@ -3620,7 +3669,7 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
                 ? body.target_publish_at.trim()
                 : null
           }
-          project.updated_at = new Date().toISOString()
+          project.updated_at = now
           return sendJson(res, 200, buildCoreProjectResponse(project))
         }
         if (method === 'DELETE') {
@@ -6420,6 +6469,7 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
             editing_preferences: null,
             status: 'draft',
             target_publish_at: typeof body.target_publish_at === 'string' ? body.target_publish_at : null,
+            completed_at: null,
             created_at: now,
             updated_at: now,
           }
