@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { Calendar, ChevronLeft, ChevronRight, Clock, X } from 'lucide-react'
+import { Calendar, ChevronDown, ChevronLeft, ChevronRight, Clock, X } from 'lucide-react'
 import {
   buildIsoFromLocalDateTime,
   formatLocalDateTimeParts,
@@ -350,6 +350,7 @@ export function DateTimePicker({
                     </option>
                   ))}
                 </select>
+                <ChevronDown size={12} className="dtp-time-chevron" aria-hidden="true" />
               </label>
               <span className="dtp-time-sep" aria-hidden="true">
                 :
@@ -367,6 +368,7 @@ export function DateTimePicker({
                     </option>
                   ))}
                 </select>
+                <ChevronDown size={12} className="dtp-time-chevron" aria-hidden="true" />
               </label>
             </div>
           </div>

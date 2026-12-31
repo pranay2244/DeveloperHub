@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
 from alembic import command
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, text
@@ -246,4 +247,195 @@ def test_migration_0013_preserves_existing_projects_and_children(
             {"id": project_id},
         )
         conn.commit()
+    engine.dispose()
+
+
+def _assert_sqlite_healthy(engine) -> None:
+    with engine.connect() as conn:
+        assert conn.execute(text("PRAGMA integrity_check")).fetchall() == [("ok",)]
+        assert conn.execute(text("PRAGMA foreign_key_check")).fetchall() == []
+        temp_tables = conn.execute(
+            text(
+                "SELECT name FROM sqlite_master "
+                "WHERE type = 'table' AND name = '_gamecut_projects_new'"
+            )
+        ).fetchall()
+        assert temp_tables == []
+
+
+def test_migration_0013_downgrade_and_reupgrade_without_on_hold(
+    test_settings: Settings,
+) -> None:
+    cfg = make_alembic_config(test_settings.effective_database_url)
+    command.upgrade(cfg, "head")
+
+    engine = create_engine(test_settings.effective_database_url, future=True)
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(sep=" ")
+    with engine.begin() as conn:
+        game_id = conn.execute(
+            text(
+                "INSERT INTO gamecut_games (slug, title, created_at, updated_at) "
+                "VALUES (:slug, :title, :created_at, :updated_at)"
+            ),
+            {"slug": "hades", "title": "Hades", "created_at": now, "updated_at": now},
+        ).lastrowid
+        project_id = conn.execute(
+            text(
+                "INSERT INTO gamecut_projects "
+                "(game_id, name, slug, status, completed_at, created_at, updated_at) "
+                "VALUES (:game_id, :name, :slug, :status, :completed_at, :created_at, :updated_at)"
+            ),
+            {
+                "game_id": game_id,
+                "name": "Escape Attempt",
+                "slug": "escape-attempt",
+                "status": "completed",
+                "completed_at": now,
+                "created_at": now,
+                "updated_at": now,
+            },
+        ).lastrowid
+        conn.execute(
+            text(
+                "INSERT INTO gamecut_deliverables "
+                "(project_id, title, deliverable_type, aspect_ratio, lifecycle, review_done, platform, sort_order, created_at, updated_at) "
+                "VALUES (:project_id, :title, :deliverable_type, :aspect_ratio, :lifecycle, :review_done, :platform, :sort_order, :created_at, :updated_at)"
+            ),
+            {
+                "project_id": project_id,
+                "title": "Run Cut",
+                "deliverable_type": "full_video",
+                "aspect_ratio": "16:9",
+                "lifecycle": "planned",
+                "review_done": False,
+                "platform": "youtube",
+                "sort_order": 0,
+                "created_at": now,
+                "updated_at": now,
+            },
+        )
+    engine.dispose()
+
+    command.downgrade(cfg, "-1")
+    engine = create_engine(test_settings.effective_database_url, future=True)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == (
+            "0012_game_catalogue_images"
+        )
+        columns = {col["name"] for col in inspect(engine).get_columns("gamecut_projects")}
+        assert "completed_at" not in columns
+        row = conn.execute(
+            text("SELECT name, slug, status FROM gamecut_projects WHERE id = :id"),
+            {"id": project_id},
+        ).mappings().one()
+        assert dict(row) == {
+            "name": "Escape Attempt",
+            "slug": "escape-attempt",
+            "status": "completed",
+        }
+        deliv_count = conn.execute(
+            text("SELECT COUNT(*) FROM gamecut_deliverables WHERE project_id = :id"),
+            {"id": project_id},
+        ).scalar()
+        assert deliv_count == 1
+    _assert_sqlite_healthy(engine)
+    engine.dispose()
+
+    command.upgrade(cfg, "head")
+    engine = create_engine(test_settings.effective_database_url, future=True)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == (
+            "0013_project_completed_at_and_on_hold"
+        )
+        columns = {col["name"] for col in inspect(engine).get_columns("gamecut_projects")}
+        assert "completed_at" in columns
+        row = conn.execute(
+            text("SELECT name, slug, status, completed_at FROM gamecut_projects WHERE id = :id"),
+            {"id": project_id},
+        ).mappings().one()
+        assert row["name"] == "Escape Attempt"
+        assert row["slug"] == "escape-attempt"
+        assert row["status"] == "completed"
+        assert row["completed_at"] is None
+    _assert_sqlite_healthy(engine)
+    engine.dispose()
+
+
+def test_migration_0013_downgrade_refuses_on_hold_projects(
+    test_settings: Settings,
+) -> None:
+    cfg = make_alembic_config(test_settings.effective_database_url)
+    command.upgrade(cfg, "head")
+
+    engine = create_engine(test_settings.effective_database_url, future=True)
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(sep=" ")
+    with engine.begin() as conn:
+        game_id = conn.execute(
+            text(
+                "INSERT INTO gamecut_games (slug, title, created_at, updated_at) "
+                "VALUES (:slug, :title, :created_at, :updated_at)"
+            ),
+            {"slug": "silksong", "title": "Silksong", "created_at": now, "updated_at": now},
+        ).lastrowid
+        project_id = conn.execute(
+            text(
+                "INSERT INTO gamecut_projects "
+                "(game_id, name, slug, status, created_at, updated_at) "
+                "VALUES (:game_id, :name, :slug, :status, :created_at, :updated_at)"
+            ),
+            {
+                "game_id": game_id,
+                "name": "Paused Series",
+                "slug": "paused-series",
+                "status": "on_hold",
+                "created_at": now,
+                "updated_at": now,
+            },
+        ).lastrowid
+        conn.execute(
+            text(
+                "INSERT INTO gamecut_deliverables "
+                "(project_id, title, deliverable_type, aspect_ratio, lifecycle, review_done, platform, sort_order, created_at, updated_at) "
+                "VALUES (:project_id, :title, :deliverable_type, :aspect_ratio, :lifecycle, :review_done, :platform, :sort_order, :created_at, :updated_at)"
+            ),
+            {
+                "project_id": project_id,
+                "title": "Episode 1",
+                "deliverable_type": "full_video",
+                "aspect_ratio": "16:9",
+                "lifecycle": "planned",
+                "review_done": False,
+                "platform": "youtube",
+                "sort_order": 0,
+                "created_at": now,
+                "updated_at": now,
+            },
+        )
+    engine.dispose()
+
+    with pytest.raises(RuntimeError, match="on_hold"):
+        command.downgrade(cfg, "-1")
+
+    engine = create_engine(test_settings.effective_database_url, future=True)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == (
+            "0013_project_completed_at_and_on_hold"
+        )
+        columns = {col["name"] for col in inspect(engine).get_columns("gamecut_projects")}
+        assert "completed_at" in columns
+        row = conn.execute(
+            text("SELECT name, slug, status FROM gamecut_projects WHERE id = :id"),
+            {"id": project_id},
+        ).mappings().one()
+        assert dict(row) == {
+            "name": "Paused Series",
+            "slug": "paused-series",
+            "status": "on_hold",
+        }
+        deliv_count = conn.execute(
+            text("SELECT COUNT(*) FROM gamecut_deliverables WHERE project_id = :id"),
+            {"id": project_id},
+        ).scalar()
+        assert deliv_count == 1
+    _assert_sqlite_healthy(engine)
     engine.dispose()

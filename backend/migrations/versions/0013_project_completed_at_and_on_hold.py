@@ -109,7 +109,27 @@ def upgrade() -> None:
     )
 
 
+def _assert_no_on_hold_projects() -> None:
+    """Abort downgrade if any project uses status='on_hold' so no data is altered or lost."""
+    bind = op.get_bind()
+    on_hold_count = int(
+        bind.execute(
+            sa.text("SELECT COUNT(*) FROM gamecut_projects WHERE status = :status"),
+            {"status": "on_hold"},
+        ).scalar_one()
+    )
+    if on_hold_count > 0:
+        noun = "project has" if on_hold_count == 1 else "projects have"
+        raise RuntimeError(
+            f"Cannot downgrade migration {revision}: {on_hold_count} {noun} status='on_hold', "
+            "which is not supported by revision 0012_game_catalogue_images. "
+            "Change those projects to a status supported by 0012 ('draft', 'active', "
+            "'in_review', or 'completed') and re-run the downgrade."
+        )
+
+
 def downgrade() -> None:
+    _assert_no_on_hold_projects()
     dialect = op.get_bind().dialect.name
     if dialect == "sqlite":
         _rebuild_sqlite_projects_table(
