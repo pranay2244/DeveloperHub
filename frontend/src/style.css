@@ -5100,20 +5100,53 @@ code {
 .dtp-time-inputs {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+}
+
+.dtp-time-field {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
 }
 
 .dtp-time-field select {
-  padding: 4px 8px;
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  height: 28px;
+  min-width: 56px;
+  padding: 0 24px 0 10px;
   background: var(--bg);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   color: var(--text);
   font-family: var(--font-mono);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 26px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.dtp-time-field select:hover:not(:disabled),
+.dtp-time-field select:focus-visible {
+  border-color: var(--accent-border);
+  background: var(--surface);
+}
+
+.dtp-time-chevron {
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--text-muted);
 }
 
 .dtp-time-sep {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
   color: var(--text-muted);
   font-family: var(--font-mono);
 }

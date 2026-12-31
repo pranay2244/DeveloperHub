@@ -186,3 +186,17 @@ test('Sidebar renames Review History to History and keeps review-history route i
   assert.match(source, /view:\s*'review-history',\s*label:\s*'History'/)
   assert.equal(source.includes("label: 'Review History'"), false)
 })
+
+test('DateTimePicker renders consistent centered chevrons for Hour and Minute selects', () => {
+  const pickerSource = readFileSync(resolve(process.cwd(), 'src/components/ui/DateTimePicker.tsx'), 'utf8')
+  const cssSource = readFileSync(resolve(process.cwd(), 'src/style.css'), 'utf8')
+
+  const chevronMatches = pickerSource.match(/className="dtp-time-chevron"/g) ?? []
+  assert.equal(chevronMatches.length, 2)
+  assert.match(cssSource, /\.dtp-time-field\s*\{[^}]*position:\s*relative;[^}]*display:\s*inline-flex;/s)
+  assert.match(cssSource, /\.dtp-time-field select\s*\{[^}]*appearance:\s*none;/s)
+  assert.match(
+    cssSource,
+    /\.dtp-time-chevron\s*\{[^}]*position:\s*absolute;[^}]*top:\s*50%;[^}]*transform:\s*translateY\(-50%\);[^}]*pointer-events:\s*none;/s,
+  )
+})

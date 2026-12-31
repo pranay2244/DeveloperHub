@@ -499,3 +499,142 @@ def test_migration_0012_preserves_existing_games_and_references(
             assert proj_count == 1
     finally:
         upgraded_engine.dispose()
+
+
+def _encode_test_image(mode: str, size: tuple[int, int], fmt: str, color: object) -> bytes:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    img = Image.new(mode, size, color)
+    img.save(buf, format=fmt)
+    return buf.getvalue()
+
+
+def _make_mode_i_int32_min_tiff_bytes() -> bytes:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    img = Image.new("I", (1, 1))
+    img.putpixel((0, 0), -2147483648)  # INT32_MIN (CVE-2026-137940 crafted TIFF shape)
+    img.save(buf, format="TIFF")
+    return buf.getvalue()
+
+
+def test_game_image_rejects_tiff_and_preserves_formats_alpha_and_safety_limits(
+    client: TestClient,
+    test_settings: Settings,
+) -> None:
+    from PIL import Image
+
+    game = client.post(
+        "/api/gamecut/games",
+        json={"title": "Security Checks", "slug": "security-checks"},
+    ).json()
+    game_id = game["id"]
+
+    tiff_int32_min = _make_mode_i_int32_min_tiff_bytes()
+    tiff_le_header = b"II*\x00\x08\x00\x00\x00" + b"\x00" * 32
+    tiff_be_header = b"MM\x00*\x00\x00\x00\x08" + b"\x00" * 32
+    bmp_bytes = _encode_test_image("RGB", (2, 2), "BMP", (10, 20, 30))
+
+    # TIFF and unsupported formats must be rejected BEFORE optimize_image_bytes runs.
+    with patch.object(
+        game_image_service,
+        "optimize_image_bytes",
+        wraps=game_image_service.optimize_image_bytes,
+    ) as spy_optimize:
+        # Local upload: .tiff / .tif extension and spoofed .png with TIFF bytes.
+        for filename, payload, mime in (
+            ("craft.tiff", tiff_int32_min, "image/tiff"),
+            ("craft.tif", tiff_le_header, "image/tiff"),
+            ("spoofed.png", tiff_int32_min, "image/png"),
+            ("spoofed-be.png", tiff_be_header, "image/png"),
+            ("bitmap.bmp", bmp_bytes, "image/bmp"),
+            ("spoofed-bmp.jpg", bmp_bytes, "image/jpeg"),
+            ("notes.png", b"plain text pretending to be png", "image/png"),
+        ):
+            resp = client.post(
+                f"/api/gamecut/games/{game_id}/image",
+                files={"file": (filename, payload, mime)},
+            )
+            assert resp.status_code == 415, f"Expected 415 for {filename}, got {resp.status_code}"
+
+        # Remote ingest: image/tiff content-type and spoofed image/png carrying TIFF bytes.
+        for url, payload, mime in (
+            ("https://cdn.example.com/craft.tiff", tiff_int32_min, "image/tiff"),
+            ("https://cdn.example.com/spoof.png", tiff_int32_min, "image/png"),
+            ("https://cdn.example.com/spoof-be.png", tiff_be_header, "image/png"),
+            ("https://cdn.example.com/bitmap.bmp", bmp_bytes, "image/bmp"),
+            ("https://cdn.example.com/spoof-bmp.png", bmp_bytes, "image/png"),
+        ):
+            with pytest.raises(UnsupportedMediaTypeError):
+                game_image_service.ingest_remote_game_image(
+                    test_settings,
+                    url,
+                    fetcher=_make_static_fetcher(payload, content_type=mime),
+                    resolver=_public_resolver,
+                )
+
+        assert spy_optimize.call_count == 0
+
+    # Valid JPEG, PNG, WebP, and GIF ingestion must continue working and output WebP.
+    valid_samples = (
+        ("cover.jpg", VALID_JPEG_BYTES, "image/jpeg"),
+        ("cover.png", VALID_PNG_BYTES, "image/png"),
+        ("cover.webp", _encode_test_image("RGB", (4, 4), "WEBP", (80, 120, 200)), "image/webp"),
+        ("cover.gif", _encode_test_image("RGB", (4, 4), "GIF", (200, 120, 80)), "image/gif"),
+    )
+    for filename, payload, mime in valid_samples:
+        resp = client.post(
+            f"/api/gamecut/games/{game_id}/image",
+            files={"file": (filename, payload, mime)},
+        )
+        assert resp.status_code == 200, f"Expected 200 for {filename}, got {resp.status_code}"
+        key = resp.json()["image_asset_key"]
+        assert key is not None and key.endswith(".webp")
+        served = client.get(f"/api/gamecut/games/{game_id}/image?v={key}")
+        assert served.status_code == 200
+        assert served.headers["content-type"] == "image/webp"
+
+    # WebP encoding must preserve alpha transparency for RGBA PNG input.
+    alpha_img = Image.new("RGBA", (2, 1), (0, 0, 0, 0))
+    alpha_img.putpixel((1, 0), (255, 64, 32, 255))
+    alpha_buf = io.BytesIO()
+    alpha_img.save(alpha_buf, format="PNG")
+    out_bytes, out_ext, out_mime = game_image_service.optimize_image_bytes(
+        alpha_buf.getvalue(),
+        test_settings,
+        detected_format="png",
+    )
+    assert out_ext == ".webp"
+    assert out_mime == "image/webp"
+    with Image.open(io.BytesIO(out_bytes), formats=["WEBP"]) as decoded:
+        assert decoded.mode == "RGBA"
+        assert decoded.getpixel((0, 0))[3] == 0
+        assert decoded.getpixel((1, 0))[3] == 255
+
+    # Pixel-count limit, single-side limit, and decompression-bomb protections remain active.
+    tiny_pixel_settings = test_settings.model_copy(update={"game_image_max_source_pixels": 4})
+    too_many_pixels = _encode_test_image("RGB", (3, 3), "PNG", (10, 20, 30))
+    with pytest.raises(UnsupportedMediaTypeError):
+        game_image_service.optimize_image_bytes(
+            too_many_pixels,
+            tiny_pixel_settings,
+            detected_format="png",
+        )
+
+    with patch.object(game_image_service, "_MAX_IMAGE_SINGLE_SIDE", 2):
+        with pytest.raises(UnsupportedMediaTypeError):
+            game_image_service.optimize_image_bytes(
+                too_many_pixels,
+                test_settings,
+                detected_format="png",
+            )
+
+    with patch.object(Image, "open", side_effect=Image.DecompressionBombError("bomb")):
+        with pytest.raises(UnsupportedMediaTypeError):
+            game_image_service.optimize_image_bytes(
+                VALID_PNG_BYTES,
+                test_settings,
+                detected_format="png",
+            )
