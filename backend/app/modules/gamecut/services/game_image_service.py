@@ -416,7 +416,10 @@ def optimize_image_bytes(
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(raw_bytes)) as img:
+            with Image.open(
+                io.BytesIO(raw_bytes),
+                formats=[detected_format.upper()],
+            ) as img:
                 width, height = img.size
                 if width <= 0 or height <= 0:
                     raise UnsupportedMediaTypeError("Image dimensions are invalid.")
