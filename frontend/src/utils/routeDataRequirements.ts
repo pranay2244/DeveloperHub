@@ -29,6 +29,7 @@ const CODEACADEMY_RESOURCES: ReadonlyArray<WorkspaceResource> = ['topics', 'cont
 
 const GAMECUT_GAMES_RESOURCES: ReadonlyArray<WorkspaceResource> = ['games']
 const GAMECUT_RECORDINGS_RESOURCES: ReadonlyArray<WorkspaceResource> = ['recordings', 'games']
+const GAMECUT_PROJECTS_RESOURCES: ReadonlyArray<WorkspaceResource> = ['games', 'projects']
 const GAMECUT_CORE_RESOURCES: ReadonlyArray<WorkspaceResource> = [
   'games',
   'projects',
@@ -55,6 +56,7 @@ export function getRouteResources(route: RouteState): ReadonlySet<WorkspaceResou
     case 'recordings':
       return new Set(GAMECUT_RECORDINGS_RESOURCES)
     case 'projects':
+      return new Set(GAMECUT_PROJECTS_RESOURCES)
     case 'dashboard':
     case 'vision-review':
       return new Set(GAMECUT_CORE_RESOURCES)

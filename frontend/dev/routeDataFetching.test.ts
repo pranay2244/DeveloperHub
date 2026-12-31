@@ -47,7 +47,7 @@ test('getRouteResources maps each page strictly to its required resources', () =
   assert.deepEqual([...recordings].sort(), ['games', 'recordings'])
 
   const projects = getRouteResources({ section: 'service', service: 'gamecut', view: 'projects' })
-  assert.deepEqual([...projects].sort(), ['games', 'projects', 'recordings'])
+  assert.deepEqual([...projects].sort(), ['games', 'projects'])
 
   const reviewHistory = getRouteResources({
     section: 'service',
@@ -183,6 +183,14 @@ test('global refresh control refreshes health and active page only', async () =>
     { force: true, includeHealth: true },
   )
   assert.deepEqual(calls.sort(), ['content', 'health'])
+  calls.length = 0
+
+  // On Projects page, global refresh hits only health + games + projects (never recordings).
+  await coordinator.ensureRoute(
+    { section: 'service', service: 'gamecut', view: 'projects' },
+    { force: true, includeHealth: true },
+  )
+  assert.deepEqual(calls.sort(), ['games', 'health', 'projects'])
 })
 
 test('repeated renders and concurrent ensureRoute calls do not produce duplicate requests', async () => {

@@ -141,9 +141,158 @@ export interface ProductionJobUpdateInput {
 export const PROJECT_STATUS_LABELS: Record<GameCutProjectStatus, string> = {
   draft: 'Draft',
   active: 'Active',
+  on_hold: 'On hold',
   in_review: 'In review',
   completed: 'Completed',
   archived: 'Archived',
+}
+
+/** User-selectable lifecycle options in the Project UI (never exposes Archived). */
+export const PROJECT_STATUS_OPTIONS: readonly GameCutProjectStatus[] = [
+  'draft',
+  'active',
+  'on_hold',
+  'completed',
+]
+
+export const PROJECT_STATUS_DESCRIPTIONS: Record<GameCutProjectStatus, string> = {
+  draft: 'Early planning — not actively in production yet.',
+  active: 'Work is currently underway across recordings and deliverables.',
+  on_hold: 'Paused temporarily until you are ready to resume.',
+  in_review: 'Submitted for review before final completion.',
+  completed: 'Finished manually. Moves this project to History and can be reopened anytime.',
+  archived: 'Legacy status preserved for existing records.',
+}
+
+export const PROJECT_SLUG_PATTERN = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/
+
+export function slugifyProjectName(name: string): string {
+  return name
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 200)
+    .replace(/-+$/g, '')
+}
+
+export function validateProjectSlug(raw: string): string | null {
+  const cleaned = raw.trim()
+  if (!cleaned) return null
+  if (cleaned.length > 200) return 'Slug must be 200 characters or fewer.'
+  if (!PROJECT_SLUG_PATTERN.test(cleaned)) {
+    return 'Use lowercase letters, numbers, hyphens, or underscores only (no spaces or slashes).'
+  }
+  return null
+}
+
+export function sortCompletedProjects(projects: readonly Project[]): Project[] {
+  return [...projects].sort((a, b) => {
+    const timeA = a.completed_at ? Date.parse(a.completed_at) : 0
+    const timeB = b.completed_at ? Date.parse(b.completed_at) : 0
+    const validA = Number.isFinite(timeA) ? timeA : 0
+    const validB = Number.isFinite(timeB) ? timeB : 0
+    if (validB !== validA) return validB - validA
+    return b.id - a.id
+  })
+}
+
+export function filterHistoryProjects(projects: readonly Project[], rawQuery: string): Project[] {
+  const query = rawQuery.trim().toLowerCase()
+  if (!query) return [...projects]
+  return projects.filter((project) => {
+    const haystack = [
+      project.name,
+      project.game_title ?? '',
+      project.slug ?? '',
+      project.description ?? '',
+      `#${project.id}`,
+    ]
+      .join(' ')
+      .toLowerCase()
+    return haystack.includes(query)
+  })
+}
+
+export interface SearchableReviewHistoryItem {
+  id: number
+  name: string
+  instructions?: string | null
+  review_status?: string | null
+  deliverable_id?: number | null
+  recording_id?: number | null
+  project_id?: number | null
+}
+
+export function filterHistoryReviews<T extends SearchableReviewHistoryItem>(
+  reviews: readonly T[],
+  rawQuery: string,
+): T[] {
+  const query = rawQuery.trim().toLowerCase()
+  if (!query) return [...reviews]
+  return reviews.filter((review) => {
+    const haystack = [
+      review.name,
+      review.instructions ?? '',
+      review.review_status ?? '',
+      `#${review.id}`,
+      review.deliverable_id ? `deliverable ${review.deliverable_id}` : '',
+      review.recording_id ? `recording ${review.recording_id}` : '',
+      review.project_id ? `project ${review.project_id}` : '',
+    ]
+      .join(' ')
+      .toLowerCase()
+    return haystack.includes(query)
+  })
+}
+
+export interface LocalDateTimeParts {
+  year: number
+  month: number // 0-indexed (0..11)
+  day: number // 1..31
+  hour: number // 0..23
+  minute: number // 0..59
+}
+
+export function formatLocalDateTimeParts(iso: string | null | undefined): LocalDateTimeParts | null {
+  if (!iso) return null
+  const date = new Date(iso)
+  if (!Number.isFinite(date.getTime())) return null
+  return {
+    year: date.getFullYear(),
+    month: date.getMonth(),
+    day: date.getDate(),
+    hour: date.getHours(),
+    minute: date.getMinutes(),
+  }
+}
+
+export function buildIsoFromLocalDateTime(parts: LocalDateTimeParts): string | null {
+  const date = new Date(parts.year, parts.month, parts.day, parts.hour, parts.minute, 0, 0)
+  if (!Number.isFinite(date.getTime())) return null
+  return date.toISOString()
+}
+
+export function getLocalTimezoneLabel(date: Date = new Date()): string {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    const shortPart = new Intl.DateTimeFormat(undefined, { timeZoneName: 'shortOffset' })
+      .formatToParts(date)
+      .find((part) => part.type === 'timeZoneName')?.value
+    if (zone && shortPart) return `${zone} (${shortPart})`
+    if (zone) return zone
+    if (shortPart) return shortPart
+  } catch {
+    // Fallback below.
+  }
+  const offsetMin = -date.getTimezoneOffset()
+  const sign = offsetMin >= 0 ? '+' : '-'
+  const absMin = Math.abs(offsetMin)
+  const hh = String(Math.floor(absMin / 60)).padStart(2, '0')
+  const mm = String(absMin % 60).padStart(2, '0')
+  return `UTC${sign}${hh}:${mm}`
 }
 
 export const CORE_DELIVERABLE_TYPE_LABELS: Record<GameCutDeliverableType, string> = {
@@ -291,6 +440,7 @@ export function adaptProject(
     editing_preferences: backend.editing_preferences,
     status: backend.status,
     target_publish_at: backend.target_publish_at,
+    completed_at: backend.completed_at ?? null,
     recordings,
     deliverables,
     created_at: backend.created_at,
@@ -800,21 +950,21 @@ export function normalizeSafeHttpImageUrl(raw: string | null | undefined): strin
 }
 
 export function resolveGameImageUrl(game: BackendGame): string | null {
-  const hasManaged = Boolean(game.image_asset_key)
-  if (hasManaged) {
+  const assetKey = typeof game.image_asset_key === 'string' ? game.image_asset_key.trim() : ''
+  if (assetKey) {
     const fallbackBase = `/api/gamecut/games/${game.id}/image`
     const base =
       typeof game.resolved_image_url === 'string' &&
       SAFE_GAME_IMAGE_API_PATH_RE.test(game.resolved_image_url)
         ? game.resolved_image_url.split('?', 1)[0]
         : fallbackBase
-    const version = encodeURIComponent(game.image_asset_key ?? game.updated_at ?? '')
-    return version ? `${base}?v=${version}` : base
+    return `${base}?v=${encodeURIComponent(assetKey)}`
   }
-  const candidate = (game.resolved_image_url ?? game.image_url ?? '').trim()
-  if (!candidate) return null
-  if (SAFE_GAME_IMAGE_API_PATH_RE.test(candidate)) return candidate
-  return normalizeSafeHttpImageUrl(candidate)
+  const candidate = typeof game.resolved_image_url === 'string' ? game.resolved_image_url.trim() : ''
+  if (candidate && SAFE_GAME_IMAGE_API_PATH_RE.test(candidate)) {
+    return candidate
+  }
+  return null
 }
 
 export function parseDefaultTagsInput(raw: string): string[] | null {
@@ -848,17 +998,18 @@ function normalizeOptionalReleaseYear(raw: number | string | null | undefined): 
 }
 
 export function adaptGame(raw: BackendGame): BackendGame {
-  const imageUrl = typeof raw.image_url === 'string' ? raw.image_url.trim() || null : null
   const imageAssetKey =
     typeof raw.image_asset_key === 'string' ? raw.image_asset_key.trim() || null : null
+  const candidateResolved =
+    typeof raw.resolved_image_url === 'string' ? raw.resolved_image_url.trim() : ''
   const resolved = imageAssetKey
-    ? `/api/gamecut/games/${raw.id}/image`
-    : typeof raw.resolved_image_url === 'string' && raw.resolved_image_url.trim()
-      ? raw.resolved_image_url.trim()
-      : imageUrl
+    ? `/api/gamecut/games/${raw.id}/image?v=${encodeURIComponent(imageAssetKey)}`
+    : SAFE_GAME_IMAGE_API_PATH_RE.test(candidateResolved)
+      ? candidateResolved
+      : null
   return {
     ...raw,
-    image_url: imageUrl,
+    image_url: null,
     image_asset_key: imageAssetKey,
     resolved_image_url: resolved,
   }

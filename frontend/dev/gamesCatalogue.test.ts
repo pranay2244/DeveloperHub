@@ -203,6 +203,27 @@ test('slugifyGameTitle, validateGameSlug, image URL/file validators, and tag hel
     }),
     null,
   )
+
+  // Frontend never renders external image URLs directly, even on legacy unmigrated payloads.
+  assert.equal(
+    resolveGameImageUrl({
+      id: 10,
+      slug: 'legacy-external',
+      title: 'Legacy External',
+      platform: null,
+      genre: null,
+      developer: null,
+      release_year: null,
+      description: null,
+      default_tags: null,
+      image_url: 'https://cdn.example.com/legacy.jpg',
+      image_asset_key: null,
+      resolved_image_url: 'https://cdn.example.com/legacy.jpg',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    }),
+    null,
+  )
 })
 
 test('mock Games API supports create, duplicate slug conflict, edit preserving image, image upload/replace/remove, and project linking', async () => {
@@ -214,7 +235,7 @@ test('mock Games API supports create, duplicate slug conflict, edit preserving i
   assert.equal(listResp.json().items.length, 1)
   assert.equal(listResp.json().items[0].image_url, null)
 
-  // Create game with external image URL.
+  // Create game with external image URL -> ingested into managed storage, raw URL hidden.
   const createResp = await invokeMock(handler, 'POST', '/api/gamecut/games', {
     json: {
       title: 'Elden Ring',
@@ -230,8 +251,33 @@ test('mock Games API supports create, duplicate slug conflict, edit preserving i
   })
   assert.equal(createResp.statusCode, 201)
   const game = createResp.json()
-  assert.equal(game.image_url, 'https://cdn.example.com/elden.jpg')
-  assert.equal(game.resolved_image_url, 'https://cdn.example.com/elden.jpg')
+  assert.equal(game.image_url, null)
+  assert.match(game.image_asset_key, /^[a-f0-9]{32}\.webp$/)
+  assert.equal(game.resolved_image_url, `/api/gamecut/games/${game.id}/image?v=${game.image_asset_key}`)
+
+  // Managed image endpoint serves WebP with ETag, immutable cache control, and 304 support.
+  const managedImg = await invokeMock(
+    handler,
+    'GET',
+    `/api/gamecut/games/${game.id}/image?v=${game.image_asset_key}`,
+  )
+  assert.equal(managedImg.statusCode, 200)
+  assert.equal(managedImg.headers['content-type'], 'image/webp')
+  assert.equal(managedImg.headers['x-content-type-options'], 'nosniff')
+  assert.equal(managedImg.headers['etag'], `"${game.image_asset_key}"`)
+  assert.equal(managedImg.headers['cache-control'], 'public, max-age=31536000, immutable')
+
+  const managedNotMod = await invokeMock(
+    handler,
+    'GET',
+    `/api/gamecut/games/${game.id}/image?v=${game.image_asset_key}`,
+    { headers: { 'if-none-match': `"${game.image_asset_key}"` } },
+  )
+  assert.equal(managedNotMod.statusCode, 304)
+
+  const unversionedImg = await invokeMock(handler, 'GET', `/api/gamecut/games/${game.id}/image`)
+  assert.equal(unversionedImg.statusCode, 200)
+  assert.equal(unversionedImg.headers['cache-control'], 'public, max-age=300, must-revalidate')
 
   // Duplicate slug returns 409 without overwriting existing record.
   const dupResp = await invokeMock(handler, 'POST', '/api/gamecut/games', {
@@ -241,7 +287,7 @@ test('mock Games API supports create, duplicate slug conflict, edit preserving i
   const refetch = await invokeMock(handler, 'GET', `/api/gamecut/games/${game.id}`)
   assert.equal(refetch.json().title, 'Elden Ring')
 
-  // Reject unsafe slug & non-http URL.
+  // Reject unsafe slug, non-http URL, and private/local hosts.
   const badSlug = await invokeMock(handler, 'POST', '/api/gamecut/games', {
     json: { title: 'Bad', slug: '../evil' },
   })
@@ -250,14 +296,20 @@ test('mock Games API supports create, duplicate slug conflict, edit preserving i
     json: { title: 'Bad', slug: 'bad-url', image_url: 'javascript:alert(1)' },
   })
   assert.equal(badUrl.statusCode, 422)
+  const privateUrl = await invokeMock(handler, 'POST', '/api/gamecut/games', {
+    json: { title: 'Local', slug: 'local-url', image_url: 'http://127.0.0.1/secret.png' },
+  })
+  assert.equal(privateUrl.statusCode, 422)
 
-  // Editing unrelated metadata preserves external image URL.
+  // Editing unrelated metadata preserves managed image asset.
   const patchMeta = await invokeMock(handler, 'PATCH', `/api/gamecut/games/${game.id}`, {
     json: { description: 'Updated description.' },
   })
   assert.equal(patchMeta.statusCode, 200)
   assert.equal(patchMeta.json().description, 'Updated description.')
-  assert.equal(patchMeta.json().image_url, 'https://cdn.example.com/elden.jpg')
+  assert.equal(patchMeta.json().image_url, null)
+  assert.equal(patchMeta.json().image_asset_key, game.image_asset_key)
+  assert.equal(patchMeta.json().resolved_image_url, game.resolved_image_url)
 
   // Reject invalid image uploads (SVG, spoofed content, empty).
   const badSvg = buildMultipart('cover.svg', 'image/svg+xml', new TextEncoder().encode('<svg/>'))
@@ -295,7 +347,10 @@ test('mock Games API supports create, duplicate slug conflict, edit preserving i
   const uploaded = uploadResp.json()
   assert.match(uploaded.image_asset_key, /^[a-f0-9]{32}\.png$/)
   assert.equal(uploaded.image_url, null)
-  assert.equal(uploaded.resolved_image_url, `/api/gamecut/games/${game.id}/image`)
+  assert.equal(
+    uploaded.resolved_image_url,
+    `/api/gamecut/games/${game.id}/image?v=${uploaded.image_asset_key}`,
+  )
 
   // Served image returns exact PNG bytes and nosniff header.
   const served = await invokeMock(handler, 'GET', `/api/gamecut/games/${game.id}/image`)

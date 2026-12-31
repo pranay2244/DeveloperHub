@@ -101,7 +101,7 @@ ALL_EXPECTED_TABLES: set[str] = (
     | EXPECTED_YOUTUBE_UPLOAD_TABLES
     | EXPECTED_SETTINGS_TABLES
 )
-CURRENT_MIGRATION_HEAD = "0012_game_catalogue_images"
+CURRENT_MIGRATION_HEAD = "0013_project_completed_at_and_on_hold"
 
 
 def test_all_codeacademy_tables_registered_on_shared_base() -> None:

@@ -13,7 +13,9 @@ import {
   Unlink,
 } from 'lucide-react'
 import { PageHeader } from '../../components/layout/PageHeader'
-import { CustomSelect } from '../../components/ui/SelectControls'
+import { DateTimePicker } from '../../components/ui/DateTimePicker'
+import { CustomSelect, SearchableSelect } from '../../components/ui/SelectControls'
+import { buildGameSelectOptions } from '../../components/ui/selectUtils'
 import { EmptyState, Modal, Panel } from '../../components/ui/UiPrimitives'
 import {
   CORE_DELIVERABLE_TYPE_LABELS,
@@ -21,9 +23,13 @@ import {
   JOB_STATUS_LABELS,
   JOB_TYPE_LABELS,
   PRODUCTION_STATUS_LABELS,
+  PROJECT_STATUS_DESCRIPTIONS,
   PROJECT_STATUS_LABELS,
+  PROJECT_STATUS_OPTIONS,
   getCoreLifecycleTone,
   getProductionStatusTone,
+  slugifyProjectName,
+  validateProjectSlug,
 } from '../../services/gameCutAdapter'
 import { gameCutApi } from '../../services/gameCutApi'
 import { DeliverableHistoryModal } from './DeliverableHistoryModal'
@@ -58,21 +64,6 @@ function formatDateTime(iso?: string | null): string {
   if (!iso) return '—'
   const parsed = new Date(iso)
   return Number.isNaN(parsed.getTime()) ? iso : parsed.toLocaleString()
-}
-
-function toDatetimeLocalValue(iso?: string | null): string {
-  if (!iso) return ''
-  const parsed = new Date(iso)
-  if (Number.isNaN(parsed.getTime())) return ''
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`
-}
-
-function fromDatetimeLocalValue(value: string): string | null {
-  const trimmed = value.trim()
-  if (!trimmed) return null
-  const parsed = new Date(trimmed)
-  return Number.isNaN(parsed.getTime()) ? trimmed : parsed.toISOString()
 }
 
 export function RecordingDetailModal({
@@ -275,6 +266,8 @@ export function ProjectFormModal({
   project,
   games,
   recordings,
+  recordingsLoaded = true,
+  onEnsureRecordings,
   gameTitleById,
   onOpenGames,
   onClose,
@@ -283,6 +276,8 @@ export function ProjectFormModal({
   project: Project | null
   games: BackendGame[]
   recordings: Recording[]
+  recordingsLoaded?: boolean
+  onEnsureRecordings?: () => Promise<void>
   gameTitleById: ReadonlyMap<number, string>
   onOpenGames?: () => void
   onClose: () => void
@@ -293,16 +288,49 @@ export function ProjectFormModal({
     project?.game_id !== null && project?.game_id !== undefined ? String(project.game_id) : '',
   )
   const [slug, setSlug] = useState(project?.slug ?? '')
+  const [slugTouched, setSlugTouched] = useState(Boolean(project))
   const [status, setStatus] = useState<GameCutProjectStatus>(project?.status ?? 'draft')
-  const [targetPublishAt, setTargetPublishAt] = useState(
-    toDatetimeLocalValue(project?.target_publish_at),
+  const [targetPublishAt, setTargetPublishAt] = useState<string | null>(
+    project?.target_publish_at ?? null,
   )
   const [description, setDescription] = useState(project?.description ?? '')
   const [creativeDirection, setCreativeDirection] = useState(project?.creative_direction ?? '')
   const [editingPreferences, setEditingPreferences] = useState(project?.editing_preferences ?? '')
   const [selectedRecIds, setSelectedRecIds] = useState<number[]>([])
+  const [loadingRecs, setLoadingRecs] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+
+  const gameOptions = useMemo(() => buildGameSelectOptions(games), [games])
+
+  const statusOptions = useMemo(() => {
+    const allowed: GameCutProjectStatus[] = [...PROJECT_STATUS_OPTIONS]
+    // Preserve an existing record's legacy/internal status (e.g. in_review) when editing,
+    // without exposing Archived as a selectable option for new or active workflows.
+    if (project?.status && project.status !== 'archived' && !allowed.includes(project.status)) {
+      allowed.splice(2, 0, project.status)
+    }
+    return allowed.map((key) => ({ value: key, label: PROJECT_STATUS_LABELS[key] }))
+  }, [project?.status])
+
+  const handleNameChange = (nextName: string) => {
+    setName(nextName)
+    if (!project && !slugTouched) {
+      setSlug(slugifyProjectName(nextName))
+    }
+  }
+
+  const handleLoadRecordings = async () => {
+    if (!onEnsureRecordings || loadingRecs) return
+    setLoadingRecs(true)
+    try {
+      await onEnsureRecordings()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoadingRecs(false)
+    }
+  }
 
   const toggleRecording = (id: number) => {
     setSelectedRecIds((prev) =>
@@ -312,15 +340,21 @@ export function ProjectFormModal({
 
   const handleSubmit = async () => {
     if (!name.trim()) return
+    const normalizedSlug = slug.trim()
+    const slugError = validateProjectSlug(normalizedSlug)
+    if (slugError) {
+      setError(slugError)
+      return
+    }
     setSubmitting(true)
     setError('')
     try {
       const payload = {
         name: name.trim(),
         game_id: gameId ? Number(gameId) : null,
-        slug: slug.trim() || null,
+        slug: normalizedSlug || null,
         status,
-        target_publish_at: fromDatetimeLocalValue(targetPublishAt),
+        target_publish_at: targetPublishAt,
         description: description.trim() || null,
         creative_direction: creativeDirection.trim() || null,
         editing_preferences: editingPreferences.trim() || null,
@@ -375,20 +409,23 @@ export function ProjectFormModal({
             <input
               value={name}
               placeholder="e.g. Boss Rush Breakdown"
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => handleNameChange(e.target.value)}
             />
           </label>
           <div className="form-field">
             <span>Game (optional)</span>
-            <CustomSelect
+            <SearchableSelect
               id="gc-project-game"
               ariaLabel="Select game"
               value={gameId}
               onChange={setGameId}
-              options={[
-                { value: '', label: 'None linked' },
-                ...games.map((g) => ({ value: String(g.id), label: g.title })),
-              ]}
+              options={gameOptions}
+              placeholder="None linked"
+              searchPlaceholder="Search games by title, platform, genre..."
+              emptyMessage="No games match your search."
+              noOptionsMessage="No games in catalogue yet."
+              allowClear
+              clearLabel="Clear linked game"
             />
             {games.length === 0 ? (
               <span className="gc-field-hint">
@@ -408,27 +445,22 @@ export function ProjectFormModal({
               ariaLabel="Select project status"
               value={status}
               onChange={(next) => setStatus(next as GameCutProjectStatus)}
-              options={(Object.keys(PROJECT_STATUS_LABELS) as GameCutProjectStatus[]).map(
-                (key) => ({ value: key, label: PROJECT_STATUS_LABELS[key] }),
-              )}
+              options={statusOptions}
+            />
+            <span className="gc-field-hint" id="gc-project-status-hint">
+              {PROJECT_STATUS_DESCRIPTIONS[status]}
+            </span>
+          </div>
+          <div className="form-field form-span-2">
+            <span>Target publish time (optional)</span>
+            <DateTimePicker
+              id="gc-project-target-publish"
+              ariaLabel="Target publish time"
+              value={targetPublishAt}
+              onChange={setTargetPublishAt}
+              placeholder="Choose publish date & time..."
             />
           </div>
-          <label className="form-field">
-            <span>Slug (optional)</span>
-            <input
-              value={slug}
-              placeholder="boss-rush-breakdown"
-              onChange={(e) => setSlug(e.target.value)}
-            />
-          </label>
-          <label className="form-field">
-            <span>Target publish time (optional)</span>
-            <input
-              type="datetime-local"
-              value={targetPublishAt}
-              onChange={(e) => setTargetPublishAt(e.target.value)}
-            />
-          </label>
         </div>
 
         <label className="form-field">
@@ -459,38 +491,78 @@ export function ProjectFormModal({
           </label>
         </div>
 
-        {!project && recordings.length > 0 ? (
-          <div className="form-field">
-            <span>Attach recordings ({selectedRecIds.length} selected, optional)</span>
-            <div className="gc-rec-picker gc-rec-picker-sm" role="group" aria-label="Attach recordings">
-              {recordings.map((rec) => {
-                const selected = selectedRecIds.includes(rec.id)
-                return (
-                  <button
-                    key={rec.id}
-                    type="button"
-                    role="checkbox"
-                    aria-checked={selected}
-                    className={`gc-rec-option${selected ? ' selected' : ''}`}
-                    onClick={() => toggleRecording(rec.id)}
-                  >
-                    <span className={`check-btn${selected ? ' checked' : ''}`} aria-hidden="true">
-                      {selected ? <Check size={11} /> : null}
-                    </span>
-                    <span className="gc-rec-option-main">
-                      <strong>{rec.filename}</strong>
-                      <small className="tabular">
-                        {rec.video?.width && rec.video?.height
-                          ? `${rec.video.width}×${rec.video.height}`
-                          : 'Resolution unknown'}{' '}
-                        · {rec.availability || 'unknown'}
-                      </small>
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
+        <details className="gc-advanced-details">
+          <summary className="gc-advanced-summary">
+            Advanced
+            {slug ? <span className="gc-advanced-preview mono">{slug}</span> : null}
+          </summary>
+          <div className="gc-advanced-body">
+            <label className="form-field">
+              <span>Slug (optional)</span>
+              <input
+                value={slug}
+                placeholder="boss-rush-breakdown"
+                onChange={(e) => {
+                  setSlugTouched(true)
+                  setSlug(e.target.value)
+                }}
+              />
+              <span className="gc-field-hint">
+                URL-safe identifier used by pipeline links. Auto-generated from the project name on
+                create; preserved when renaming.
+              </span>
+            </label>
           </div>
+        </details>
+
+        {!project ? (
+          recordings.length > 0 ? (
+            <div className="form-field">
+              <span>Attach recordings ({selectedRecIds.length} selected, optional)</span>
+              <div className="gc-rec-picker gc-rec-picker-sm" role="group" aria-label="Attach recordings">
+                {recordings.map((rec) => {
+                  const selected = selectedRecIds.includes(rec.id)
+                  return (
+                    <button
+                      key={rec.id}
+                      type="button"
+                      role="checkbox"
+                      aria-checked={selected}
+                      className={`gc-rec-option${selected ? ' selected' : ''}`}
+                      onClick={() => toggleRecording(rec.id)}
+                    >
+                      <span className={`check-btn${selected ? ' checked' : ''}`} aria-hidden="true">
+                        {selected ? <Check size={11} /> : null}
+                      </span>
+                      <span className="gc-rec-option-main">
+                        <strong>{rec.filename}</strong>
+                        <small className="tabular">
+                          {rec.video?.width && rec.video?.height
+                            ? `${rec.video.width}×${rec.video.height}`
+                            : 'Resolution unknown'}{' '}
+                          · {rec.availability || 'unknown'}
+                        </small>
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          ) : !recordingsLoaded && onEnsureRecordings ? (
+            <div className="gc-lazy-recordings">
+              <span className="gc-field-hint">
+                Recordings are loaded on demand to keep the Projects view fast.
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={loadingRecs}
+                onClick={() => void handleLoadRecordings()}
+              >
+                {loadingRecs ? 'Loading recordings...' : 'Load recordings to attach'}
+              </button>
+            </div>
+          ) : null
         ) : null}
 
         <div className="modal-actions">
@@ -515,6 +587,8 @@ export function ProjectFormModal({
 export function ProjectDetailModal({
   projectId,
   recordings,
+  recordingsLoaded = true,
+  onEnsureRecordings,
   gameTitleById,
   onEditProject,
   onDeleteProject,
@@ -525,6 +599,8 @@ export function ProjectDetailModal({
 }: {
   projectId: number
   recordings: Recording[]
+  recordingsLoaded?: boolean
+  onEnsureRecordings?: () => Promise<void>
   gameTitleById: ReadonlyMap<number, string>
   onEditProject: (project: Project) => void
   onDeleteProject: (project: Project) => void
@@ -542,6 +618,7 @@ export function ProjectDetailModal({
 
   const [attachRecId, setAttachRecId] = useState('')
   const [attachRole, setAttachRole] = useState<GameCutProjectRecordingRole>('primary')
+  const [loadingRecs, setLoadingRecs] = useState(false)
 
   const [deliverableFormOpen, setDeliverableFormOpen] = useState(false)
   const [editingDeliverable, setEditingDeliverable] = useState<BackendDeliverable | null>(null)
@@ -592,6 +669,41 @@ export function ProjectDetailModal({
     () => recordings.filter((rec) => !attachedIds.has(rec.id)),
     [recordings, attachedIds],
   )
+
+  const handleLoadRecordings = async () => {
+    if (!onEnsureRecordings || loadingRecs) return
+    setLoadingRecs(true)
+    setError('')
+    try {
+      await onEnsureRecordings()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoadingRecs(false)
+    }
+  }
+
+  const handleTransitionStatus = async (nextStatus: GameCutProjectStatus) => {
+    if (!project) return
+    setBusy(true)
+    setError('')
+    try {
+      const updated = await gameCutApi.updateProject(
+        project.id,
+        { status: nextStatus },
+        gameTitleById,
+      )
+      setProject(updated)
+      await onChanged()
+      if (nextStatus === 'completed' || nextStatus === 'active') {
+        onClose()
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const handleAttachRecording = async () => {
     if (!project || !attachRecId) return
@@ -837,6 +949,12 @@ export function ProjectDetailModal({
                 <span className="vr-subtle-label">Target publish</span>
                 <p className="tabular">{formatDateTime(project.target_publish_at)}</p>
               </div>
+              {project.status === 'completed' ? (
+                <div>
+                  <span className="vr-subtle-label">Completed</span>
+                  <p className="tabular">{formatDateTime(project.completed_at)}</p>
+                </div>
+              ) : null}
               <div>
                 <span className="vr-subtle-label">Description</span>
                 <p>{project.description || '—'}</p>
@@ -923,6 +1041,20 @@ export function ProjectDetailModal({
                       <Link2 size={12} /> Attach
                     </button>
                   </div>
+                </div>
+              ) : !recordingsLoaded && onEnsureRecordings ? (
+                <div className="gc-panel-pad gc-lazy-recordings">
+                  <span className="gc-field-hint">
+                    Load recordings catalogue to attach additional clips.
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={loadingRecs}
+                    onClick={() => void handleLoadRecordings()}
+                  >
+                    {loadingRecs ? 'Loading recordings...' : 'Attach recording'}
+                  </button>
                 </div>
               ) : null}
             </Panel>
@@ -1274,6 +1406,25 @@ export function ProjectDetailModal({
       <div className="modal-actions">
         {project ? (
           <>
+            {project.status === 'completed' ? (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={() => void handleTransitionStatus('active')}
+              >
+                <RotateCcw size={13} /> Reopen project
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={() => void handleTransitionStatus('completed')}
+              >
+                <Check size={13} /> Mark completed
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-secondary"

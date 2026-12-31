@@ -452,8 +452,9 @@ type MockCoreProject = {
   description: string | null
   creative_direction: string | null
   editing_preferences: string | null
-  status: 'draft' | 'active' | 'in_review' | 'completed' | 'archived'
+  status: 'draft' | 'active' | 'on_hold' | 'in_review' | 'completed' | 'archived'
   target_publish_at: string | null
+  completed_at: string | null
   created_at: string
   updated_at: string
 }
@@ -608,6 +609,26 @@ function validateMockGameSlug(raw: unknown): { value?: string; error?: string } 
   return { value: cleaned }
 }
 
+function isPrivateOrLocalMockHost(rawHost: string): boolean {
+  const lower = rawHost.trim().toLowerCase().replace(/\.$/, '')
+  if (!lower) return true
+  if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')) {
+    return true
+  }
+  if (lower === '::1' || lower === '[::1]') return true
+  const bare = lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower
+  const ipv4Match = bare.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1])
+    const b = Number(ipv4Match[2])
+    if (a === 0 || a === 10 || a === 127) return true
+    if (a === 169 && b === 254) return true
+    if (a === 192 && b === 168) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+  }
+  return false
+}
+
 function validateMockGameImageUrl(raw: unknown): { value: string | null; error?: string } {
   if (raw === null || raw === undefined) return { value: null }
   if (typeof raw !== 'string') return { value: null, error: 'Image URL must be a string.' }
@@ -617,11 +638,31 @@ function validateMockGameImageUrl(raw: unknown): { value: string | null; error?:
   if (/[\x00\r\n]/.test(cleaned)) {
     return { value: null, error: 'Image URL contains invalid control characters.' }
   }
-  if (!/^https?:\/\/[^\s/?#]+(?:[/?#][^\s]*)?$/i.test(cleaned)) {
+  const match = cleaned.match(/^https?:\/\/([^\s/?#]+)(?:[/?#][^\s]*)?$/i)
+  if (!match) {
     return { value: null, error: 'Image URL must be a valid http:// or https:// URL.' }
+  }
+  const authority = match[1]
+  if (authority.includes('@')) {
+    return { value: null, error: 'Image URL must not include embedded credentials.' }
+  }
+  const hostOnly = authority.startsWith('[')
+    ? authority.slice(0, authority.indexOf(']') + 1)
+    : authority.split(':', 1)[0]
+  if (isPrivateOrLocalMockHost(hostOnly)) {
+    return { value: null, error: 'Image URL host must be a public address.' }
   }
   return { value: cleaned }
 }
+
+// Minimal valid 1x1 WebP image used in mock mode when ingesting external image URLs.
+const MOCK_MANAGED_WEBP_BYTES = new Uint8Array([
+  0x52, 0x49, 0x46, 0x46, 0x1a, 0x00, 0x00, 0x00,
+  0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x4c,
+  0x0d, 0x00, 0x00, 0x00, 0x2f, 0x00, 0x00, 0x00,
+  0x10, 0x07, 0x10, 0x11, 0x11, 0x88, 0x88, 0xfe,
+  0x07, 0x00,
+])
 
 function detectMockImageFormat(bytes: Uint8Array): string | null {
   if (
@@ -670,10 +711,22 @@ function detectMockImageFormat(bytes: Uint8Array): string | null {
 function serializeMockGame(game: MockCoreGame): MockCoreGame {
   return {
     ...game,
+    image_url: null,
     resolved_image_url: game.image_asset_key
-      ? `/api/gamecut/games/${game.id}/image`
-      : game.image_url,
+      ? `/api/gamecut/games/${game.id}/image?v=${game.image_asset_key}`
+      : null,
   }
+}
+
+function mockIfNoneMatchMatches(headerValue: string | null | undefined, etag: string): boolean {
+  if (!headerValue) return false
+  const target = etag.trim()
+  return headerValue.split(',').some((part) => {
+    let token = part.trim()
+    if (token === '*') return true
+    if (token.startsWith('W/')) token = token.slice(2).trim()
+    return token === target
+  })
 }
 
 let nextMockGameImageSeq = 1
@@ -1397,6 +1450,7 @@ function createInitialMockStore() {
       editing_preferences: 'Trim menu pauses, preserve boss audio',
       status: 'active',
       target_publish_at: null,
+      completed_at: null,
       created_at: seedTimestamp,
       updated_at: seedTimestamp,
     },
@@ -2777,6 +2831,14 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
           if (imageUrlCheck.error) {
             return sendJson(res, 422, { code: 'validation_error', detail: imageUrlCheck.error })
           }
+          let ingestedAssetKey: string | null = null
+          if (imageUrlCheck.value) {
+            ingestedAssetKey = generateMockGameImageKey('.webp')
+            store.coreGameImages.set(ingestedAssetKey, {
+              bytes: MOCK_MANAGED_WEBP_BYTES,
+              mediaType: 'image/webp',
+            })
+          }
           const now = new Date().toISOString()
           const game: MockCoreGame = {
             id: nextCoreGameId++,
@@ -2793,9 +2855,11 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
             default_tags: Array.isArray(body.default_tags)
               ? body.default_tags.map((t) => String(t).trim()).filter(Boolean)
               : null,
-            image_url: imageUrlCheck.value,
-            image_asset_key: null,
-            resolved_image_url: imageUrlCheck.value,
+            image_url: null,
+            image_asset_key: ingestedAssetKey,
+            resolved_image_url: ingestedAssetKey
+              ? `/api/gamecut/games/${nextCoreGameId - 1}/image?v=${ingestedAssetKey}`
+              : null,
             created_at: now,
             updated_at: now,
           }
@@ -2812,17 +2876,29 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
 
         if (method === 'GET') {
           if (!game.image_asset_key) {
-            return sendJson(res, 404, { code: 'not_found', detail: `Game ${gameId} has no uploaded image.` })
+            return sendJson(res, 404, { code: 'not_found', detail: `Game ${gameId} has no managed image.` })
           }
           const stored = store.coreGameImages.get(game.image_asset_key)
           if (!stored) {
             return sendJson(res, 404, { code: 'not_found', detail: 'Game image file not found in storage.' })
           }
-          res.statusCode = 200
+          const etag = `"${game.image_asset_key}"`
+          const requestedVersion = getQueryParam(queryString, 'v')
+          const cacheControl =
+            requestedVersion === game.image_asset_key
+              ? 'public, max-age=31536000, immutable'
+              : 'public, max-age=300, must-revalidate'
           res.setHeader('X-DeveloperHub-Api-Mode', 'mock')
-          res.setHeader('Content-Type', stored.mediaType)
           res.setHeader('X-Content-Type-Options', 'nosniff')
-          res.setHeader('Cache-Control', 'public, max-age=300')
+          res.setHeader('ETag', etag)
+          res.setHeader('Cache-Control', cacheControl)
+          if (mockIfNoneMatchMatches(getHeaderValue(req, 'if-none-match'), etag)) {
+            res.statusCode = 304
+            res.end()
+            return
+          }
+          res.statusCode = 200
+          res.setHeader('Content-Type', stored.mediaType)
           res.end(stored.bytes)
           return
         }
@@ -2950,16 +3026,22 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
               return sendJson(res, 422, { code: 'validation_error', detail: 'release_year must be an integer between 1950 and 2100.' })
             }
           }
-          let nextImageUrl = game.image_url
+          let nextImageUrl: string | null = null
           let nextImageAssetKey = game.image_asset_key
           if ('image_url' in body) {
             const urlCheck = validateMockGameImageUrl(body.image_url)
             if (urlCheck.error) {
               return sendJson(res, 422, { code: 'validation_error', detail: urlCheck.error })
             }
-            nextImageUrl = urlCheck.value
-            if (nextImageUrl !== null) {
-              nextImageAssetKey = null
+            if (urlCheck.value !== null) {
+              nextImageAssetKey = generateMockGameImageKey('.webp')
+              store.coreGameImages.set(nextImageAssetKey, {
+                bytes: MOCK_MANAGED_WEBP_BYTES,
+                mediaType: 'image/webp',
+              })
+              nextImageUrl = null
+            } else {
+              nextImageUrl = null
             }
           }
           if ('image_asset_key' in body && body.image_asset_key === null) {
@@ -3433,14 +3515,41 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
         if (method === 'GET') {
           const gameIdParam = getQueryParam(queryString, 'game_id')
           const statusFilter = getQueryParam(queryString, 'status')
+          const excludeStatus = getQueryParam(queryString, 'exclude_status')
           const search = (getQueryParam(queryString, 'search') ?? '').trim().toLowerCase()
+          const sortBy = (getQueryParam(queryString, 'sort_by') ?? 'created_at').trim()
+          const sortDir = (getQueryParam(queryString, 'sort_dir') ?? 'desc').trim().toLowerCase()
           const filtered = store.coreProjects.filter((p) => {
             if (gameIdParam && p.game_id !== Number(gameIdParam)) return false
             if (statusFilter && p.status !== statusFilter) return false
-            if (search && !p.name.toLowerCase().includes(search) && !(p.slug ?? '').toLowerCase().includes(search)) {
+            if (excludeStatus && p.status === excludeStatus) return false
+            if (
+              search &&
+              !p.name.toLowerCase().includes(search) &&
+              !(p.slug ?? '').toLowerCase().includes(search) &&
+              !(p.description ?? '').toLowerCase().includes(search)
+            ) {
               return false
             }
             return true
+          })
+          const dir = sortDir === 'asc' ? 1 : -1
+          filtered.sort((a, b) => {
+            let cmp = 0
+            if (sortBy === 'name') cmp = a.name.localeCompare(b.name)
+            else if (sortBy === 'status') cmp = a.status.localeCompare(b.status)
+            else if (sortBy === 'completed_at') {
+              const ta = a.completed_at ? Date.parse(a.completed_at) : 0
+              const tb = b.completed_at ? Date.parse(b.completed_at) : 0
+              cmp = ta - tb
+            } else if (sortBy === 'target_publish_at') {
+              const ta = a.target_publish_at ? Date.parse(a.target_publish_at) : 0
+              const tb = b.target_publish_at ? Date.parse(b.target_publish_at) : 0
+              cmp = ta - tb
+            } else if (sortBy === 'id') cmp = a.id - b.id
+            else cmp = Date.parse(a.created_at) - Date.parse(b.created_at)
+            if (cmp !== 0) return cmp * dir
+            return b.id - a.id
           })
           return sendJson(res, 200, paginateCore(filtered.map(buildCoreProjectResponse)))
         }
@@ -3455,6 +3564,11 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
           const gameId = typeof body.game_id === 'number' ? body.game_id : null
           if (gameId !== null && !store.coreGames.some((g) => g.id === gameId)) {
             return sendJson(res, 404, { code: 'not_found', detail: `Game ${gameId} not found.` })
+          }
+          const nextStatus = (typeof body.status === 'string' ? body.status : 'draft') as MockCoreProject['status']
+          const allowedStatuses = new Set(['draft', 'active', 'on_hold', 'in_review', 'completed', 'archived'])
+          if (!allowedStatuses.has(nextStatus)) {
+            return sendJson(res, 422, { code: 'validation_error', detail: `Invalid project status '${nextStatus}'.` })
           }
           const now = new Date().toISOString()
           const created: MockCoreProject = {
@@ -3471,11 +3585,12 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
               typeof body.editing_preferences === 'string' && body.editing_preferences.trim()
                 ? body.editing_preferences.trim()
                 : null,
-            status: (typeof body.status === 'string' ? body.status : 'draft') as MockCoreProject['status'],
+            status: nextStatus,
             target_publish_at:
               typeof body.target_publish_at === 'string' && body.target_publish_at.trim()
                 ? body.target_publish_at.trim()
                 : null,
+            completed_at: nextStatus === 'completed' ? now : null,
             created_at: now,
             updated_at: now,
           }
@@ -3531,8 +3646,22 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
                 ? body.editing_preferences.trim()
                 : null
           }
+          const now = new Date().toISOString()
           if (typeof body.status === 'string') {
-            project.status = body.status as MockCoreProject['status']
+            const allowedStatuses = new Set(['draft', 'active', 'on_hold', 'in_review', 'completed', 'archived'])
+            if (!allowedStatuses.has(body.status)) {
+              return sendJson(res, 422, { code: 'validation_error', detail: `Invalid project status '${body.status}'.` })
+            }
+            const previousStatus = project.status
+            const nextStatus = body.status as MockCoreProject['status']
+            project.status = nextStatus
+            if (nextStatus === 'completed') {
+              if (previousStatus !== 'completed' || !project.completed_at) {
+                project.completed_at = now
+              }
+            } else if (previousStatus === 'completed') {
+              project.completed_at = null
+            }
           }
           if ('target_publish_at' in body) {
             project.target_publish_at =
@@ -3540,7 +3669,7 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
                 ? body.target_publish_at.trim()
                 : null
           }
-          project.updated_at = new Date().toISOString()
+          project.updated_at = now
           return sendJson(res, 200, buildCoreProjectResponse(project))
         }
         if (method === 'DELETE') {
@@ -6340,6 +6469,7 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
             editing_preferences: null,
             status: 'draft',
             target_publish_at: typeof body.target_publish_at === 'string' ? body.target_publish_at : null,
+            completed_at: null,
             created_at: now,
             updated_at: now,
           }

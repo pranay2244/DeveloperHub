@@ -7,7 +7,6 @@ import {
   MAX_GAME_IMAGE_BYTES,
   formatDefaultTagsInput,
   formatFileSizeBytes,
-  normalizeSafeHttpImageUrl,
   parseDefaultTagsInput,
   resolveGameImageUrl,
   slugifyGameTitle,
@@ -22,11 +21,10 @@ type ImageMode = 'keep' | 'url' | 'upload' | 'remove'
 
 function toSafePreviewImgSrc(
   imageMode: ImageMode,
-  externalImageUrl: string,
   filePreviewUrl: string | null,
   existingImageUrl: string | null,
 ): string | null {
-  if (imageMode === 'remove') return null
+  if (imageMode === 'remove' || imageMode === 'url') return null
   if (imageMode === 'upload') {
     if (!filePreviewUrl || !filePreviewUrl.startsWith('blob:')) return null
     try {
@@ -36,14 +34,11 @@ function toSafePreviewImgSrc(
       return null
     }
   }
-  if (imageMode === 'url') {
-    return normalizeSafeHttpImageUrl(externalImageUrl)
-  }
   if (!existingImageUrl) return null
   if (/^\/api\/gamecut\/games\/\d+\/image(?:\?v=[a-zA-Z0-9._%-]+)?$/.test(existingImageUrl)) {
     return existingImageUrl
   }
-  return normalizeSafeHttpImageUrl(existingImageUrl)
+  return null
 }
 
 function formatGameError(err: unknown): string {
@@ -90,7 +85,7 @@ export function GameFormModal({
     if (!game) return 'url'
     return 'keep'
   })
-  const [externalImageUrl, setExternalImageUrl] = useState(game?.image_url ?? '')
+  const [externalImageUrl, setExternalImageUrl] = useState('')
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [filePreviewUrl, setFilePreviewUrl] = useState<string | null>(null)
   const [fileError, setFileError] = useState('')
@@ -137,8 +132,8 @@ export function GameFormModal({
   }, [releaseYear])
 
   const activePreviewUrl = useMemo(
-    () => toSafePreviewImgSrc(imageMode, externalImageUrl, filePreviewUrl, existingImageUrl),
-    [imageMode, externalImageUrl, filePreviewUrl, existingImageUrl],
+    () => toSafePreviewImgSrc(imageMode, filePreviewUrl, existingImageUrl),
+    [imageMode, filePreviewUrl, existingImageUrl],
   )
 
   const handleTitleChange = (nextTitle: string) => {
@@ -480,12 +475,17 @@ export function GameFormModal({
                   src={activePreviewUrl}
                   alt={title ? `${title} cover preview` : 'Game cover preview'}
                   className="gc-image-preview"
-                  referrerPolicy="no-referrer"
                 />
               ) : (
                 <div className="gc-image-placeholder">
                   <Gamepad2 size={24} />
-                  <span>{imageMode === 'remove' ? 'Image will be removed' : 'No image'}</span>
+                  <span>
+                    {imageMode === 'remove'
+                      ? 'Image will be removed'
+                      : imageMode === 'url' && externalImageUrl.trim() && !urlValidationError
+                        ? 'Will be imported on save'
+                        : 'No image'}
+                  </span>
                 </div>
               )}
             </div>
@@ -494,10 +494,8 @@ export function GameFormModal({
               {imageMode === 'keep' ? (
                 <p className="vr-note">
                   {activeGame?.image_asset_key
-                    ? 'Current uploaded image stored in managed media storage will be preserved.'
-                    : activeGame?.image_url
-                      ? 'Current external image URL will be preserved.'
-                      : 'No cover image is currently attached.'}
+                    ? 'Current cover image stored in StudioDeck managed storage will be preserved.'
+                    : 'No cover image is currently attached.'}
                 </p>
               ) : null}
 
@@ -515,7 +513,8 @@ export function GameFormModal({
                     <span className="gc-field-error">{urlValidationError}</span>
                   ) : (
                     <span className="gc-field-hint">
-                      Must be an http:// or https:// URL. Local computer paths are not allowed.
+                      StudioDeck downloads, validates, optimises, and saves this image in managed
+                      storage on submit. External URLs are never loaded directly in the browser.
                     </span>
                   )}
                 </label>

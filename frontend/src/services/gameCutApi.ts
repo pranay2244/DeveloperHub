@@ -140,6 +140,7 @@ export interface ListStorageFilesParams {
 export interface ListProjectsParams {
   gameId?: number
   status?: GameCutProjectStatus
+  excludeStatus?: GameCutProjectStatus
   search?: string
   sortBy?: string
   sortDir?: 'asc' | 'desc'
@@ -307,6 +308,7 @@ export const gameCutApi = {
     const query = buildQuery({
       game_id: params.gameId,
       status: params.status,
+      exclude_status: params.excludeStatus,
       search: params.search?.trim(),
       sort_by: params.sortBy,
       sort_dir: params.sortDir,

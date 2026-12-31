@@ -34,7 +34,7 @@ class Project(TimestampMixin, Base):
     __tablename__ = "gamecut_projects"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('draft', 'active', 'in_review', 'completed', 'archived')",
+            "status IN ('draft', 'active', 'on_hold', 'in_review', 'completed', 'archived')",
             name="status_valid",
         ),
     )
@@ -52,6 +52,7 @@ class Project(TimestampMixin, Base):
     editing_preferences: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="draft", index=True, nullable=False)
     target_publish_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True, nullable=True)
 
     game: Mapped[Game | None] = relationship("Game", back_populates="projects")
     recording_links: Mapped[list[ProjectRecording]] = relationship(
