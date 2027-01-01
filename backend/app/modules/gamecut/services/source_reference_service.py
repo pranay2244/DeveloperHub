@@ -218,14 +218,14 @@ def _metadata_matches_identity(recording: Recording, identity: SourceFileIdentit
     return True
 
 
-def _collect_folder_relative_paths(
+def _collect_folder_relative_paths_with_mtime(
     root: Path,
     folder_subpath: str | None,
     *,
     recursive: bool,
     settings: Settings,
-) -> list[str]:
-    """Walk an approved directory safely without following symlinks and collect supported videos."""
+) -> tuple[list[str], int | None]:
+    """Walk an approved directory safely without following symlinks and collect supported videos + root mtime."""
     rel_dir = ingest_service.validate_relative_path(folder_subpath or "", allow_empty=True)
     rel_parts = () if rel_dir == Path(".") else tuple(rel_dir.parts)
     if rel_parts:
@@ -238,8 +238,13 @@ def _collect_folder_relative_paths(
         os.close(root_fd)
 
     collected: list[str] = []
+    root_mtime_ns: int | None = None
     stack: list[tuple[int, tuple[str, ...]]] = [(scan_fd, rel_parts)]
     try:
+        try:
+            root_mtime_ns = os.fstat(scan_fd).st_mtime_ns
+        except OSError:
+            root_mtime_ns = None
         while stack:
             current_fd, parent_parts = stack.pop()
             try:
@@ -295,6 +300,23 @@ def _collect_folder_relative_paths(
                 pass
 
     collected.sort()
+    return collected, root_mtime_ns
+
+
+def _collect_folder_relative_paths(
+    root: Path,
+    folder_subpath: str | None,
+    *,
+    recursive: bool,
+    settings: Settings,
+) -> list[str]:
+    """Walk an approved directory safely without following symlinks and collect supported videos."""
+    collected, _ = _collect_folder_relative_paths_with_mtime(
+        root,
+        folder_subpath,
+        recursive=recursive,
+        settings=settings,
+    )
     return collected
 
 
@@ -1397,15 +1419,16 @@ def _purge_expired_scan_sessions(now_mono: float) -> None:
         _SCAN_SESSIONS.popitem(last=False)
 
 
-def _compute_folder_signature(root: Path, rel_paths: list[str]) -> str:
+def _compute_folder_signature(
+    folder_label: str,
+    rel_paths: list[str],
+    root_mtime_ns: int | None = None,
+) -> str:
     """Stable lightweight digest of folder contents so mid-pagination changes are detected."""
     hasher = hashlib.sha256()
-    hasher.update(f"{root.as_posix()}|{len(rel_paths)}".encode("utf-8"))
-    try:
-        root_st = os.stat(root)
-        hasher.update(f"|{root_st.st_mtime_ns}".encode("utf-8"))
-    except OSError:
-        pass
+    hasher.update(f"{folder_label}|{len(rel_paths)}".encode("utf-8"))
+    if root_mtime_ns is not None:
+        hasher.update(f"|{root_mtime_ns}".encode("utf-8"))
     for rel in rel_paths:
         hasher.update(rel.encode("utf-8", errors="replace"))
         hasher.update(b"\n")
@@ -1596,13 +1619,13 @@ def scan_source_folder(
             _SCAN_SESSIONS.move_to_end(session_token)
             scan_session = existing_session
         # Detect folder content changes without returning duplicate or silently shifted rows.
-        current_paths = _collect_folder_relative_paths(
+        current_paths, current_mtime_ns = _collect_folder_relative_paths_with_mtime(
             approved_root,
             folder_subpath,
             recursive=recursive,
             settings=settings,
         )
-        current_sig = _compute_folder_signature(resolved, current_paths)
+        current_sig = _compute_folder_signature(resolved.as_posix(), current_paths, current_mtime_ns)
         if current_sig != scan_session.folder_signature:
             with _SCAN_SESSIONS_LOCK:
                 _SCAN_SESSIONS.pop(scan_session.token, None)
@@ -1610,13 +1633,13 @@ def scan_source_folder(
                 "Folder contents changed since this scan started. Please re-scan to load the updated list."
             )
     else:
-        rel_paths = _collect_folder_relative_paths(
+        rel_paths, root_mtime_ns = _collect_folder_relative_paths_with_mtime(
             approved_root,
             folder_subpath,
             recursive=recursive,
             settings=settings,
         )
-        sig = _compute_folder_signature(resolved, rel_paths)
+        sig = _compute_folder_signature(resolved.as_posix(), rel_paths, root_mtime_ns)
         session_token = secrets.token_hex(12)
         vol_id_initial = volume.id if volume is not None else None
         scan_session = _FolderScanSession(
