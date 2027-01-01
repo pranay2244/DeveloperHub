@@ -171,6 +171,7 @@ def list_reviews(
     db: Session,
     *,
     lifecycle_status: str | None = None,
+    completed_only: bool = False,
     ai_analysis_status: str | None = None,
     project_id: int | None = None,
     search: str | None = None,
@@ -180,18 +181,39 @@ def list_reviews(
     stmt = select(VisionReview)
     if lifecycle_status:
         stmt = stmt.where(VisionReview.lifecycle_status == lifecycle_status)
+    elif completed_only:
+        stmt = stmt.where(VisionReview.lifecycle_status.in_(_COMPLETED_REVIEW_LIFECYCLES))
     if ai_analysis_status:
         stmt = stmt.where(VisionReview.ai_analysis_status == ai_analysis_status)
     if project_id is not None:
         stmt = stmt.where(VisionReview.project_id == project_id)
-    if search:
-        pattern = f"%{escape_like(search.strip())}%"
-        stmt = stmt.where(
-            or_(
-                VisionReview.name.ilike(pattern, escape="\\"),
-                VisionReview.instructions.ilike(pattern, escape="\\"),
+    if search and search.strip():
+        from sqlalchemy import exists
+
+        from app.modules.gamecut.models import Game, Project
+
+        cleaned_search = search.strip()
+        pattern = f"%{escape_like(cleaned_search)}%"
+        project_match = exists(
+            select(1)
+            .select_from(Project)
+            .outerjoin(Game, Game.id == Project.game_id)
+            .where(
+                Project.id == VisionReview.project_id,
+                or_(
+                    Project.name.ilike(pattern, escape="\\"),
+                    Game.title.ilike(pattern, escape="\\"),
+                ),
             )
         )
+        predicates = [
+            VisionReview.name.ilike(pattern, escape="\\"),
+            VisionReview.instructions.ilike(pattern, escape="\\"),
+            project_match,
+        ]
+        if cleaned_search.isdigit():
+            predicates.append(VisionReview.id == int(cleaned_search))
+        stmt = stmt.where(or_(*predicates))
 
     total = count_total(db, stmt)
     items_stmt = (
@@ -215,7 +237,61 @@ def get_review(db: Session, review_id: int) -> VisionReview:
 _EDITABLE_LIFECYCLES = frozenset({"draft", "queued_for_ai", "manual_review", "in_review", "approved"})
 _PROTECTED_EDIT_LIFECYCLES = frozenset({"rendering", "rendered", "archived"})
 _RENDER_READY_LIFECYCLES = frozenset({"approved", "rendering", "rendered"})
+_COMPLETED_REVIEW_LIFECYCLES = frozenset({"approved", "rendered", "archived"})
 _MAX_CONCURRENT_RETRIES = 6
+
+
+def _sync_recordings_for_review_lifecycle(
+    db: Session,
+    review: VisionReview,
+    previous_lifecycle: str,
+) -> None:
+    """Keep linked recordings in sync with completed/reopened Vision Review lifecycles."""
+    next_lifecycle = review.lifecycle_status
+    if previous_lifecycle == next_lifecycle:
+        return
+    recording_ids = [link.recording_id for link in review.recording_links]
+    if not recording_ids:
+        return
+
+    recordings = list(
+        db.execute(
+            select(Recording).where(
+                Recording.id.in_(recording_ids),
+                Recording.is_deleted.is_(False),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not recordings:
+        return
+
+    now = datetime.now(timezone.utc)
+    if next_lifecycle in _COMPLETED_REVIEW_LIFECYCLES and previous_lifecycle not in _COMPLETED_REVIEW_LIFECYCLES:
+        for recording in recordings:
+            if recording.workflow_status != "completed" or recording.completed_at is None:
+                recording.workflow_status = "completed"
+                recording.completed_at = now
+            if next_lifecycle in {"approved", "rendered"} and recording.review_status != "archived":
+                recording.review_status = "reviewed"
+    elif previous_lifecycle in _COMPLETED_REVIEW_LIFECYCLES and next_lifecycle not in _COMPLETED_REVIEW_LIFECYCLES:
+        for recording in recordings:
+            other_completed = db.execute(
+                select(VisionReviewRecording.id)
+                .join(VisionReview, VisionReview.id == VisionReviewRecording.review_id)
+                .where(
+                    VisionReviewRecording.recording_id == recording.id,
+                    VisionReview.id != review.id,
+                    VisionReview.lifecycle_status.in_(_COMPLETED_REVIEW_LIFECYCLES),
+                )
+                .limit(1)
+            ).scalar_one_or_none()
+            if other_completed is None:
+                recording.workflow_status = "active"
+                recording.completed_at = None
+                if recording.review_status == "reviewed":
+                    recording.review_status = "in_review"
 
 
 def _get_review_for_write(db: Session, review_id: int) -> VisionReview:
@@ -455,6 +531,9 @@ def update_review(
         or "project_id" in updates
         or "deliverable_id" in updates
     )
+    if review.lifecycle_status != previous_lifecycle:
+        _sync_recordings_for_review_lifecycle(db, review, previous_lifecycle)
+
     if changed:
         _append_revision(
             db,
@@ -539,6 +618,7 @@ def add_proposed_edit(
 
         all_edits = [*existing_edits, edit]
         prev_lc, next_lc = _reconcile_review_lifecycle(review, all_edits)
+        _sync_recordings_for_review_lifecycle(db, review, prev_lc)
         note = f"Added proposed edit '{edit.title}' (pending approval)"
         if prev_lc == "approved" and next_lc == "in_review":
             note += "; Review returned to in review"
@@ -644,6 +724,7 @@ def update_proposed_edit(
             .all()
         )
         prev_lc, next_lc = _reconcile_review_lifecycle(review, all_edits)
+        _sync_recordings_for_review_lifecycle(db, review, prev_lc)
         approval_changed = edit.approval_status != previous_approval
         event_type = (
             "edit_reset"
@@ -893,6 +974,7 @@ def add_ai_proposed_edits_batch(
         prev_lc = review.lifecycle_status
         if inserted:
             prev_lc, next_lc = _reconcile_review_lifecycle(review, all_edits)
+            _sync_recordings_for_review_lifecycle(db, review, prev_lc)
         else:
             next_lc = prev_lc
             if review.lifecycle_status == "queued_for_ai":

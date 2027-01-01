@@ -1,10 +1,36 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUpRight, Eye, Film, FileJson, FolderOpen, History, Pencil, Plus, Trash2, Upload, Video } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  ArrowUpRight,
+  CheckCircle2,
+  Eye,
+  Film,
+  FileJson,
+  HardDrive,
+  History,
+  Link2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Replace,
+  Search,
+  Trash2,
+  Upload,
+  Video,
+} from 'lucide-react'
 import { PageHeader } from '../components/layout/PageHeader'
+import { CustomSelect, SearchableSelect } from '../components/ui/SelectControls'
+import { buildGameSelectOptions } from '../components/ui/selectUtils'
 import { EmptyState, MetricCard, Modal, Panel } from '../components/ui/UiPrimitives'
 import { ApiError } from '../services/apiClient'
 import type { CreateCalendarEventInput } from '../services/calendarRepository'
-import { PROJECT_STATUS_LABELS } from '../services/gameCutAdapter'
+import {
+  PROJECT_STATUS_LABELS,
+  formatRecordingDuration,
+  formatRecordingSize,
+} from '../services/gameCutAdapter'
 import { gameCutApi } from '../services/gameCutApi'
 import { LIFECYCLE_LABELS, getProjectProgress, productionApi } from '../services/productionApi'
 import { shouldLoadGameCutProductionData } from '../utils/routeDataRequirements'
@@ -15,6 +41,7 @@ import type {
   Recording,
   RouteState,
   ServiceState,
+  StorageVolumeHealth,
 } from '../types/domain'
 import type {
   CreateDeliverableInput,
@@ -32,22 +59,20 @@ import {
   RecordingDetailModal,
 } from './gamecut/GameCutCoreModals'
 import { GamesCatalogView } from './gamecut/GamesCatalogView'
-import { RecordingIngestModal, type RecordingIngestTab } from './gamecut/RecordingIngestModal'
+import { RecordingIngestModal, type RecordingIngestSource } from './gamecut/RecordingIngestModal'
+import {
+  RecordingRelinkReplaceModal,
+  type RelinkReplaceMode,
+} from './gamecut/RecordingRelinkReplaceModal'
+import { SourceLocationsPanel } from './gamecut/SourceLocationsPanel'
 import { NewReviewModal } from './vision-review/NewReviewModal'
 import { PublishingWizardModal } from './vision-review/PublishingWizardModal'
 import { RendersExportsView } from './vision-review/RendersExportsView'
 import { ReviewHistoryView } from './vision-review/ReviewHistoryView'
 import { VisionReviewWorkspace } from './vision-review/VisionReviewWorkspace'
 
-function formatDuration(seconds?: number): string {
-  if (!seconds) return '—'
-  return `${Math.round(seconds / 60)} min`
-}
-
-function formatSize(bytes?: number): string {
-  if (!bytes) return '—'
-  return `${(bytes / 1_073_741_824).toFixed(1)} GB`
-}
+const formatDuration = formatRecordingDuration
+const formatSize = formatRecordingSize
 
 export function GameCutPage({
   view,
@@ -64,6 +89,7 @@ export function GameCutPage({
   historyRefreshSignal,
   gameCutState,
   isMockMode,
+  storageHealth,
   initialNewProjectOpen,
   onConsumedInitialNewProject,
   onRefreshWorkspace,
@@ -90,6 +116,7 @@ export function GameCutPage({
   historyRefreshSignal?: number
   gameCutState: ServiceState
   isMockMode: boolean
+  storageHealth?: StorageVolumeHealth[]
   initialNewProjectOpen?: boolean
   onConsumedInitialNewProject?: () => void
   onRefreshWorkspace: () => Promise<void>
@@ -105,10 +132,15 @@ export function GameCutPage({
   const refreshGames = onRefreshGames ?? onRefreshWorkspace
   const refreshRecordings = onRefreshRecordings ?? onRefreshWorkspace
   const refreshProjects = onRefreshProjects ?? onRefreshWorkspace
-  const [ingestModal, setIngestModal] = useState<{ open: boolean; tab: RecordingIngestTab }>({
+  const [ingestModal, setIngestModal] = useState<{ open: boolean; source: RecordingIngestSource }>({
     open: false,
-    tab: 'upload',
+    source: 'device',
   })
+  const [sourceLocationsOpen, setSourceLocationsOpen] = useState(false)
+  const [rowRelinkTarget, setRowRelinkTarget] = useState<{
+    recording: Recording
+    mode: RelinkReplaceMode
+  } | null>(null)
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false)
   const [coreProjectFormTarget, setCoreProjectFormTarget] = useState<{
     open: boolean
@@ -119,6 +151,134 @@ export function GameCutPage({
   const [coreDeleteError, setCoreDeleteError] = useState('')
   const [deletingProject, setDeletingProject] = useState(false)
   const [projectsFeedback, setProjectsFeedback] = useState<string | null>(null)
+  const [recordingsFeedback, setRecordingsFeedback] = useState<{
+    kind: 'success' | 'error'
+    text: string
+  } | null>(null)
+  const [selectedRecordingIds, setSelectedRecordingIds] = useState<Set<number>>(() => new Set())
+  const [bulkCompleting, setBulkCompleting] = useState(false)
+  const [refreshingMetadata, setRefreshingMetadata] = useState(false)
+  const [editGameTargets, setEditGameTargets] = useState<Recording[] | null>(null)
+  const [editGameValue, setEditGameValue] = useState('')
+  const [savingEditGame, setSavingEditGame] = useState(false)
+  const [editGameError, setEditGameError] = useState('')
+  const [recordingsToDelete, setRecordingsToDelete] = useState<Recording[] | null>(null)
+  const [deletingRecording, setDeletingRecording] = useState(false)
+  const [recordingDeleteError, setRecordingDeleteError] = useState('')
+  const bgPollTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (bgPollTimerRef.current !== null) {
+        window.clearTimeout(bgPollTimerRef.current)
+        bgPollTimerRef.current = null
+      }
+    }
+  }, [])
+
+  const scheduleBackgroundVerifyPoll = useCallback(
+    (recordingIds: number[]) => {
+      if (bgPollTimerRef.current !== null) {
+        window.clearTimeout(bgPollTimerRef.current)
+        bgPollTimerRef.current = null
+      }
+      const uniqueIds = Array.from(new Set(recordingIds))
+      if (uniqueIds.length === 0) return
+      let pending = uniqueIds
+      const pollOnce = async () => {
+        const nextPending: number[] = []
+        for (const recId of pending) {
+          try {
+            const st = await gameCutApi.getRecordingFingerprintStatus(recId)
+            if (st.fingerprint_status === 'pending' || st.fingerprint_status === 'in_progress') {
+              nextPending.push(recId)
+            }
+          } catch {
+            // Stop polling this item if it was deleted or unreachable.
+          }
+        }
+        // Refresh each tick so fast ffprobe metadata (codec/resolution/duration) shows up before large SHA-256 hashes finish.
+        await refreshRecordings()
+        pending = nextPending
+        if (pending.length > 0) {
+          bgPollTimerRef.current = window.setTimeout(() => void pollOnce(), 1500)
+        } else {
+          bgPollTimerRef.current = null
+        }
+      }
+      bgPollTimerRef.current = window.setTimeout(() => void pollOnce(), 1000)
+    },
+    [refreshRecordings],
+  )
+
+  const handleIngestSuccess = useCallback(
+    async (pendingFingerprintIds?: number[]) => {
+      await refreshRecordings()
+      if (view !== 'recordings') {
+        onNavigate({ section: 'service', service: 'gamecut', view: 'recordings' })
+      }
+      const count = pendingFingerprintIds?.length ?? 0
+      if (count > 0) {
+        setRecordingsFeedback({
+          kind: 'success',
+          text: `Added ${count} ${count === 1 ? 'recording' : 'recordings'} — verifying and populating metadata in the background.`,
+        })
+        scheduleBackgroundVerifyPoll(pendingFingerprintIds!)
+      }
+    },
+    [onNavigate, refreshRecordings, scheduleBackgroundVerifyPoll, view],
+  )
+
+  const handleSaveEditGame = async () => {
+    if (!editGameTargets || editGameTargets.length === 0) return
+    const nextGameId = editGameValue ? Number(editGameValue) : null
+    if (nextGameId !== null && !Number.isFinite(nextGameId)) return
+    setSavingEditGame(true)
+    setEditGameError('')
+    try {
+      const failed: string[] = []
+      let updatedCount = 0
+      for (const rec of editGameTargets) {
+        try {
+          await gameCutApi.updateRecording(rec.id, { game_id: nextGameId })
+          updatedCount += 1
+        } catch (err) {
+          failed.push(err instanceof Error ? err.message : String(err))
+        }
+      }
+      await refreshRecordings()
+      if (failed.length > 0) {
+        setEditGameError(`Updated ${updatedCount}; ${failed.length} failed (${failed[0]}).`)
+      } else {
+        const gameLabel =
+          nextGameId !== null
+            ? gameTitleById.get(nextGameId) ?? `Game #${nextGameId}`
+            : 'No game'
+        setEditGameTargets(null)
+        setRecordingsFeedback({
+          kind: 'success',
+          text: `Updated game to "${gameLabel}" for ${updatedCount} ${updatedCount === 1 ? 'recording' : 'recordings'}.`,
+        })
+      }
+    } finally {
+      setSavingEditGame(false)
+    }
+  }
+  const [recordingFilter, setRecordingFilter] = useState<
+    | 'all_active'
+    | 'unverified'
+    | 'processing'
+    | 'attention'
+    | 'missing'
+    | 'disconnected'
+    | 'changed'
+  >('all_active')
+  const [recordingSort, setRecordingSort] = useState<{
+    key: 'filename' | 'game' | 'duration' | 'resolution' | 'codec' | 'size'
+    dir: 'asc' | 'desc'
+  } | null>(null)
+  const [recordingGameFilter, setRecordingGameFilter] = useState<string>('')
+  const [recordingSearch, setRecordingSearch] = useState<string>('')
   const [localHistoryRefresh, setLocalHistoryRefresh] = useState(0)
   const [selectedRecordingId, setSelectedRecordingId] = useState<number | null>(null)
 
@@ -370,13 +530,367 @@ export function GameCutPage({
   }
 
   if (view === 'recordings') {
+    const activeRecordings = recordings.filter(
+      (rec) => (rec.workflow_status ?? 'active') === 'active' && rec.review_status !== 'archived',
+    )
+    const query = recordingSearch.trim().toLowerCase()
+    const visibleRecordings = activeRecordings
+      .filter((rec) => {
+        if (recordingFilter === 'unverified' && rec.availability !== 'unverified') return false
+        if (
+          recordingFilter === 'processing' &&
+          rec.availability !== 'pending_ingest' &&
+          rec.fingerprint_status !== 'in_progress' &&
+          rec.fingerprint_status !== 'pending'
+        ) {
+          return false
+        }
+        if (
+          recordingFilter === 'attention' &&
+          rec.availability !== 'missing' &&
+          rec.availability !== 'offline' &&
+          rec.availability !== 'disconnected' &&
+          rec.availability !== 'changed'
+        ) {
+          return false
+        }
+        if (recordingFilter === 'missing' && rec.availability !== 'missing') return false
+        if (recordingFilter === 'disconnected' && rec.availability !== 'disconnected') return false
+        if (recordingFilter === 'changed' && rec.availability !== 'changed') return false
+        if (recordingGameFilter && String(rec.game_id ?? '') !== recordingGameFilter) return false
+        if (query) {
+          const gameTitle =
+            rec.game_id != null ? gameTitleById.get(rec.game_id) ?? rec.game_title ?? '' : ''
+          const haystack = [
+            rec.filename,
+            rec.original_filename ?? '',
+            rec.storage_volume_name ?? '',
+            gameTitle,
+            ...(rec.associated_project_names ?? []),
+          ]
+            .join(' ')
+            .toLowerCase()
+          if (!haystack.includes(query)) return false
+        }
+        return true
+      })
+      .sort((a, b) => {
+        if (recordingSort) {
+          const mul = recordingSort.dir === 'asc' ? 1 : -1
+          let cmp = 0
+          switch (recordingSort.key) {
+            case 'filename':
+              cmp = a.filename.localeCompare(b.filename, undefined, {
+                numeric: true,
+                sensitivity: 'base',
+              })
+              break
+            case 'game': {
+              const aGame =
+                a.game_id != null ? gameTitleById.get(a.game_id) ?? a.game_title ?? '' : a.game_title ?? ''
+              const bGame =
+                b.game_id != null ? gameTitleById.get(b.game_id) ?? b.game_title ?? '' : b.game_title ?? ''
+              cmp = aGame.localeCompare(bGame, undefined, { numeric: true, sensitivity: 'base' })
+              break
+            }
+            case 'duration':
+              cmp = (a.duration_seconds ?? 0) - (b.duration_seconds ?? 0)
+              break
+            case 'resolution': {
+              const aPx = (a.video?.width ?? 0) * (a.video?.height ?? 0)
+              const bPx = (b.video?.width ?? 0) * (b.video?.height ?? 0)
+              cmp = aPx - bPx
+              break
+            }
+            case 'codec':
+              cmp = (a.video?.codec ?? '').localeCompare(b.video?.codec ?? '', undefined, {
+                sensitivity: 'base',
+              })
+              break
+            case 'size':
+              cmp = (a.file_size_bytes ?? 0) - (b.file_size_bytes ?? 0)
+              break
+          }
+          if (cmp !== 0) return cmp * mul
+        }
+        const aCreated = Date.parse(a.created_at ?? '') || 0
+        const bCreated = Date.parse(b.created_at ?? '') || 0
+        return bCreated - aCreated || b.id - a.id
+      })
+    const toggleRecordingSort = (
+      key: 'filename' | 'game' | 'duration' | 'resolution' | 'codec' | 'size',
+    ) => {
+      const defaultDir: 'asc' | 'desc' =
+        key === 'duration' || key === 'resolution' || key === 'size' ? 'desc' : 'asc'
+      setRecordingSort((prev) => {
+        if (!prev || prev.key !== key) return { key, dir: defaultDir }
+        return { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+      })
+    }
+    const renderSortHeader = (
+      key: 'filename' | 'game' | 'duration' | 'resolution' | 'codec' | 'size',
+      label: string,
+      alignRight = false,
+    ) => {
+      const active = recordingSort?.key === key
+      const ariaSort = active
+        ? recordingSort.dir === 'asc'
+          ? 'ascending'
+          : 'descending'
+        : 'none'
+      return (
+        <th className={alignRight ? 'num' : undefined} aria-sort={ariaSort}>
+          <button
+            type="button"
+            onClick={() => toggleRecordingSort(key)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              background: 'transparent',
+              border: 'none',
+              padding: 0,
+              color: active ? 'var(--text)' : 'inherit',
+              font: 'inherit',
+              fontWeight: 'inherit',
+              textTransform: 'inherit',
+              letterSpacing: 'inherit',
+              cursor: 'pointer',
+              justifyContent: alignRight ? 'flex-end' : 'flex-start',
+            }}
+            title={`Sort by ${label}`}
+          >
+            <span>{label}</span>
+            {active ? (
+              recordingSort.dir === 'asc' ? (
+                <ArrowUp size={12} aria-hidden="true" />
+              ) : (
+                <ArrowDown size={12} aria-hidden="true" />
+              )
+            ) : (
+              <ArrowUpDown size={11} aria-hidden="true" style={{ opacity: 0.45 }} />
+            )}
+          </button>
+        </th>
+      )
+    }
+    const activeHdrCount = activeRecordings.filter((rec) => Boolean(rec.hdr?.type)).length
+    const unverifiedCount = activeRecordings.filter(
+      (rec) => rec.availability === 'unverified',
+    ).length
+    const processingCount = activeRecordings.filter(
+      (rec) =>
+        rec.availability === 'pending_ingest' ||
+        rec.fingerprint_status === 'in_progress' ||
+        rec.fingerprint_status === 'pending',
+    ).length
+    const missingCount = activeRecordings.filter((rec) => rec.availability === 'missing').length
+    const disconnectedCount = activeRecordings.filter(
+      (rec) => rec.availability === 'disconnected',
+    ).length
+    const changedCount = activeRecordings.filter((rec) => rec.availability === 'changed').length
+    const attentionCount = activeRecordings.filter(
+      (rec) =>
+        rec.availability === 'missing' ||
+        rec.availability === 'offline' ||
+        rec.availability === 'disconnected' ||
+        rec.availability === 'changed',
+    ).length
+    const gameFilterOptions = [
+      { value: '', label: 'All games' },
+      ...buildGameSelectOptions(games),
+    ]
+
+    const selectedVisibleRecordings = visibleRecordings.filter((rec) =>
+      selectedRecordingIds.has(rec.id),
+    )
+    const selectedActiveRecordings = activeRecordings.filter((rec) =>
+      selectedRecordingIds.has(rec.id),
+    )
+    const singleSelectedRecording =
+      selectedActiveRecordings.length === 1 ? selectedActiveRecordings[0] : null
+    const allVisibleSelected =
+      visibleRecordings.length > 0 &&
+      selectedVisibleRecordings.length === visibleRecordings.length
+    const someVisibleSelected =
+      selectedVisibleRecordings.length > 0 && !allVisibleSelected
+
+    const toggleRecordingSelection = (recordingId: number) => {
+      setSelectedRecordingIds((prev) => {
+        const next = new Set(prev)
+        if (next.has(recordingId)) next.delete(recordingId)
+        else next.add(recordingId)
+        return next
+      })
+    }
+
+    const toggleSelectAllVisible = () => {
+      setSelectedRecordingIds((prev) => {
+        const next = new Set(prev)
+        if (allVisibleSelected) {
+          for (const rec of visibleRecordings) next.delete(rec.id)
+        } else {
+          for (const rec of visibleRecordings) next.add(rec.id)
+        }
+        return next
+      })
+    }
+
+    const handleBulkCompleteRecordings = async () => {
+      const targets = selectedActiveRecordings
+      if (targets.length === 0) return
+      setBulkCompleting(true)
+      setRecordingsFeedback(null)
+      const succeededIds: number[] = []
+      const errors: string[] = []
+      try {
+        for (const rec of targets) {
+          try {
+            await gameCutApi.completeRecording(rec.id)
+            succeededIds.push(rec.id)
+          } catch (err) {
+            errors.push(`${rec.filename}: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        }
+        if (succeededIds.length > 0) {
+          setSelectedRecordingIds((prev) => {
+            const next = new Set(prev)
+            for (const id of succeededIds) next.delete(id)
+            return next
+          })
+          setLocalHistoryRefresh((prev) => prev + 1)
+          await refreshRecordings()
+        }
+        if (errors.length > 0) {
+          setRecordingsFeedback({
+            kind: 'error',
+            text: `Marked ${succeededIds.length} completed; ${errors.length} failed (${errors[0]}).`,
+          })
+        } else {
+          setRecordingsFeedback({
+            kind: 'success',
+            text: `Marked ${succeededIds.length} ${succeededIds.length === 1 ? 'recording' : 'recordings'} as completed and moved to History.`,
+          })
+        }
+      } finally {
+        setBulkCompleting(false)
+      }
+    }
+
+    const handleRefreshSelectedMetadata = async () => {
+      if (selectedActiveRecordings.length === 0) return
+      setRefreshingMetadata(true)
+      try {
+        const res = await gameCutApi.refreshRecordingMetadata({
+          recordingIds: selectedActiveRecordings.map((r) => r.id),
+        })
+        if (!res.ffprobe_available) {
+          setRecordingsFeedback({
+            kind: 'error',
+            text: 'ffprobe is not installed or not found on PATH, so codec metadata could not be read.',
+          })
+          return
+        }
+        if (res.queued_count === 0) {
+          setRecordingsFeedback({
+            kind: 'success',
+            text: 'Selected recordings already have codec, resolution, and duration metadata.',
+          })
+          return
+        }
+        setRecordingsFeedback({
+          kind: 'success',
+          text: `Refreshing codec & metadata for ${res.queued_count} ${res.queued_count === 1 ? 'recording' : 'recordings'} in the background.`,
+        })
+        window.setTimeout(() => void refreshRecordings(), 1200)
+        window.setTimeout(() => void refreshRecordings(), 3500)
+      } catch (err) {
+        setRecordingsFeedback({
+          kind: 'error',
+          text: err instanceof Error ? err.message : String(err),
+        })
+      } finally {
+        setRefreshingMetadata(false)
+      }
+    }
+
+    const handleConfirmDeleteRecordings = async () => {
+      const targets = recordingsToDelete
+      if (!targets || targets.length === 0) return
+      setDeletingRecording(true)
+      setRecordingDeleteError('')
+      const deletedIds: number[] = []
+      const errors: string[] = []
+      try {
+        for (const rec of targets) {
+          try {
+            await gameCutApi.deleteRecording(rec.id)
+            deletedIds.push(rec.id)
+          } catch (err) {
+            errors.push(`${rec.filename}: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        }
+        if (deletedIds.length > 0) {
+          setSelectedRecordingIds((prev) => {
+            const next = new Set(prev)
+            for (const id of deletedIds) next.delete(id)
+            return next
+          })
+          if (selectedRecordingId !== null && deletedIds.includes(selectedRecordingId)) {
+            setSelectedRecordingId(null)
+          }
+          await refreshRecordings()
+        }
+        if (errors.length > 0) {
+          setRecordingDeleteError(
+            `Removed ${deletedIds.length}; ${errors.length} failed (${errors[0]}).`,
+          )
+        } else {
+          setRecordingsToDelete(null)
+          setRecordingsFeedback({
+            kind: 'success',
+            text: `Removed ${deletedIds.length} ${deletedIds.length === 1 ? 'recording' : 'recordings'} from Recordings. Original files on disk were not deleted.`,
+          })
+        }
+      } finally {
+        setDeletingRecording(false)
+      }
+    }
+
     return (
       <div className="page-stack">
         <PageHeader
           title="Recordings"
-          meta={`GameCut · ${recordings.length} files · ${hdrCount} HDR`}
+          meta={`GameCut · ${activeRecordings.length} active · ${activeHdrCount} HDR${attentionCount ? ` · ${attentionCount} need attention` : ''}`}
           actions={
             <>
+              {storageHealth && storageHealth.length > 0 ? (() => {
+                const issues = storageHealth.filter(
+                  (s) => s.status === 'disconnected' || s.status === 'permission_denied' || s.status === 'unavailable',
+                )
+                const label =
+                  issues.length > 0
+                    ? `${issues.length} storage issue${issues.length === 1 ? '' : 's'}`
+                    : `${storageHealth.length} location${storageHealth.length === 1 ? '' : 's'} online`
+                return (
+                  <button
+                    type="button"
+                    className={`btn btn-secondary btn-sm${issues.length > 0 ? ' gc-storage-warn' : ''}`}
+                    title="View and manage source storage locations"
+                    onClick={() => setSourceLocationsOpen(true)}
+                  >
+                    <HardDrive size={13} /> {label}
+                  </button>
+                )
+              })() : (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setSourceLocationsOpen(true)}
+                >
+                  <HardDrive size={14} /> Source locations
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -388,67 +902,314 @@ export function GameCutPage({
               </button>
               <button
                 type="button"
-                className="btn btn-secondary"
-                onClick={() => setIngestModal({ open: true, tab: 'import' })}
-              >
-                <FolderOpen size={14} /> Import
-              </button>
-              <button
-                type="button"
                 className="btn btn-primary"
-                onClick={() => setIngestModal({ open: true, tab: 'upload' })}
+                onClick={() => setIngestModal({ open: true, source: 'device' })}
               >
-                <Upload size={14} /> Upload
+                <Plus size={14} /> Add Videos
               </button>
             </>
           }
         />
+
+        {recordingsFeedback ? (
+          <div
+            className={`inline-notice${recordingsFeedback.kind === 'error' ? ' notice-error' : ' gc-notice-ok'}`}
+            role={recordingsFeedback.kind === 'error' ? 'alert' : 'status'}
+          >
+            <span>{recordingsFeedback.text}</span>
+            {recordingsFeedback.kind === 'success' ? (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() =>
+                  onNavigate({ section: 'service', service: 'gamecut', view: 'review-history' })
+                }
+              >
+                <History size={13} /> Open History
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div className="rec-filter-bar">
+          <div className="rec-filter-selects">
+            <CustomSelect
+              value={recordingFilter}
+              options={[
+                { value: 'all_active', label: `Active (${activeRecordings.length})` },
+                { value: 'unverified', label: `Unverified (${unverifiedCount})` },
+                { value: 'processing', label: `Processing (${processingCount})` },
+                { value: 'attention', label: `Needs attention (${attentionCount})` },
+                { value: 'missing', label: `Missing (${missingCount})` },
+                { value: 'disconnected', label: `Disconnected (${disconnectedCount})` },
+                { value: 'changed', label: `Changed (${changedCount})` },
+              ]}
+              onChange={(val) =>
+                setRecordingFilter(
+                  val as
+                    | 'all_active'
+                    | 'unverified'
+                    | 'processing'
+                    | 'attention'
+                    | 'missing'
+                    | 'disconnected'
+                    | 'changed',
+                )
+              }
+            />
+            <SearchableSelect
+              value={recordingGameFilter}
+              options={gameFilterOptions}
+              placeholder="All games"
+              searchPlaceholder="Filter by game…"
+              allowClear
+              onChange={setRecordingGameFilter}
+            />
+          </div>
+          <label className="uh-search-wrap">
+            <Search size={14} className="uh-search-icon" aria-hidden="true" />
+            <input
+              type="search"
+              className="uh-search-input"
+              aria-label="Search active recordings"
+              placeholder="Search filename or game…"
+              value={recordingSearch}
+              onChange={(e) => setRecordingSearch(e.target.value)}
+            />
+          </label>
+        </div>
+
+        {selectedActiveRecordings.length > 0 ? (
+          <div
+            role="region"
+            aria-label="Selected recording actions"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+              padding: '8px 12px',
+              borderRadius: 10,
+              border: '1px solid var(--border-strong)',
+              background: 'var(--bg-elevated, rgba(255,255,255,0.04))',
+            }}
+          >
+            <span style={{ fontSize: 13, color: 'var(--text)', fontWeight: 500 }}>
+              {selectedActiveRecordings.length} selected
+            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={bulkCompleting || deletingRecording || !singleSelectedRecording}
+                title={
+                  singleSelectedRecording
+                    ? 'View recording details'
+                    : 'Select exactly one recording'
+                }
+                onClick={() =>
+                  singleSelectedRecording && setSelectedRecordingId(singleSelectedRecording.id)
+                }
+              >
+                <Eye size={13} /> View
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={bulkCompleting || deletingRecording}
+                title="Assign or change game for selected recordings"
+                onClick={() => {
+                  setEditGameError('')
+                  setEditGameValue(
+                    singleSelectedRecording?.game_id != null
+                      ? String(singleSelectedRecording.game_id)
+                      : '',
+                  )
+                  setEditGameTargets(selectedActiveRecordings)
+                }}
+              >
+                <Pencil size={13} /> Edit
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={bulkCompleting || deletingRecording || !singleSelectedRecording}
+                title={
+                  singleSelectedRecording
+                    ? 'Relink original recording (exact SHA-256 match)'
+                    : 'Select exactly one recording'
+                }
+                onClick={() =>
+                  singleSelectedRecording &&
+                  setRowRelinkTarget({ recording: singleSelectedRecording, mode: 'relink' })
+                }
+              >
+                <Link2 size={13} /> Relink
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={bulkCompleting || deletingRecording || !singleSelectedRecording}
+                title={
+                  singleSelectedRecording
+                    ? 'Replace source video'
+                    : 'Select exactly one recording'
+                }
+                onClick={() =>
+                  singleSelectedRecording &&
+                  setRowRelinkTarget({ recording: singleSelectedRecording, mode: 'replace' })
+                }
+              >
+                <Replace size={13} /> Replace
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={bulkCompleting || deletingRecording || refreshingMetadata}
+                title="Probe missing codec, resolution, and duration via ffprobe"
+                onClick={() => void handleRefreshSelectedMetadata()}
+              >
+                <RefreshCw size={13} />{' '}
+                {refreshingMetadata ? 'Refreshing…' : 'Refresh metadata'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={bulkCompleting || deletingRecording || refreshingMetadata}
+                onClick={() => void handleBulkCompleteRecordings()}
+              >
+                <CheckCircle2 size={13} />{' '}
+                {bulkCompleting ? 'Completing…' : 'Mark Completed'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                disabled={bulkCompleting || deletingRecording}
+                onClick={() => {
+                  setRecordingDeleteError('')
+                  setRecordingsToDelete(selectedActiveRecordings)
+                }}
+              >
+                <Trash2 size={13} /> Delete
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         <Panel flush>
-          {recordings.length ? (
+          {visibleRecordings.length ? (
             <div className="table-scroll">
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Filename</th>
-                    <th>Resolution</th>
-                    <th>Codec</th>
-                    <th>Range</th>
-                    <th className="num">Duration</th>
-                    <th className="num">Size</th>
-                    <th>Availability</th>
-                    <th>Details</th>
+                    <th style={{ width: 38 }}>
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible recordings"
+                        checked={allVisibleSelected}
+                        ref={(el) => {
+                          if (el) el.indeterminate = someVisibleSelected
+                        }}
+                        onChange={toggleSelectAllVisible}
+                      />
+                    </th>
+                    {renderSortHeader('filename', 'Filename')}
+                    {renderSortHeader('game', 'Game')}
+                    {renderSortHeader('duration', 'Duration', true)}
+                    {renderSortHeader('resolution', 'Resolution')}
+                    {renderSortHeader('codec', 'Codec')}
+                    {renderSortHeader('size', 'Size', true)}
                   </tr>
                 </thead>
                 <tbody>
-                  {recordings.map((rec) => (
-                    <tr key={rec.id}>
-                      <td className="cell-strong">{rec.filename}</td>
-                      <td className="tabular">
-                        {rec.video?.width || '—'} × {rec.video?.height || '—'}
-                      </td>
-                      <td>{rec.video?.codec || 'Unknown'}</td>
-                      <td>{rec.hdr?.type || 'SDR'}</td>
-                      <td className="num tabular">{formatDuration(rec.duration_seconds)}</td>
-                      <td className="num tabular">{formatSize(rec.file_size_bytes)}</td>
-                      <td className="muted-cell">{rec.availability || 'Unknown'}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => setSelectedRecordingId(rec.id)}
+                  {visibleRecordings.map((rec) => {
+                    const isSelected = selectedRecordingIds.has(rec.id)
+                    const gameLabel =
+                      rec.game_id != null
+                        ? gameTitleById.get(rec.game_id) ?? rec.game_title ?? '—'
+                        : rec.game_title ?? '—'
+                    const resolutionText =
+                      rec.video?.resolution_label ||
+                      (rec.video?.width && rec.video?.height
+                        ? `${rec.video.width} × ${rec.video.height}`
+                        : '—')
+                    return (
+                      <tr
+                        key={rec.id}
+                        style={
+                          isSelected ? { background: 'rgba(59, 130, 246, 0.08)' } : undefined
+                        }
+                      >
+                        <td>
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${rec.filename}`}
+                            checked={isSelected}
+                            onChange={() => toggleRecordingSelection(rec.id)}
+                          />
+                        </td>
+                        <td className="cell-strong">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedRecordingId(rec.id)}
+                            style={{
+                              background: 'transparent',
+                              border: 'none',
+                              padding: 0,
+                              color: 'var(--text)',
+                              font: 'inherit',
+                              fontWeight: 600,
+                              textAlign: 'left',
+                              cursor: 'pointer',
+                              textDecoration: 'underline',
+                              textDecorationColor: 'rgba(255,255,255,0.22)',
+                              textUnderlineOffset: 3,
+                            }}
+                            title="Open video details"
+                          >
+                            {rec.filename}
+                          </button>
+                        </td>
+                        <td className="muted-cell">{gameLabel}</td>
+                        <td className="num tabular">{formatDuration(rec.duration_seconds)}</td>
+                        <td
+                          className="tabular"
+                          title={
+                            rec.video?.width && rec.video?.height
+                              ? `${rec.video.width} × ${rec.video.height}`
+                              : undefined
+                          }
                         >
-                          View
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                          {resolutionText}
+                        </td>
+                        <td>
+                          {rec.video?.codec ||
+                            (rec.availability === 'unverified' ||
+                            rec.fingerprint_status === 'pending' ||
+                            rec.fingerprint_status === 'in_progress'
+                              ? 'Pending…'
+                              : '—')}
+                        </td>
+                        <td className="num tabular">{formatSize(rec.file_size_bytes)}</td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
           ) : (
             <EmptyState
-              title="No recordings found"
-              description="Recordings indexed by GameCut will appear in this library table."
+              title={
+                activeRecordings.length > 0
+                  ? 'No recordings match these filters'
+                  : 'No active recordings'
+              }
+              description={
+                activeRecordings.length > 0
+                  ? 'Clear search or switch filters to see active recordings.'
+                  : 'Click Add Videos to reference existing recordings in place without copying files.'
+              }
             />
           )}
         </Panel>
@@ -457,15 +1218,147 @@ export function GameCutPage({
           <RecordingDetailModal
             recordingId={selectedRecordingId}
             gameTitleById={gameTitleById}
+            games={games}
+            onUpdated={refreshRecordings}
+            onDelete={(rec) => {
+              setSelectedRecordingId(null)
+              setRecordingDeleteError('')
+              setRecordingsToDelete([rec])
+            }}
             onClose={() => setSelectedRecordingId(null)}
           />
         ) : null}
+        {editGameTargets && editGameTargets.length > 0 ? (
+          <Modal
+            title={
+              editGameTargets.length === 1
+                ? 'Edit recording game'
+                : `Edit game for ${editGameTargets.length} recordings`
+            }
+            subtitle={
+              editGameTargets.length === 1
+                ? `Choose which game "${editGameTargets[0].filename}" belongs to.`
+                : `Assign a game to all ${editGameTargets.length} selected recordings.`
+            }
+            onClose={() => {
+              if (!savingEditGame) setEditGameTargets(null)
+            }}
+          >
+            <div className="gc-modal-stack">
+              {editGameError ? (
+                <div className="inline-notice notice-error" role="alert">
+                  <span>{editGameError}</span>
+                </div>
+              ) : null}
+              <div className="form-field">
+                <span>Game</span>
+                <SearchableSelect
+                  value={editGameValue}
+                  options={[
+                    { value: '', label: 'No game' },
+                    ...buildGameSelectOptions(games),
+                  ]}
+                  placeholder="No game"
+                  searchPlaceholder="Search games…"
+                  onChange={setEditGameValue}
+                />
+              </div>
+            </div>
+            <div className="modal-actions">
+              <div className="modal-actions-spacer" />
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={savingEditGame}
+                onClick={() => setEditGameTargets(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={savingEditGame}
+                onClick={() => void handleSaveEditGame()}
+              >
+                {savingEditGame ? 'Saving…' : 'Save'}
+              </button>
+            </div>
+          </Modal>
+        ) : null}
+        {recordingsToDelete && recordingsToDelete.length > 0 ? (
+          <Modal
+            title={
+              recordingsToDelete.length === 1
+                ? 'Delete recording'
+                : `Delete ${recordingsToDelete.length} recordings`
+            }
+            subtitle={
+              recordingsToDelete.length === 1
+                ? `Remove "${recordingsToDelete[0].filename}" from StudioDeck?`
+                : `Remove ${recordingsToDelete.length} selected recordings from StudioDeck?`
+            }
+            onClose={() => {
+              if (!deletingRecording) setRecordingsToDelete(null)
+            }}
+          >
+            <div className="gc-modal-stack">
+              {recordingDeleteError ? (
+                <div className="inline-notice notice-error" role="alert">
+                  <span>{recordingDeleteError}</span>
+                </div>
+              ) : null}
+              <p className="body-copy">
+                This removes the selected{' '}
+                {recordingsToDelete.length === 1 ? 'recording entry' : 'recording entries'} from
+                StudioDeck&apos;s catalogue. Original video files on your drive will{' '}
+                <strong>not</strong> be deleted.
+              </p>
+            </div>
+            <div className="modal-actions">
+              <div className="modal-actions-spacer" />
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={deletingRecording}
+                onClick={() => setRecordingsToDelete(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={deletingRecording}
+                onClick={() => void handleConfirmDeleteRecordings()}
+              >
+                {deletingRecording
+                  ? 'Deleting…'
+                  : recordingsToDelete.length === 1
+                    ? 'Delete recording'
+                    : `Delete ${recordingsToDelete.length} recordings`}
+              </button>
+            </div>
+          </Modal>
+        ) : null}
         {ingestModal.open ? (
           <RecordingIngestModal
-            initialTab={ingestModal.tab}
+            initialSource={ingestModal.source}
             games={games}
-            onSuccess={refreshRecordings}
+            onSuccess={handleIngestSuccess}
             onClose={() => setIngestModal((prev) => ({ ...prev, open: false }))}
+          />
+        ) : null}
+        {sourceLocationsOpen ? (
+          <SourceLocationsPanel
+            onClose={() => setSourceLocationsOpen(false)}
+            onChanged={refreshRecordings}
+          />
+        ) : null}
+        {rowRelinkTarget ? (
+          <RecordingRelinkReplaceModal
+            recording={rowRelinkTarget.recording}
+            initialMode={rowRelinkTarget.mode}
+            onUpdated={refreshRecordings}
+            onClose={() => setRowRelinkTarget(null)}
           />
         ) : null}
       </div>
@@ -770,6 +1663,7 @@ export function GameCutPage({
           onAddDeliverable={handleAddDeliverable}
           onToggleDeliverableDone={handleToggleDeliverableDone}
           onPrepareUpload={(project, deliverable) => setPublishingTarget({ project, deliverable })}
+          onRecordingsChanged={() => void refreshRecordings()}
           onSelectTarget={(target) =>
             onNavigate({
               section: 'service',
@@ -800,20 +1694,22 @@ export function GameCutPage({
           onProjectStatusChanged={() => {
             onInvalidateProjects?.()
           }}
+          onRecordingStatusChanged={() => {
+            void refreshRecordings()
+          }}
+          onOpenRecordings={() =>
+            onNavigate({
+              section: 'service',
+              service: 'gamecut',
+              view: 'recordings',
+            })
+          }
           onOpenReview={(reviewId) =>
             onNavigate({
               section: 'service',
               service: 'gamecut',
               view: 'vision-review',
               reviewId: String(reviewId),
-            })
-          }
-          onOpenCandidate={(candidateKey) =>
-            onNavigate({
-              section: 'service',
-              service: 'gamecut',
-              view: 'vision-review',
-              candidateId: candidateKey,
             })
           }
         />
@@ -939,13 +1835,13 @@ export function GameCutPage({
   const workflowStages = [
     {
       step: 1,
-      title: 'Import / Upload recordings',
-      description: 'Add raw captures into GameCut media storage and index metadata.',
+      title: 'Add recordings',
+      description: 'Upload captures from this device or index existing videos from mounted storage.',
       statusLabel: 'Active',
       statusTone: 'ready' as const,
-      actionLabel: 'Import / Upload',
-      onAction: () => setIngestModal({ open: true, tab: 'upload' }),
-      icon: Upload,
+      actionLabel: 'Add recordings',
+      onAction: () => setIngestModal({ open: true, source: 'device' }),
+      icon: Plus,
     },
     {
       step: 2,
@@ -991,16 +1887,9 @@ export function GameCutPage({
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => setIngestModal({ open: true, tab: 'import' })}
+              onClick={() => setIngestModal({ open: true, source: 'device' })}
             >
-              <FolderOpen size={14} /> Import
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => setIngestModal({ open: true, tab: 'upload' })}
-            >
-              <Upload size={14} /> Upload
+              <Plus size={14} /> Add recordings
             </button>
             <button
               type="button"
@@ -1132,8 +2021,18 @@ export function GameCutPage({
                   <div className="list-row-main">
                     <span className="list-row-title">{rec.filename}</span>
                     <span className="list-row-meta tabular">
-                      {rec.video?.width || '—'} × {rec.video?.height || '—'} ·{' '}
-                      {rec.video?.codec || 'Unknown'} · {rec.hdr?.type || 'SDR'}
+                      {rec.video?.resolution_label ||
+                        (rec.video?.width && rec.video?.height
+                          ? `${rec.video.width} × ${rec.video.height}`
+                          : '—')}{' '}
+                      ·{' '}
+                      {rec.video?.codec ||
+                        (rec.availability === 'unverified' ||
+                        rec.fingerprint_status === 'pending' ||
+                        rec.fingerprint_status === 'in_progress'
+                          ? 'Pending…'
+                          : '—')}{' '}
+                      · {rec.hdr?.type || 'SDR'}
                     </span>
                   </div>
                   <span className="row-meta-right tabular">
@@ -1196,6 +2095,8 @@ export function GameCutPage({
         <RecordingDetailModal
           recordingId={selectedRecordingId}
           gameTitleById={gameTitleById}
+          games={games}
+          onUpdated={refreshRecordings}
           onClose={() => setSelectedRecordingId(null)}
         />
       ) : null}
@@ -1292,9 +2193,9 @@ export function GameCutPage({
       ) : null}
       {ingestModal.open ? (
         <RecordingIngestModal
-          initialTab={ingestModal.tab}
+          initialSource={ingestModal.source}
           games={games}
-          onSuccess={refreshRecordings}
+          onSuccess={handleIngestSuccess}
           onClose={() => setIngestModal((prev) => ({ ...prev, open: false }))}
         />
       ) : null}

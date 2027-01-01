@@ -1,21 +1,24 @@
 from __future__ import annotations
 
-from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import exists, func, or_, select
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.config import Settings
 from app.modules.gamecut.models import (
     Game,
     MediaMetadata,
     Project,
+    ProjectRecording,
     Recording,
     RecordingFileVersion,
     StorageVolume,
 )
+from app.modules.gamecut.models.common import utcnow
 from app.modules.gamecut.schemas.catalog import (
     GameCreate,
     GameUpdate,
     RecordingCreate,
+    RecordingResponse,
     RecordingUpdate,
     StorageVolumeCreate,
     StorageVolumeUpdate,
@@ -52,6 +55,8 @@ RECORDING_SORT_COLUMNS = {
     "duration_seconds": Recording.duration_seconds,
     "file_size_bytes": Recording.file_size_bytes,
     "recorded_at": Recording.recorded_at,
+    "source_modified_at": Recording.source_modified_at,
+    "completed_at": Recording.completed_at,
     "created_at": Recording.created_at,
 }
 
@@ -336,7 +341,29 @@ def _recording_eager_options() -> tuple[object, ...]:
     return (
         selectinload(Recording.media_metadata),
         selectinload(Recording.file_versions),
+        joinedload(Recording.game),
+        joinedload(Recording.storage_volume),
+        selectinload(Recording.project_links).joinedload(ProjectRecording.project),
     )
+
+
+def serialize_recording(recording: Recording) -> RecordingResponse:
+    """Validate a Recording ORM object and attach lightweight relational labels for History/UI."""
+    response = RecordingResponse.model_validate(recording)
+    response.game_title = recording.game.title if recording.game is not None else None
+    response.storage_volume_name = (
+        recording.storage_volume.name if recording.storage_volume is not None else None
+    )
+    project_names: list[str] = []
+    seen: set[str] = set()
+    for link in recording.project_links or []:
+        project = getattr(link, "project", None)
+        if project is not None and project.name and project.name not in seen:
+            seen.add(project.name)
+            project_names.append(project.name)
+    response.associated_project_names = project_names
+    response.file_verified = recording.availability == "available" and bool(recording.sha256)
+    return response
 
 
 def _validate_recording_refs(
@@ -359,6 +386,10 @@ def create_recording(db: Session, payload: RecordingCreate) -> Recording:
     )
 
     data = payload.model_dump(exclude={"media_metadata", "file_versions"})
+    if data.get("workflow_status") == "completed" and data.get("completed_at") is None:
+        data["completed_at"] = utcnow()
+    elif data.get("workflow_status", "active") == "active":
+        data["completed_at"] = None
     recording = Recording(**data)
 
     if payload.media_metadata is not None:
@@ -389,6 +420,9 @@ def list_recordings(
     storage_volume_id: int | None = None,
     availability: str | None = None,
     review_status: str | None = None,
+    workflow_status: str | None = None,
+    attention_only: bool = False,
+    processing_only: bool = False,
     include_deleted: bool = False,
     search: str | None = None,
     sort_by: str = "created_at",
@@ -407,13 +441,37 @@ def list_recordings(
         stmt = stmt.where(Recording.availability == availability)
     if review_status:
         stmt = stmt.where(Recording.review_status == review_status)
-    if search:
+    if workflow_status:
+        stmt = stmt.where(Recording.workflow_status == workflow_status)
+    if attention_only:
+        stmt = stmt.where(Recording.availability.in_(("missing", "offline", "disconnected", "changed")))
+    if processing_only:
+        stmt = stmt.where(Recording.availability.in_(("pending_ingest", "unverified")))
+    if search and search.strip():
         pattern = f"%{escape_like(search.strip())}%"
+        game_match = exists(
+            select(1).where(
+                Game.id == Recording.game_id,
+                Game.title.ilike(pattern, escape="\\"),
+            )
+        )
+        project_match = exists(
+            select(1)
+            .select_from(ProjectRecording)
+            .join(Project, Project.id == ProjectRecording.project_id)
+            .where(
+                ProjectRecording.recording_id == Recording.id,
+                Project.name.ilike(pattern, escape="\\"),
+            )
+        )
         stmt = stmt.where(
             or_(
                 Recording.filename.ilike(pattern, escape="\\"),
+                Recording.original_filename.ilike(pattern, escape="\\"),
                 Recording.relative_path.ilike(pattern, escape="\\"),
                 Recording.sha256.ilike(pattern, escape="\\"),
+                game_match,
+                project_match,
             )
         )
 
@@ -425,7 +483,7 @@ def list_recordings(
         .limit(limit)
         .offset(offset)
     )
-    items = list(db.execute(items_stmt).scalars().all())
+    items = list(db.execute(items_stmt).scalars().unique().all())
     return items, total
 
 
@@ -447,6 +505,7 @@ def update_recording(
     payload: RecordingUpdate,
 ) -> Recording:
     recording = get_recording(db, recording_id)
+    previous_workflow_status = recording.workflow_status
     updates = payload.model_dump(exclude_unset=True)
 
     has_media_update = "media_metadata" in updates
@@ -460,8 +519,16 @@ def update_recording(
     apply_updates(
         recording,
         updates,
-        non_nullable_fields=frozenset({"filename", "relative_path", "availability", "review_status", "is_deleted"}),
+        non_nullable_fields=frozenset(
+            {"filename", "relative_path", "availability", "review_status", "workflow_status", "is_deleted"}
+        ),
     )
+
+    if recording.workflow_status == "completed":
+        if previous_workflow_status != "completed" or recording.completed_at is None:
+            recording.completed_at = utcnow()
+    elif previous_workflow_status == "completed" or recording.completed_at is not None:
+        recording.completed_at = None
 
     if has_media_update:
         if media_update is None:
@@ -473,6 +540,16 @@ def update_recording(
 
     commit_or_conflict(db, "Update conflicts with an existing (storage_volume_id, relative_path).")
     return get_recording(db, recording_id)
+
+
+def complete_recording(db: Session, recording_id: int) -> Recording:
+    """Manually mark a recording as completed so it moves into History without touching files."""
+    return update_recording(db, recording_id, RecordingUpdate(workflow_status="completed"))
+
+
+def restore_recording(db: Session, recording_id: int) -> Recording:
+    """Restore a completed recording back to active Recordings without duplicating rows or touching files."""
+    return update_recording(db, recording_id, RecordingUpdate(workflow_status="active"))
 
 
 def delete_recording(db: Session, recording_id: int) -> None:

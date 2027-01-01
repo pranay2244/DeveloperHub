@@ -78,6 +78,16 @@ def db_session_factory(migrated_engine: Engine) -> sessionmaker[Session]:
 
 
 @pytest.fixture()
+def db_session(db_session_factory: sessionmaker[Session]) -> Generator[Session, None, None]:
+    """Yield a SQLAlchemy session bound to the isolated Alembic-migrated database."""
+    session = db_session_factory()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+@pytest.fixture()
 def client(
     test_settings: Settings,
     db_session_factory: sessionmaker[Session],

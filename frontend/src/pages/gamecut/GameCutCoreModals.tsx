@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Check,
+  CheckCircle2,
+  Copy,
   Download,
   Film,
   History,
@@ -8,12 +10,15 @@ import {
   Pencil,
   Play,
   Plus,
+  Replace,
   RotateCcw,
+  ShieldCheck,
   Trash2,
   Unlink,
 } from 'lucide-react'
 import { PageHeader } from '../../components/layout/PageHeader'
 import { DateTimePicker } from '../../components/ui/DateTimePicker'
+import { RecordingRelinkReplaceModal, type RelinkReplaceMode } from './RecordingRelinkReplaceModal'
 import { CustomSelect, SearchableSelect } from '../../components/ui/SelectControls'
 import { buildGameSelectOptions } from '../../components/ui/selectUtils'
 import { EmptyState, Modal, Panel } from '../../components/ui/UiPrimitives'
@@ -26,6 +31,9 @@ import {
   PROJECT_STATUS_DESCRIPTIONS,
   PROJECT_STATUS_LABELS,
   PROJECT_STATUS_OPTIONS,
+  formatAvailabilityMeta,
+  formatRecordingDuration,
+  formatRecordingSize,
   getCoreLifecycleTone,
   getProductionStatusTone,
   slugifyProjectName,
@@ -37,6 +45,7 @@ import type {
   BackendDeliverable,
   BackendGame,
   BackendProduction,
+  BackendStorageVolume,
   GameCutAspectRatio,
   GameCutDeliverableLifecycle,
   GameCutDeliverableType,
@@ -46,19 +55,12 @@ import type {
   GameCutProjectStatus,
   Project,
   Recording,
+  RecordingRelinkResponse,
+  RecordingVerifyResponse,
 } from '../../types/domain'
 
-function formatDuration(seconds?: number | null): string {
-  if (!seconds) return '—'
-  if (seconds < 60) return `${Math.round(seconds)}s`
-  return `${Math.round(seconds / 60)} min`
-}
-
-function formatSize(bytes?: number | null): string {
-  if (!bytes) return '—'
-  if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toFixed(2)} GB`
-  return `${Math.round(bytes / 1_048_576)} MB`
-}
+const formatDuration = formatRecordingDuration
+const formatSize = formatRecordingSize
 
 function formatDateTime(iso?: string | null): string {
   if (!iso) return '—'
@@ -69,25 +71,65 @@ function formatDateTime(iso?: string | null): string {
 export function RecordingDetailModal({
   recordingId,
   gameTitleById,
+  games,
+  onUpdated,
+  onDelete,
   onClose,
 }: {
   recordingId: number
   gameTitleById: ReadonlyMap<number, string>
+  games?: BackendGame[]
+  onUpdated?: () => Promise<void> | void
+  onDelete?: (recording: Recording) => void
   onClose: () => void
 }) {
   const [recording, setRecording] = useState<Recording | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [copiedPath, setCopiedPath] = useState(false)
+
+  // Verify state
+  const [verifying, setVerifying] = useState(false)
+  const [verifyResult, setVerifyResult] = useState<RecordingVerifyResponse | null>(null)
+
+  // Relink state
+  const [relinkOpen, setRelinkOpen] = useState(false)
+  const [volumes, setVolumes] = useState<BackendStorageVolume[]>([])
+  const [relinkVolumeId, setRelinkVolumeId] = useState<string>('')
+  const [relinkRelativePath, setRelinkRelativePath] = useState<string>('')
+  const [relinking, setRelinking] = useState(false)
+  const [relinkResult, setRelinkResult] = useState<RecordingRelinkResponse | null>(null)
+  const [relinkError, setRelinkError] = useState('')
+  const [relinkReplaceModal, setRelinkReplaceModal] = useState<RelinkReplaceMode | null>(null)
+  const [updatingStatus, setUpdatingStatus] = useState(false)
+  const [gameDraftId, setGameDraftId] = useState('')
+  const [savingGame, setSavingGame] = useState(false)
+  const [gameSaved, setGameSaved] = useState(false)
+
+  const gameOptions = useMemo(
+    () => [
+      { value: '', label: 'No game' },
+      ...buildGameSelectOptions(games ?? []),
+    ],
+    [games],
+  )
 
   useEffect(() => {
     let active = true
     setLoading(true)
     setError('')
+    setVerifyResult(null)
+    setRelinkResult(null)
+    setRelinkError('')
+    setGameSaved(false)
     gameCutApi
       .getRecording(recordingId)
       .then((data) => {
         if (!active) return
         setRecording(data)
+        setGameDraftId(data.game_id != null ? String(data.game_id) : '')
+        setRelinkVolumeId(data.storage_volume_id ? String(data.storage_volume_id) : '')
+        setRelinkRelativePath(data.relative_path || '')
       })
       .catch((err) => {
         if (!active) return
@@ -101,16 +143,128 @@ export function RecordingDetailModal({
     }
   }, [recordingId])
 
+  useEffect(() => {
+    if (!relinkOpen || volumes.length > 0) return
+    let active = true
+    gameCutApi
+      .listAllStorageVolumes()
+      .then((items) => {
+        if (!active) return
+        setVolumes(items)
+        setRelinkVolumeId((current) => current || (items[0] ? String(items[0].id) : ''))
+      })
+      .catch(() => {
+        // Ignore silent volume load errors; user sees error on submit.
+      })
+    return () => {
+      active = false
+    }
+  }, [relinkOpen, volumes.length])
+
+  const handleCopyPath = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopiedPath(true)
+      window.setTimeout(() => setCopiedPath(false), 1800)
+    } catch {
+      setCopiedPath(false)
+    }
+  }
+
+  const handleVerify = async (forceHash = false) => {
+    if (!recording) return
+    setVerifying(true)
+    setError('')
+    try {
+      const result = await gameCutApi.verifyRecording(recording.id, { forceHash })
+      setVerifyResult(result)
+      setRecording(result.recording)
+      await onUpdated?.()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setVerifying(false)
+    }
+  }
+
+  const handleRelink = async (registerAsNew = false) => {
+    if (!recording || !relinkRelativePath.trim()) {
+      setRelinkError('Enter the relative path to the candidate file on the selected volume.')
+      return
+    }
+    setRelinking(true)
+    setRelinkError('')
+    try {
+      const res = await gameCutApi.relinkRecording(recording.id, {
+        storage_volume_id: relinkVolumeId ? Number(relinkVolumeId) : null,
+        relative_path: relinkRelativePath.trim(),
+        register_as_new: registerAsNew,
+      })
+      setRelinkResult(res)
+      if (res.status === 'relinked' && res.recording) {
+        setRecording(res.recording)
+        await onUpdated?.()
+      } else if (res.status === 'registered_new') {
+        await onUpdated?.()
+      }
+    } catch (err) {
+      setRelinkError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRelinking(false)
+    }
+  }
+
+  const handleSaveGame = async () => {
+    if (!recording) return
+    const nextGameId = gameDraftId ? Number(gameDraftId) : null
+    if (nextGameId !== null && !Number.isFinite(nextGameId)) return
+    setSavingGame(true)
+    setGameSaved(false)
+    setError('')
+    try {
+      const updated = await gameCutApi.updateRecording(recording.id, { game_id: nextGameId })
+      setRecording(updated)
+      setGameDraftId(updated.game_id != null ? String(updated.game_id) : '')
+      setGameSaved(true)
+      await onUpdated?.()
+      window.setTimeout(() => setGameSaved(false), 1800)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingGame(false)
+    }
+  }
+
+  const handleWorkflowToggle = async () => {
+    if (!recording) return
+    setUpdatingStatus(true)
+    setError('')
+    try {
+      const updated =
+        (recording.workflow_status ?? 'active') === 'completed'
+          ? await gameCutApi.restoreRecording(recording.id)
+          : await gameCutApi.completeRecording(recording.id)
+      setRecording(updated)
+      await onUpdated?.()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setUpdatingStatus(false)
+    }
+  }
+
   const meta = recording?.media_metadata ?? null
   const gameTitle =
     recording?.game_id !== null && recording?.game_id !== undefined
-      ? gameTitleById.get(recording.game_id)
-      : undefined
+      ? gameTitleById.get(recording.game_id) ?? recording.game_title ?? undefined
+      : recording?.game_title ?? undefined
+  const availMeta = formatAvailabilityMeta(recording?.availability)
 
   return (
     <Modal
       title={recording ? recording.filename : `Recording #${recordingId}`}
-      subtitle="GameCut Core metadata record · GET /api/gamecut/recordings/{id}"
+      subtitle="Source-referenced recording details & identity verification"
+      size="lg"
       onClose={onClose}
     >
       <div className="gc-modal-stack">
@@ -123,26 +277,235 @@ export function RecordingDetailModal({
 
         {recording ? (
           <>
-            <div className="inline-notice" role="status">
+            <div
+              className={`inline-notice${
+                availMeta.tone === 'danger' ? ' notice-error' : ''
+              }`}
+              role="status"
+            >
               <span>
-                {recording.file_verified
-                  ? 'File presence verified by backend.'
-                  : 'Disk presence not verified by backend (file_verified: false). Use Import or Upload to ingest verified files.'}
+                <strong>{availMeta.label}:</strong>{' '}
+                {verifyResult?.permission_guidance || verifyResult?.reason || availMeta.hint}
               </span>
             </div>
+
+            <div
+              className="rec-detail-status-row"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
+              }}
+            >
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={updatingStatus}
+                onClick={() => void handleWorkflowToggle()}
+              >
+                {(recording.workflow_status ?? 'active') === 'completed' ? (
+                  <>
+                    <RotateCcw size={13} /> Restore to Videos
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 size={13} /> Mark done (send to History)
+                  </>
+                )}
+              </button>
+              {onDelete ? (
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  disabled={updatingStatus}
+                  title="Remove recording from StudioDeck (keeps original file on disk)"
+                  onClick={() => onDelete(recording)}
+                >
+                  <Trash2 size={13} /> Delete
+                </button>
+              ) : null}
+            </div>
+
+            <div className="rec-detail-actions">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={verifying}
+                onClick={() => void handleVerify(false)}
+                title="Re-check that the original file is still present and matches its saved size and modified time"
+              >
+                <ShieldCheck size={13} /> {verifying ? 'Re-verifying…' : 'Re-verify file'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={verifying}
+                onClick={() => void handleVerify(true)}
+                title="Recompute streaming SHA-256 hash against the file on disk"
+              >
+                Re-hash SHA-256
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setRelinkReplaceModal('relink')}
+              >
+                <Link2 size={13} /> Relink original
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setRelinkReplaceModal('replace')}
+              >
+                <Replace size={13} /> Replace source video
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setRelinkOpen((prev) => !prev)
+                  setRelinkResult(null)
+                  setRelinkError('')
+                }}
+              >
+                {relinkOpen ? 'Hide volume path' : 'Manual path'}
+              </button>
+            </div>
+            {relinkReplaceModal ? (
+              <RecordingRelinkReplaceModal
+                recording={recording}
+                initialMode={relinkReplaceModal}
+                onUpdated={async (updated) => {
+                  if (updated) setRecording(updated)
+                  await onUpdated?.()
+                }}
+                onClose={() => setRelinkReplaceModal(null)}
+              />
+            ) : null}
+
+            {relinkOpen ? (
+              <div className="rec-relink-panel">
+                <span className="vr-subtle-label">Relink moved or renamed source file</span>
+                <p className="vr-note">
+                  Relinking succeeds only when the selected file matches this recording&apos;s SHA-256
+                  fingerprint. Existing project links and game associations are preserved.
+                </p>
+                <div className="rec-relink-grid">
+                  <div className="form-field">
+                    <label htmlFor="relink-volume">Source volume</label>
+                    <CustomSelect
+                      id="relink-volume"
+                      value={relinkVolumeId}
+                      options={volumes.map((v) => ({
+                        value: String(v.id),
+                        label: `${v.name} (${v.mount_path})`,
+                      }))}
+                      onChange={setRelinkVolumeId}
+                    />
+                  </div>
+                  <div className="form-field">
+                    <label htmlFor="relink-path">Relative path on volume</label>
+                    <input
+                      id="relink-path"
+                      type="text"
+                      value={relinkRelativePath}
+                      placeholder="captures/renamed-file.mp4"
+                      onChange={(e) => setRelinkRelativePath(e.target.value)}
+                    />
+                  </div>
+                </div>
+                {relinkError ? (
+                  <div className="inline-notice notice-error" role="alert">
+                    <span>{relinkError}</span>
+                  </div>
+                ) : null}
+                {relinkResult ? (
+                  <div
+                    className={`inline-notice${
+                      relinkResult.status === 'hash_mismatch' ? ' notice-error' : ''
+                    }`}
+                    role="status"
+                  >
+                    <span>{relinkResult.reason}</span>
+                  </div>
+                ) : null}
+                <div className="rec-detail-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={relinking || !relinkRelativePath.trim()}
+                    onClick={() => void handleRelink(false)}
+                  >
+                    {relinking ? 'Checking SHA-256…' : 'Verify & relink'}
+                  </button>
+                  {relinkResult?.status === 'hash_mismatch' ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={relinking}
+                      onClick={() => void handleRelink(true)}
+                    >
+                      Register as new recording
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
 
             <div className="gc-history-facts">
               <div>
                 <span className="vr-subtle-label">Availability</span>
-                <p>{recording.availability || '—'}</p>
+                <p>{availMeta.label}</p>
               </div>
               <div>
-                <span className="vr-subtle-label">Review status</span>
-                <p>{recording.review_status || '—'}</p>
+                <span className="vr-subtle-label">Workflow status</span>
+                <p>{recording.workflow_status === 'completed' ? 'Completed' : 'Active'}</p>
               </div>
               <div>
                 <span className="vr-subtle-label">Game</span>
-                <p>{gameTitle || (recording.game_id ? `Game #${recording.game_id}` : '—')}</p>
+                {games ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                    <div style={{ flex: 1, minWidth: 140 }}>
+                      <SearchableSelect
+                        value={gameDraftId}
+                        options={gameOptions}
+                        placeholder="No game"
+                        searchPlaceholder="Search games…"
+                        onChange={(val) => {
+                          setGameDraftId(val)
+                          setGameSaved(false)
+                        }}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={
+                        savingGame ||
+                        gameDraftId === (recording.game_id != null ? String(recording.game_id) : '')
+                      }
+                      onClick={() => void handleSaveGame()}
+                    >
+                      {savingGame ? 'Saving…' : gameSaved ? 'Saved' : 'Save'}
+                    </button>
+                  </div>
+                ) : (
+                  <p>{gameTitle || (recording.game_id ? `Game #${recording.game_id}` : '—')}</p>
+                )}
+              </div>
+              <div>
+                <span className="vr-subtle-label">Projects</span>
+                <p>
+                  {recording.associated_project_names?.length
+                    ? recording.associated_project_names.join(', ')
+                    : '—'}
+                </p>
+              </div>
+              <div>
+                <span className="vr-subtle-label">Source volume</span>
+                <p>{recording.storage_volume_name || recording.volume_identity || '—'}</p>
               </div>
               <div>
                 <span className="vr-subtle-label">Duration</span>
@@ -152,24 +515,67 @@ export function RecordingDetailModal({
                 <span className="vr-subtle-label">File size</span>
                 <p className="tabular">{formatSize(recording.file_size_bytes)}</p>
               </div>
-              <div>
-                <span className="vr-subtle-label">Recorded at</span>
-                <p className="tabular">{formatDateTime(recording.recorded_at)}</p>
-              </div>
             </div>
 
             <div className="form-grid">
               <div className="form-field form-span-2">
+                <span>Canonical source path</span>
+                <div className="rec-path-row">
+                  <p className="rec-path-text">
+                    {recording.source_path || recording.relative_path || '—'}
+                  </p>
+                  {recording.source_path || recording.relative_path ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() =>
+                        void handleCopyPath(recording.source_path || recording.relative_path || '')
+                      }
+                    >
+                      {copiedPath ? <Check size={12} /> : <Copy size={12} />}{' '}
+                      {copiedPath ? 'Copied' : 'Copy path'}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+              <div className="form-field">
                 <span>Relative path</span>
                 <p className="vr-note tabular">{recording.relative_path || '—'}</p>
+              </div>
+              <div className="form-field">
+                <span>Volume identity</span>
+                <p className="vr-note tabular">{recording.volume_identity || '—'}</p>
               </div>
               <div className="form-field">
                 <span>Original filename</span>
                 <p className="vr-note">{recording.original_filename || '—'}</p>
               </div>
               <div className="form-field">
-                <span>SHA-256</span>
-                <p className="vr-note tabular">{recording.sha256 || '—'}</p>
+                <span>Fingerprint status</span>
+                <p className="vr-note tabular">
+                  {recording.fingerprint_status || 'pending'}
+                  {typeof recording.fingerprint_progress_pct === 'number'
+                    ? ` (${recording.fingerprint_progress_pct}%)`
+                    : ''}
+                  {recording.fingerprint_error ? ` · ${recording.fingerprint_error}` : ''}
+                </p>
+              </div>
+              <div className="form-field form-span-2">
+                <span>SHA-256 fingerprint</span>
+                <p className="vr-note tabular">{recording.sha256 || 'Not computed yet'}</p>
+              </div>
+              <div className="form-field">
+                <span>File identity (device / inode)</span>
+                <p className="vr-note tabular">
+                  {recording.source_device_id || '—'} / {recording.source_inode || '—'}
+                </p>
+              </div>
+              <div className="form-field">
+                <span>Source modified / last verified</span>
+                <p className="vr-note tabular">
+                  {formatDateTime(recording.source_modified_at)} ·{' '}
+                  {formatDateTime(recording.last_verified_at)}
+                </p>
               </div>
             </div>
 
@@ -185,7 +591,11 @@ export function RecordingDetailModal({
                     <div>
                       <span className="vr-subtle-label">Video</span>
                       <p className="tabular">
-                        {meta.width && meta.height ? `${meta.width} × ${meta.height}` : '—'}
+                        {meta.width && meta.height
+                          ? meta.resolution_label && meta.resolution_label !== `${meta.width} × ${meta.height}`
+                            ? `${meta.resolution_label} (${meta.width} × ${meta.height})`
+                            : `${meta.width} × ${meta.height}`
+                          : meta.resolution_label || '—'}
                         {meta.fps ? ` · ${meta.fps} fps` : ''}
                       </p>
                     </div>
@@ -213,6 +623,13 @@ export function RecordingDetailModal({
                       <p className="tabular">{formatDateTime(meta.probed_at)}</p>
                     </div>
                   </div>
+                  {!meta.probed_at ? (
+                    <p className="vr-note">
+                      Detailed technical metadata is unavailable for this file (for example,{' '}
+                      <code>ffprobe</code> was unavailable during ingest or analysis has not run
+                      yet).
+                    </p>
+                  ) : null}
                 </div>
               </details>
             ) : (

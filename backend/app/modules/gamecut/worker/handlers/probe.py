@@ -7,7 +7,9 @@ import time
 from typing import Any
 
 from app.modules.gamecut.services.ingest_service import (
+    _normalize_codec_name,
     _parse_ratio,
+    _select_primary_video_stream,
     _to_non_negative_int,
     _to_positive_float,
     _to_positive_int,
@@ -51,10 +53,7 @@ def _parse_timeout(payload: dict[str, Any], default_timeout: float) -> float:
 def _extract_probe_metadata(raw_probe: dict[str, Any], fallback_ext: str) -> tuple[float | None, dict[str, Any]]:
     fmt = raw_probe.get("format") if isinstance(raw_probe.get("format"), dict) else {}
     streams = raw_probe.get("streams") if isinstance(raw_probe.get("streams"), list) else []
-    video_stream = next(
-        (s for s in streams if isinstance(s, dict) and s.get("codec_type") == "video"),
-        None,
-    )
+    video_stream = _select_primary_video_stream(streams)
     audio_streams = [s for s in streams if isinstance(s, dict) and s.get("codec_type") == "audio"]
     subtitle_streams = [s for s in streams if isinstance(s, dict) and s.get("codec_type") == "subtitle"]
     audio_stream = audio_streams[0] if audio_streams else None
@@ -93,9 +92,7 @@ def _extract_probe_metadata(raw_probe: dict[str, Any], fallback_ext: str) -> tup
         "container_format": container,
         "duration_seconds": duration,
         "video_codec": (
-            str(video_stream.get("codec_name")).strip()[:64]
-            if video_stream and video_stream.get("codec_name")
-            else None
+            _normalize_codec_name(video_stream.get("codec_name")) if video_stream else None
         ),
         "video_profile": (
             str(video_stream.get("profile")).strip()[:64]

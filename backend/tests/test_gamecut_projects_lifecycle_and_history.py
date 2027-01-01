@@ -212,7 +212,7 @@ def test_migration_0013_preserves_existing_projects_and_children(
 
     engine.dispose()
 
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "0013_project_completed_at_and_on_hold")
     engine = create_engine(test_settings.effective_database_url, future=True)
 
     with engine.connect() as conn:
@@ -267,7 +267,7 @@ def test_migration_0013_downgrade_and_reupgrade_without_on_hold(
     test_settings: Settings,
 ) -> None:
     cfg = make_alembic_config(test_settings.effective_database_url)
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "0013_project_completed_at_and_on_hold")
 
     engine = create_engine(test_settings.effective_database_url, future=True)
     now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(sep=" ")
@@ -341,7 +341,7 @@ def test_migration_0013_downgrade_and_reupgrade_without_on_hold(
     _assert_sqlite_healthy(engine)
     engine.dispose()
 
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "0013_project_completed_at_and_on_hold")
     engine = create_engine(test_settings.effective_database_url, future=True)
     with engine.connect() as conn:
         assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == (
@@ -365,7 +365,7 @@ def test_migration_0013_downgrade_refuses_on_hold_projects(
     test_settings: Settings,
 ) -> None:
     cfg = make_alembic_config(test_settings.effective_database_url)
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "0013_project_completed_at_and_on_hold")
 
     engine = create_engine(test_settings.effective_database_url, future=True)
     now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(sep=" ")

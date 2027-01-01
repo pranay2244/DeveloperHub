@@ -52,6 +52,7 @@ export interface VisionReviewStateParams {
 
 export interface ListReviewsParams {
   lifecycleStatus?: ReviewLifecycleStatus
+  completedOnly?: boolean
   aiAnalysisStatus?: ReviewAiAnalysisStatus
   projectId?: number
   search?: string
@@ -86,6 +87,7 @@ export const visionReviewApi = {
   listReviews: (params: ListReviewsParams = {}): Promise<PaginatedResponse<VisionReviewSummary>> => {
     const query = buildQuery({
       lifecycle_status: params.lifecycleStatus,
+      completed_only: params.completedOnly ? 'true' : undefined,
       ai_analysis_status: params.aiAnalysisStatus,
       project_id: params.projectId,
       search: params.search?.trim(),

@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -31,10 +32,12 @@ from app.modules.gamecut.schemas.catalog import (
     RecordingImportRequest,
     RecordingImportResponse,
     RecordingResponse,
+    StorageDirectoryResponse,
     StorageFileListResponse,
     StorageMediaFileResponse,
+    StorageVolumeResponse,
 )
-from app.modules.gamecut.services import catalog_service
+from app.modules.gamecut.services import catalog_service, volume_discovery_service
 from app.modules.gamecut.services.exceptions import (
     ConflictError,
     GameCutServiceError,
@@ -220,6 +223,40 @@ def _is_within_root(
     return resolved_target.is_relative_to(resolved_root) and resolved_target != resolved_root
 
 
+def _is_game_images_path(candidate: Path, settings: Settings) -> bool:
+    """Return True if candidate equals or resides inside the isolated game_images storage directory."""
+    try:
+        resolved_candidate = Path(os.path.realpath(os.fspath(candidate)))
+        resolved_game_images = Path(os.path.realpath(os.fspath(settings.effective_game_images_dir)))
+        return resolved_candidate == resolved_game_images or resolved_candidate.is_relative_to(
+            resolved_game_images
+        )
+    except OSError:
+        return False
+
+
+def _assert_not_game_images_path(candidate: Path, settings: Settings) -> None:
+    if _is_game_images_path(candidate, settings):
+        raise ValidationError(
+            "The game_images directory is reserved for game catalogue artwork and cannot be used for video recordings."
+        )
+
+
+def _is_volume_root_approved(
+    resolved_root: Path,
+    approved_roots: list[Path],
+    volume: StorageVolume | None,
+    settings: Settings | None = None,
+) -> bool:
+    if any(_is_within_root(resolved_root, approved, allow_equal=True) for approved in approved_roots):
+        return True
+    if volume is not None and volume_discovery_service.is_eligible_external_mount_path(resolved_root):
+        return True
+    if volume_discovery_service.is_user_approved_source_volume(volume, resolved_root, settings):
+        return True
+    return False
+
+
 def resolve_storage_root(
     db: Session,
     settings: Settings,
@@ -238,7 +275,7 @@ def resolve_storage_root(
         if not volume.is_online:
             raise VolumeUnavailableError(f"Storage volume '{volume.name}' is marked offline.")
         root = Path(volume.mount_path).resolve()
-        if not any(_is_within_root(root, approved, allow_equal=True) for approved in approved_roots):
+        if not _is_volume_root_approved(root, approved_roots, volume, settings):
             raise ValidationError(
                 f"Storage volume '{volume.name}' is outside approved media roots."
             )
@@ -252,7 +289,7 @@ def resolve_storage_root(
         candidate_vol = db.execute(default_stmt).scalar_one_or_none()
         if candidate_vol is not None:
             candidate_root = Path(candidate_vol.mount_path).resolve()
-            if any(_is_within_root(candidate_root, approved, allow_equal=True) for approved in approved_roots):
+            if _is_volume_root_approved(candidate_root, approved_roots, candidate_vol, settings):
                 volume = candidate_vol
                 root = candidate_root
             else:
@@ -260,19 +297,205 @@ def resolve_storage_root(
         else:
             root = approved_roots[0]
 
+    _assert_not_game_images_path(root, settings)
+
     try:
         if create_if_default_missing and volume is None and not root.exists():
             root.mkdir(parents=True, exist_ok=True)
-        if not root.exists() or not root.is_dir():
-            label = volume.name if volume is not None else "default media storage"
-            raise VolumeUnavailableError(f"Storage root for '{label}' is inaccessible.")
-    except VolumeUnavailableError:
-        raise
     except OSError as exc:
         label = volume.name if volume is not None else "default media storage"
-        raise VolumeUnavailableError(f"Storage root for '{label}' could not be accessed.") from exc
+        raise VolumeUnavailableError(f"Storage root for '{label}' could not be created.") from exc
+
+    probe = volume_discovery_service.probe_volume_access(root)
+    if probe.access_mode == "permission_denied":
+        label = volume.name if volume is not None else "default media storage"
+        guidance = probe.permission_guidance or volume_discovery_service.build_macos_permission_guidance()
+        raise VolumeUnavailableError(f"Permission denied accessing '{label}'. {guidance}")
+    if probe.access_mode == "unavailable":
+        label = volume.name if volume is not None else "default media storage"
+        raise VolumeUnavailableError(
+            probe.unavailable_reason or f"Storage root for '{label}' is inaccessible."
+        )
 
     return root, volume
+
+
+def _is_directory_writable(directory: Path) -> bool:
+    """Return True if the directory appears writable on a non-read-only filesystem."""
+    try:
+        if not os.access(directory, os.W_OK | os.X_OK):
+            return False
+        if hasattr(os, "statvfs") and hasattr(os, "ST_RDONLY"):
+            vfs = os.statvfs(directory)
+            if vfs.f_flag & os.ST_RDONLY:
+                return False
+        return True
+    except OSError:
+        return False
+
+
+def _slugify_volume_key(raw: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", "-", raw.lower()).strip("-")
+    return (cleaned or "media-root")[:100]
+
+
+def _infer_volume_type(root: Path) -> str:
+    as_posix = root.as_posix().lower()
+    if as_posix.startswith(("/volumes/", "/media/", "/mnt/")):
+        return "external"
+    return "local"
+
+
+def _derive_volume_display_name(root: Path, index: int) -> str:
+    name = root.name.strip()
+    if name:
+        return name[:120]
+    return f"Media Storage {index + 1}"
+
+
+def sync_approved_media_volumes(db: Session, settings: Settings) -> None:
+    """Reconcile explicitly approved media roots into StorageVolume rows without modifying existing records."""
+    approved_roots = [root.resolve() for root in settings.effective_vision_review_media_roots]
+    if not approved_roots:
+        return
+
+    existing_volumes = list(db.execute(select(StorageVolume).order_by(StorageVolume.id.asc())).scalars().all())
+    existing_paths: set[str] = set()
+    used_names: set[str] = set()
+    used_keys: set[str] = set()
+    has_default = False
+
+    for vol in existing_volumes:
+        try:
+            existing_paths.add(os.path.realpath(vol.mount_path))
+        except OSError:
+            existing_paths.add(vol.mount_path)
+        used_names.add(vol.name.lower())
+        used_keys.add(vol.volume_key.lower())
+        if vol.is_default:
+            has_default = True
+
+    created_any = False
+    for index, root in enumerate(approved_roots):
+        canonical_root = os.path.realpath(os.fspath(root))
+        if canonical_root in existing_paths:
+            continue
+
+        base_name = _derive_volume_display_name(root, index)
+        candidate_name = base_name
+        name_suffix = 2
+        while candidate_name.lower() in used_names:
+            candidate_name = f"{base_name[:110]} ({name_suffix})"
+            name_suffix += 1
+
+        base_key = _slugify_volume_key(f"{base_name}-{index + 1}" if index > 0 else base_name)
+        candidate_key = base_key
+        key_suffix = 2
+        while candidate_key.lower() in used_keys:
+            candidate_key = f"{base_key[:95]}-{key_suffix}"
+            key_suffix += 1
+
+        is_dir_online = False
+        total_bytes: int | None = None
+        free_bytes: int | None = None
+        try:
+            if root.exists() and root.is_dir():
+                is_dir_online = True
+                usage = shutil.disk_usage(root)
+                total_bytes = int(usage.total)
+                free_bytes = int(usage.free)
+        except OSError:
+            is_dir_online = False
+
+        volume = StorageVolume(
+            name=candidate_name,
+            volume_key=candidate_key,
+            mount_path=root.as_posix(),
+            volume_type=_infer_volume_type(root),
+            is_online=is_dir_online,
+            is_default=(not has_default and index == 0),
+            total_bytes=total_bytes,
+            free_bytes=free_bytes,
+            notes="Discovered from configured VISION_REVIEW_MEDIA_ROOTS.",
+        )
+        db.add(volume)
+        existing_paths.add(canonical_root)
+        used_names.add(candidate_name.lower())
+        used_keys.add(candidate_key.lower())
+        if volume.is_default:
+            has_default = True
+        created_any = True
+
+    if created_any:
+        try:
+            db.commit()
+        except IntegrityError:
+            # Concurrent requests may race on discovery; safely ignore duplicates.
+            db.rollback()
+
+
+def enrich_storage_volume(volume: StorageVolume, settings: Settings) -> StorageVolumeResponse:
+    """Attach live mount verification, capacity, permission state, and read/write availability metadata."""
+    response = StorageVolumeResponse.model_validate(volume)
+    approved_roots = [root.resolve() for root in settings.effective_vision_review_media_roots]
+
+    try:
+        resolved_root = Path(volume.mount_path).resolve()
+    except OSError:
+        response.is_approved = False
+        response.mount_verified = False
+        response.is_writable = False
+        response.access_mode = "unavailable"
+        response.unavailable_reason = "Mount path could not be resolved."
+        return response
+
+    is_approved = _is_volume_root_approved(resolved_root, approved_roots, volume, settings)
+    response.is_approved = is_approved
+
+    if not volume.is_online:
+        response.mount_verified = False
+        response.is_writable = False
+        response.access_mode = "unavailable"
+        response.unavailable_reason = "Marked offline in StudioDeck settings."
+        if response.total_bytes is not None and response.free_bytes is not None:
+            response.used_bytes = max(0, response.total_bytes - response.free_bytes)
+        return response
+
+    if not is_approved:
+        response.mount_verified = False
+        response.is_writable = False
+        response.access_mode = "unavailable"
+        response.unavailable_reason = "Mount path is not in approved media roots or registered external volumes."
+        if response.total_bytes is not None and response.free_bytes is not None:
+            response.used_bytes = max(0, response.total_bytes - response.free_bytes)
+        return response
+
+    probe = volume_discovery_service.probe_volume_access(resolved_root)
+    response.mount_verified = probe.mount_verified
+    if probe.access_mode in {"read_write", "read_only"}:
+        writable = _is_directory_writable(resolved_root)
+        response.is_writable = writable
+        response.access_mode = "read_write" if writable else "read_only"
+    else:
+        response.is_writable = probe.is_writable
+        response.access_mode = probe.access_mode
+    response.unavailable_reason = probe.unavailable_reason
+    response.permission_guidance = probe.permission_guidance
+
+    if probe.access_mode in {"unavailable", "permission_denied"}:
+        if probe.access_mode == "unavailable":
+            response.is_online = False
+        if response.total_bytes is not None and response.free_bytes is not None:
+            response.used_bytes = max(0, response.total_bytes - response.free_bytes)
+        return response
+
+    if probe.total_bytes is not None:
+        response.total_bytes = probe.total_bytes
+    if probe.free_bytes is not None:
+        response.free_bytes = probe.free_bytes
+    if probe.used_bytes is not None:
+        response.used_bytes = probe.used_bytes
+    return response
 
 
 def _compute_file_sha256_and_size(path: Path, approved_root: Path) -> tuple[str, int]:
@@ -330,6 +553,49 @@ def _to_positive_float(raw: Any) -> float | None:
     return value if value > 0 else None
 
 
+_COMMON_FFPROBE_PATHS: tuple[str, ...] = (
+    "/opt/homebrew/bin/ffprobe",
+    "/usr/local/bin/ffprobe",
+    "/usr/bin/ffprobe",
+    "/opt/local/bin/ffprobe",
+)
+
+
+def find_ffprobe_binary() -> str | None:
+    """Locate ffprobe on PATH or common macOS/Linux install prefixes."""
+    found = shutil.which("ffprobe")
+    if found:
+        return found
+    for candidate in _COMMON_FFPROBE_PATHS:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _select_primary_video_stream(streams: list[Any]) -> dict[str, Any] | None:
+    """Return the first real video stream, skipping embedded cover-art (attached_pic) streams."""
+    fallback: dict[str, Any] | None = None
+    for stream in streams:
+        if not isinstance(stream, dict) or stream.get("codec_type") != "video":
+            continue
+        disposition = stream.get("disposition") if isinstance(stream.get("disposition"), dict) else {}
+        if disposition.get("attached_pic") == 1:
+            if fallback is None:
+                fallback = stream
+            continue
+        return stream
+    return fallback
+
+
+def _normalize_codec_name(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    cleaned = str(raw).strip()[:64]
+    if not cleaned or cleaned.lower() == "unknown":
+        return None
+    return cleaned
+
+
 def probe_media_metadata(file_path: Path, *, fallback_extension: str) -> tuple[float | None, dict[str, Any]]:
     """Probe technical media metadata safely with ffprobe (no shell), falling back gracefully."""
     ext_format = fallback_extension.lstrip(".").lower() or None
@@ -337,7 +603,7 @@ def probe_media_metadata(file_path: Path, *, fallback_extension: str) -> tuple[f
         "container_format": ext_format,
         "is_hdr": False,
     }
-    ffprobe_bin = shutil.which("ffprobe")
+    ffprobe_bin = find_ffprobe_binary()
     if not ffprobe_bin:
         return None, fallback_meta
 
@@ -375,10 +641,7 @@ def probe_media_metadata(file_path: Path, *, fallback_extension: str) -> tuple[f
 
     fmt = raw_probe.get("format") if isinstance(raw_probe.get("format"), dict) else {}
     streams = raw_probe.get("streams") if isinstance(raw_probe.get("streams"), list) else []
-    video_stream = next(
-        (s for s in streams if isinstance(s, dict) and s.get("codec_type") == "video"),
-        None,
-    )
+    video_stream = _select_primary_video_stream(streams)
     audio_streams = [s for s in streams if isinstance(s, dict) and s.get("codec_type") == "audio"]
     subtitle_streams = [s for s in streams if isinstance(s, dict) and s.get("codec_type") == "subtitle"]
     audio_stream = audio_streams[0] if audio_streams else None
@@ -415,9 +678,7 @@ def probe_media_metadata(file_path: Path, *, fallback_extension: str) -> tuple[f
     metadata: dict[str, Any] = {
         "container_format": container,
         "video_codec": (
-            str(video_stream.get("codec_name")).strip()[:64]
-            if video_stream and video_stream.get("codec_name")
-            else None
+            _normalize_codec_name(video_stream.get("codec_name")) if video_stream else None
         ),
         "video_profile": (
             str(video_stream.get("profile")).strip()[:64]
@@ -498,7 +759,7 @@ def find_duplicate_recording(
 
 
 def _build_verified_recording_response(recording: Recording) -> RecordingResponse:
-    response = RecordingResponse.model_validate(recording)
+    response = catalog_service.serialize_recording(recording)
     response.file_verified = True
     for version in response.file_versions:
         if version.is_current and version.is_available:
@@ -519,16 +780,46 @@ def _persist_verified_recording(
     duration_seconds: float | None,
     metadata_fields: dict[str, Any],
     notes: str | None,
+    source_path: str | None = None,
+    volume_identity: str | None = None,
 ) -> Recording:
     now = datetime.now(timezone.utc)
+    ext = Path(filename).suffix.lower() or None
+    guessed_media_type, _ = mimetypes.guess_type(filename)
+    source_mtime_ns: int | None = None
+    source_modified_at: datetime | None = None
+    source_device_id: str | None = None
+    source_inode: str | None = None
+    canonical_source_path: str | None = None
+    if source_path:
+        try:
+            canonical_source_path = os.path.realpath(source_path)
+            st = os.stat(canonical_source_path)
+            source_mtime_ns = st.st_mtime_ns
+            source_modified_at = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)
+            source_device_id = str(st.st_dev)
+            source_inode = str(st.st_ino)
+        except OSError:
+            canonical_source_path = source_path
     recording = Recording(
         game_id=game_id,
         storage_volume_id=storage_volume_id,
         filename=filename,
         original_filename=original_filename,
         relative_path=relative_path,
+        source_path=canonical_source_path,
+        volume_identity=volume_identity,
+        file_extension=ext,
+        media_type=guessed_media_type,
         sha256=sha256,
         file_size_bytes=file_size_bytes,
+        source_mtime_ns=source_mtime_ns,
+        source_modified_at=source_modified_at,
+        source_device_id=source_device_id,
+        source_inode=source_inode,
+        fingerprint_status="ready",
+        fingerprint_progress_pct=100,
+        last_verified_at=now,
         duration_seconds=duration_seconds,
         availability="available",
         review_status="unreviewed",
@@ -562,15 +853,85 @@ def _persist_verified_recording(
     return catalog_service.get_recording(db, recording.id)
 
 
+def _summarize_child_directory(directory_fd: int, name: str) -> tuple[int, int, bool]:
+    """Return (total_video_count, direct_video_count, has_subdirectories) inside a child directory."""
+    max_entries_scanned = 5000
+    scanned = 0
+    total_videos = 0
+    direct_videos = 0
+    has_subdirs = False
+
+    try:
+        root_child_fd = os.open(name, _DIRECTORY_OPEN_FLAGS, dir_fd=directory_fd)
+    except OSError:
+        return 0, 0, False
+
+    stack: list[tuple[int, int]] = [(root_child_fd, 0)]
+    try:
+        while stack and scanned < max_entries_scanned:
+            current_fd, depth = stack.pop()
+            try:
+                with os.scandir(current_fd) as iterator:
+                    for entry in iterator:
+                        scanned += 1
+                        if scanned > max_entries_scanned:
+                            break
+                        entry_name = entry.name
+                        if entry_name.startswith("."):
+                            continue
+                        try:
+                            is_dir = entry.is_dir(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if is_dir:
+                            if depth == 0:
+                                has_subdirs = True
+                            try:
+                                nested_fd = os.open(entry_name, _DIRECTORY_OPEN_FLAGS, dir_fd=current_fd)
+                                stack.append((nested_fd, depth + 1))
+                            except OSError:
+                                continue
+                            continue
+                        if entry_name.endswith(".part") or entry_name.endswith(".tmp"):
+                            continue
+                        if Path(entry_name).suffix.lower() not in _ALLOWED_EXT_SET:
+                            continue
+                        try:
+                            is_file = entry.is_file(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if not is_file:
+                            continue
+                        total_videos += 1
+                        if depth == 0:
+                            direct_videos += 1
+            except OSError:
+                pass
+            finally:
+                try:
+                    os.close(current_fd)
+                except OSError:
+                    pass
+    finally:
+        for leftover_fd, _depth in stack:
+            try:
+                os.close(leftover_fd)
+            except OSError:
+                pass
+
+    return total_videos, direct_videos, has_subdirs
+
+
 def list_storage_files(
     db: Session,
     settings: Settings,
     *,
     storage_volume_id: int | None = None,
     subpath: str | None = None,
+    recursive: bool = True,
     limit: int = 200,
 ) -> StorageFileListResponse:
-    """List video files using directory descriptors confined to the approved root."""
+    """List video files and immediate child folders confined to the approved storage root."""
     capped_limit = max(1, min(limit, _MAX_SCAN_LIMIT))
     root, volume = resolve_storage_root(
         db,
@@ -580,9 +941,12 @@ def list_storage_files(
     )
     effective_volume_id = volume.id if volume is not None else None
     volume_name = volume.name if volume is not None else "Default media storage"
+    is_writable = _is_directory_writable(root)
 
     rel_dir = sanitize_relative_path(subpath or "", allow_empty=True)
     rel_parts = () if rel_dir == Path(".") else tuple(rel_dir.parts)
+    if rel_parts:
+        _assert_not_game_images_path(root.joinpath(*rel_parts), settings)
 
     try:
         root_fd = os.open(root, _DIRECTORY_OPEN_FLAGS)
@@ -594,7 +958,17 @@ def list_storage_files(
         raise NotFoundError(f"Storage directory '{rel_dir.as_posix()}' was not found.") from exc
     except ValidationError:
         raise
+    except PermissionError as exc:
+        guidance = volume_discovery_service.build_macos_permission_guidance()
+        raise VolumeUnavailableError(
+            f"Permission denied reading '{volume_name}'. {guidance}"
+        ) from exc
     except OSError as exc:
+        if exc.errno in {errno.EACCES, errno.EPERM}:
+            guidance = volume_discovery_service.build_macos_permission_guidance()
+            raise VolumeUnavailableError(
+                f"Permission denied reading '{volume_name}'. {guidance}"
+            ) from exc
         raise NotFoundError(f"Storage directory '{rel_dir.as_posix()}' was not found.") from exc
 
     existing_stmt = select(Recording.id, Recording.relative_path).where(Recording.is_deleted.is_(False))
@@ -604,7 +978,10 @@ def list_storage_files(
         existing_stmt = existing_stmt.where(Recording.storage_volume_id == effective_volume_id)
     existing_by_path = {rel: rec_id for rec_id, rel in db.execute(existing_stmt).all()}
 
-    def read_directory_entries(directory_fd: int) -> list[tuple[str, bool]]:
+    def _is_excluded_dir(parent_parts: tuple[str, ...], name: str) -> bool:
+        return _is_game_images_path(root.joinpath(*(parent_parts + (name,))), settings)
+
+    def read_directory_entries(directory_fd: int, parent_parts: tuple[str, ...]) -> list[tuple[str, bool]]:
         with os.scandir(directory_fd) as iterator:
             entries: list[tuple[str, bool]] = []
             for entry in iterator:
@@ -615,21 +992,39 @@ def list_storage_files(
                     is_directory = entry.is_dir(follow_symlinks=False)
                 except OSError:
                     continue
+                if is_directory and _is_excluded_dir(parent_parts, name):
+                    continue
                 entries.append((name, is_directory))
         entries.sort(key=lambda item: f"{item[0]}/" if item[1] else item[0])
         return entries
 
     scan_fd_open = True
     try:
-        initial_entries = read_directory_entries(scan_fd)
+        initial_entries = read_directory_entries(scan_fd, rel_parts)
     except OSError:
         os.close(scan_fd)
         scan_fd_open = False
         initial_entries = []
 
+    directories: list[StorageDirectoryResponse] = []
+    if scan_fd_open:
+        for name, is_directory in initial_entries:
+            if not is_directory:
+                continue
+            video_count, direct_video_count, has_subdirs = _summarize_child_directory(scan_fd, name)
+            directories.append(
+                StorageDirectoryResponse(
+                    name=name,
+                    relative_path=Path(*(rel_parts + (name,))).as_posix(),
+                    video_count=video_count,
+                    direct_video_count=direct_video_count,
+                    has_subdirectories=has_subdirs,
+                )
+            )
+
     discovered: list[StorageMediaFileResponse] = []
     truncated = False
-    if initial_entries:
+    if initial_entries and scan_fd_open:
         stack: list[tuple[int, tuple[str, ...], list[tuple[str, bool]], int]] = [
             (scan_fd, rel_parts, initial_entries, 0)
         ]
@@ -649,15 +1044,18 @@ def list_storage_files(
             stack[-1] = (directory_fd, parent_parts, entries, index + 1)
 
             if is_directory:
+                if not recursive or _is_excluded_dir(parent_parts, name):
+                    continue
                 child_fd: int | None = None
                 try:
                     child_fd = os.open(name, _DIRECTORY_OPEN_FLAGS, dir_fd=directory_fd)
-                    child_entries = read_directory_entries(child_fd)
+                    child_parts = parent_parts + (name,)
+                    child_entries = read_directory_entries(child_fd, child_parts)
                 except OSError:
                     if child_fd is not None:
                         os.close(child_fd)
                     continue
-                stack.append((child_fd, parent_parts + (name,), child_entries, 0))
+                stack.append((child_fd, child_parts, child_entries, 0))
                 continue
 
             if name.endswith(".part") or name.endswith(".tmp"):
@@ -686,11 +1084,13 @@ def list_storage_files(
 
             relative_path = Path(*(parent_parts + (name,))).as_posix()
             existing_id = existing_by_path.get(relative_path)
+            guessed_type, _ = mimetypes.guess_type(name)
             discovered.append(
                 StorageMediaFileResponse(
                     relative_path=relative_path,
                     filename=name,
                     extension=extension,
+                    media_type=guessed_type,
                     file_size_bytes=file_stat.st_size,
                     modified_at=datetime.fromtimestamp(
                         file_stat.st_mtime,
@@ -709,10 +1109,21 @@ def list_storage_files(
                 pass
 
     normalized_subpath = None if rel_dir == Path(".") else rel_dir.as_posix()
+    if len(rel_parts) == 0:
+        parent_subpath: str | None = None
+    elif len(rel_parts) == 1:
+        parent_subpath = ""
+    else:
+        parent_subpath = Path(*rel_parts[:-1]).as_posix()
+
     return StorageFileListResponse(
         storage_volume_id=effective_volume_id,
         volume_name=volume_name,
         subpath=normalized_subpath,
+        parent_subpath=parent_subpath,
+        recursive=recursive,
+        is_writable=is_writable,
+        directories=directories,
         items=discovered,
         total=len(discovered),
         truncated=truncated,
@@ -768,6 +1179,7 @@ def import_recordings(
             if not candidate_path.startswith(root_path + os.sep):
                 raise ValidationError("Path escapes the approved media storage directory.")
             resolved = Path(candidate_path)
+            _assert_not_game_images_path(resolved, settings)
             if not resolved.exists() or not resolved.is_file():
                 raise NotFoundError(f"File '{rel_posix}' does not exist in storage.")
 
@@ -822,6 +1234,7 @@ def import_recordings(
                 duration = None
                 metadata_fields = {"container_format": ext.lstrip("."), "is_hdr": False}
 
+            vol_identity = f"vol:{volume.volume_key}" if volume is not None and volume.volume_key else None
             created = _persist_verified_recording(
                 db,
                 game_id=payload.game_id,
@@ -834,6 +1247,8 @@ def import_recordings(
                 duration_seconds=duration,
                 metadata_fields=metadata_fields,
                 notes=notes,
+                source_path=os.fspath(resolved),
+                volume_identity=vol_identity,
             )
             imported_count += 1
             results.append(
@@ -900,9 +1315,16 @@ async def upload_recording(
         storage_volume_id,
         create_if_default_missing=True,
     )
+    if not _is_directory_writable(root):
+        label = volume.name if volume is not None else "default media storage"
+        raise VolumeUnavailableError(
+            f"Storage volume '{label}' is read-only and cannot accept uploads."
+        )
     effective_volume_id = volume.id if volume is not None else None
     rel_subdir = sanitize_relative_path(subdir or "", allow_empty=True)
     rel_parts = () if rel_subdir == Path(".") else tuple(rel_subdir.parts)
+    if rel_parts:
+        _assert_not_game_images_path(root.joinpath(*rel_parts), settings)
 
     max_bytes = settings.max_recording_upload_bytes
     chunk_size = settings.media_stream_chunk_size
@@ -1023,6 +1445,7 @@ async def upload_recording(
             metadata_fields = {"container_format": ext.lstrip("."), "is_hdr": False}
 
         cleaned_notes = notes.strip() if isinstance(notes, str) and notes.strip() else None
+        vol_identity = f"vol:{volume.volume_key}" if volume is not None and volume.volume_key else None
         created = _persist_verified_recording(
             db,
             game_id=game_id,
@@ -1035,6 +1458,8 @@ async def upload_recording(
             duration_seconds=duration,
             metadata_fields=metadata_fields,
             notes=cleaned_notes,
+            source_path=os.fspath(final_path),
+            volume_identity=vol_identity,
         )
         return _build_verified_recording_response(created)
     except Exception:

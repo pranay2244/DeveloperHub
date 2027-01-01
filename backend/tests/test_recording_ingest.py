@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -404,3 +405,184 @@ def test_upload_cleans_up_file_when_db_commit_fails(
     assert list(test_media_root.rglob("*.part")) == []
     with db_session_factory() as db:
         assert db.execute(select(Recording)).scalars().all() == []
+
+
+def test_storage_volumes_sync_approved_roots_and_preserve_existing_records(
+    client: TestClient,
+    test_media_root: Path,
+    test_settings: Settings,
+    tmp_path: Path,
+) -> None:
+    external_root = tmp_path / "external_ssd"
+    external_root.mkdir()
+    missing_root = tmp_path / "disconnected_drive"
+
+    existing = _create_volume(
+        client,
+        name="Custom Primary Name",
+        volume_key="custom-primary-key",
+        mount_path=test_media_root,
+        is_online=True,
+        is_default=True,
+    )
+
+    original_roots = test_settings.vision_review_media_roots
+    test_settings.vision_review_media_roots = json.dumps(
+        [test_media_root.as_posix(), external_root.as_posix(), missing_root.as_posix()]
+    )
+    try:
+        listed = client.get("/api/gamecut/storage-volumes")
+        assert listed.status_code == 200, listed.text
+        items = listed.json()["items"]
+        assert len(items) == 3
+
+        by_path = {Path(v["mount_path"]).resolve(): v for v in items}
+        primary = by_path[test_media_root.resolve()]
+        assert primary["id"] == existing["id"]
+        assert primary["name"] == "Custom Primary Name"
+        assert primary["volume_key"] == "custom-primary-key"
+        assert primary["mount_verified"] is True
+        assert primary["is_approved"] is True
+        assert primary["total_bytes"] is not None
+        assert primary["used_bytes"] is not None
+        assert primary["free_bytes"] is not None
+
+        external = by_path[external_root.resolve()]
+        assert external["mount_verified"] is True
+        assert external["is_online"] is True
+        assert external["access_mode"] in {"read_write", "read_only"}
+
+        disconnected = by_path[missing_root.resolve()]
+        assert disconnected["mount_verified"] is False
+        assert disconnected["is_online"] is False
+        assert disconnected["is_writable"] is False
+        assert disconnected["access_mode"] == "unavailable"
+        assert disconnected["unavailable_reason"] is not None
+
+        # Repeating GET does not duplicate rows or alter existing IDs.
+        listed_again = client.get("/api/gamecut/storage-volumes")
+        assert listed_again.status_code == 200
+        assert [v["id"] for v in listed_again.json()["items"]] == [v["id"] for v in items]
+    finally:
+        test_settings.vision_review_media_roots = original_roots
+
+
+def test_upload_rejects_read_only_volume_without_falling_back(
+    client: TestClient,
+    test_media_root: Path,
+    test_settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.gamecut.services import ingest_service
+
+    readonly_root = tmp_path / "readonly_archive"
+    readonly_root.mkdir()
+    original_roots = test_settings.vision_review_media_roots
+    test_settings.vision_review_media_roots = json.dumps(
+        [test_media_root.as_posix(), readonly_root.as_posix()]
+    )
+    try:
+        readonly_vol = _create_volume(
+            client,
+            name="Read Only Archive",
+            volume_key="readonly-archive",
+            mount_path=readonly_root,
+            is_online=True,
+            is_default=False,
+        )
+
+        def _fake_writable(directory: Path) -> bool:
+            return directory.resolve() != readonly_root.resolve()
+
+        monkeypatch.setattr(ingest_service, "_is_directory_writable", _fake_writable)
+
+        got = client.get(f"/api/gamecut/storage-volumes/{readonly_vol['id']}")
+        assert got.status_code == 200, got.text
+        assert got.json()["is_writable"] is False
+        assert got.json()["access_mode"] == "read_only"
+
+        resp = client.post(
+            "/api/gamecut/recordings/upload",
+            files={"file": ("blocked.mp4", b"video-data", "video/mp4")},
+            data={"storage_volume_id": str(readonly_vol["id"]), "probe_metadata": "false"},
+        )
+        assert resp.status_code == 503, resp.text
+        assert "read-only" in resp.text.lower()
+        # Verify no silent fallback wrote into the default volume or read-only volume.
+        assert not (readonly_root / "blocked.mp4").exists()
+        assert not (test_media_root / "blocked.mp4").exists()
+    finally:
+        test_settings.vision_review_media_roots = original_roots
+
+
+def test_list_storage_files_supports_non_recursive_folder_browsing(
+    client: TestClient,
+    test_media_root: Path,
+) -> None:
+    nested = test_media_root / "2026" / "bosses"
+    nested.mkdir(parents=True)
+    root_clip = test_media_root / "root_clip.mp4"
+    root_clip.write_bytes(b"root-clip-bytes")
+    year_clip = test_media_root / "2026" / "year_clip.mkv"
+    year_clip.write_bytes(b"year-clip-bytes")
+    boss_clip = nested / "malenia.mov"
+    boss_clip.write_bytes(b"boss-clip-bytes")
+    (test_media_root / "2026" / "notes.txt").write_text("ignore", encoding="utf-8")
+
+    # Non-recursive root listing returns only direct files and immediate child directory summaries.
+    root_resp = client.get(
+        "/api/gamecut/recordings/storage-files",
+        params={"recursive": "false"},
+    )
+    assert root_resp.status_code == 200, root_resp.text
+    root_body = root_resp.json()
+    assert root_body["recursive"] is False
+    assert root_body["parent_subpath"] is None
+    assert [item["relative_path"] for item in root_body["items"]] == ["root_clip.mp4"]
+    assert len(root_body["directories"]) == 1
+    assert root_body["directories"][0]["name"] == "2026"
+    assert root_body["directories"][0]["relative_path"] == "2026"
+    assert root_body["directories"][0]["video_count"] == 2
+    assert root_body["directories"][0]["direct_video_count"] == 1
+    assert root_body["directories"][0]["has_subdirectories"] is True
+
+    # Recursive listing inside 2026 returns both direct and nested videos and preserves parent_subpath.
+    sub_resp = client.get(
+        "/api/gamecut/recordings/storage-files",
+        params={"subpath": "2026", "recursive": "true"},
+    )
+    assert sub_resp.status_code == 200, sub_resp.text
+    sub_body = sub_resp.json()
+    assert sub_body["parent_subpath"] == ""
+    assert [item["relative_path"] for item in sub_body["items"]] == [
+        "2026/bosses/malenia.mov",
+        "2026/year_clip.mkv",
+    ]
+
+    # Importing leaves original files untouched on disk.
+    imported = client.post(
+        "/api/gamecut/recordings/import",
+        json={"relative_paths": ["2026/bosses/malenia.mov"], "probe_metadata": False},
+    )
+    assert imported.status_code == 200, imported.text
+    assert imported.json()["imported_count"] == 1
+    assert boss_clip.exists() and boss_clip.read_bytes() == b"boss-clip-bytes"
+
+
+def test_probe_media_metadata_falls_back_gracefully_without_ffprobe(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.gamecut.services import ingest_service
+
+    sample = tmp_path / "sample.mkv"
+    sample.write_bytes(b"not-a-real-video")
+    monkeypatch.setattr(ingest_service.shutil, "which", lambda _cmd: None)
+
+    duration, metadata = ingest_service.probe_media_metadata(sample, fallback_extension=".mkv")
+    assert duration is None
+    assert metadata["container_format"] == "mkv"
+    assert metadata["is_hdr"] is False
+    assert "probed_at" not in metadata
+

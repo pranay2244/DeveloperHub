@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  ArrowLeft,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -8,43 +9,32 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  Video,
   X,
 } from 'lucide-react'
 import { PageHeader } from '../../components/layout/PageHeader'
-import { CustomSelect } from '../../components/ui/SelectControls'
 import { EmptyState, Panel } from '../../components/ui/UiPrimitives'
 import {
   PROJECT_STATUS_LABELS,
   filterHistoryProjects,
   filterHistoryReviews,
+  formatAvailabilityMeta,
   sortCompletedProjects,
 } from '../../services/gameCutAdapter'
 import { gameCutApi } from '../../services/gameCutApi'
 import {
-  DECISION_LABELS,
   REVIEW_AI_STATUS_LABELS,
   REVIEW_LIFECYCLE_LABELS,
-  REVIEW_STATUS_LABELS,
-  REVIEW_STATUS_OPTIONS,
-  annotationStateToSnapshot,
   getReviewAiStatusTone,
   getReviewLifecycleTone,
-  getRevisionAuthor,
-  isReopenableStatus,
-  revisionToSnapshot,
 } from '../../services/visionReviewAdapter'
 import { visionReviewApi } from '../../services/visionReviewApi'
-import type { BackendGame, Project } from '../../types/domain'
-import type {
-  BackendAnnotationStateResponse,
-  BackendVisionReviewRevision,
-  CandidateView,
-  VisionReviewEditPlanRevision,
-  VisionReviewSummary,
-} from '../../types/visionReview'
-import { RevisionComparisonPanel } from './RevisionComparisonPanel'
+import type { BackendGame, Project, Recording } from '../../types/domain'
+import type { VisionReviewEditPlanRevision, VisionReviewSummary } from '../../types/visionReview'
 
-type HistoryFilterTab = 'all' | 'projects' | 'reviews'
+type HistoryFilterTab = 'all' | 'projects' | 'recordings' | 'reviews'
+
+const HISTORY_PAGE_SIZE = 25
 
 function formatCompletedDate(iso?: string | null): string {
   if (!iso) return 'Completion date unavailable'
@@ -59,6 +49,14 @@ function formatCompletedDate(iso?: string | null): string {
   }).format(parsed)
 }
 
+function formatRecordingDuration(seconds?: number): string | null {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return null
+  const totalSec = Math.round(seconds)
+  const mins = Math.floor(totalSec / 60)
+  const secs = totalSec % 60
+  return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`
+}
+
 export function ReviewHistoryView({
   isMockMode,
   games,
@@ -66,8 +64,9 @@ export function ReviewHistoryView({
   onEnsureGames,
   onOpenProject,
   onProjectStatusChanged,
+  onRecordingStatusChanged,
+  onOpenRecordings,
   onOpenReview,
-  onOpenCandidate,
 }: {
   isMockMode: boolean
   games: BackendGame[]
@@ -75,50 +74,50 @@ export function ReviewHistoryView({
   onEnsureGames?: () => Promise<void>
   onOpenProject?: (projectId: number) => void
   onProjectStatusChanged?: () => void
+  onRecordingStatusChanged?: () => void
+  onOpenRecordings?: () => void
   onOpenReview: (reviewId: number) => void
-  onOpenCandidate: (candidateKey: string) => void
 }) {
   const [activeTab, setActiveTab] = useState<HistoryFilterTab>('all')
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
 
-  // Completed projects history
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search.trim())
+    }, 200)
+    return () => window.clearTimeout(timer)
+  }, [search])
+
+  // Completed projects history (server-side paginated & filtered)
   const [completedProjects, setCompletedProjects] = useState<Project[]>([])
+  const [projectsTotal, setProjectsTotal] = useState(0)
+  const [projectsOffset, setProjectsOffset] = useState(0)
   const [projectsLoading, setProjectsLoading] = useState(true)
   const [projectsError, setProjectsError] = useState('')
   const [reopeningProjectId, setReopeningProjectId] = useState<number | null>(null)
 
-  // Primary review history: edit-plan revisions
+  // Completed recordings history (server-side paginated & filtered)
+  const [completedRecordings, setCompletedRecordings] = useState<Recording[]>([])
+  const [recordingsTotal, setRecordingsTotal] = useState(0)
+  const [recordingsOffset, setRecordingsOffset] = useState(0)
+  const [recordingsLoading, setRecordingsLoading] = useState(true)
+  const [recordingsError, setRecordingsError] = useState('')
+  const [restoringRecordingId, setRestoringRecordingId] = useState<number | null>(null)
+
+  // Completed reviews history (server-side paginated & filtered)
   const [reviews, setReviews] = useState<VisionReviewSummary[]>([])
+  const [reviewsTotal, setReviewsTotal] = useState(0)
+  const [reviewsOffset, setReviewsOffset] = useState(0)
   const [reviewsLoading, setReviewsLoading] = useState(true)
   const [reviewsError, setReviewsError] = useState('')
+  const [reopeningReviewId, setReopeningReviewId] = useState<number | null>(null)
   const [expandedReviewIds, setExpandedReviewIds] = useState<Record<number, boolean>>({})
   const [planRevsByReviewId, setPlanRevsByReviewId] = useState<
     Record<number, VisionReviewEditPlanRevision[]>
   >({})
   const [planRevLoadingId, setPlanRevLoadingId] = useState<number | null>(null)
   const [planRevErrorsById, setPlanRevErrorsById] = useState<Record<number, string>>({})
-
-  // Secondary review history: legacy candidate-scoped annotation revisions
-  const [showLegacy, setShowLegacy] = useState(false)
-  const [candidates, setCandidates] = useState<CandidateView[]>([])
-  const [legacyLoading, setLegacyLoading] = useState(true)
-  const [legacyError, setLegacyError] = useState('')
-  const [statusFilter, setStatusFilter] = useState('all')
-  const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({})
-  const [revisionsByKey, setRevisionsByKey] = useState<Record<string, BackendVisionReviewRevision[]>>(
-    {},
-  )
-  const [revisionErrorsByKey, setRevisionErrorsByKey] = useState<Record<string, string>>({})
-  const [loadingRevKey, setLoadingRevKey] = useState<string | null>(null)
-  const [currentStateByKey, setCurrentStateByKey] = useState<
-    Record<string, BackendAnnotationStateResponse>
-  >({})
-  const [selectedDetail, setSelectedDetail] = useState<Record<string, BackendVisionReviewRevision>>(
-    {},
-  )
-  const [loadingDetailKey, setLoadingDetailKey] = useState<string | null>(null)
-  const [detailErrorsByKey, setDetailErrorsByKey] = useState<Record<string, string>>({})
-  const [reopeningKey, setReopeningKey] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
 
   const gameTitleById = useMemo(() => {
@@ -129,6 +128,13 @@ export function ReviewHistoryView({
     return map
   }, [games])
 
+  // Reset offsets when search query changes
+  useEffect(() => {
+    setProjectsOffset(0)
+    setRecordingsOffset(0)
+    setReviewsOffset(0)
+  }, [debouncedSearch])
+
   const loadCompletedProjects = useCallback(async () => {
     setProjectsLoading(true)
     setProjectsError('')
@@ -136,55 +142,76 @@ export function ReviewHistoryView({
       if (onEnsureGames) {
         await onEnsureGames()
       }
-      const list = await gameCutApi.listAllProjects({
+      const page = await gameCutApi.listProjects({
         status: 'completed',
         sortBy: 'completed_at',
         sortDir: 'desc',
+        search: debouncedSearch || undefined,
+        limit: HISTORY_PAGE_SIZE,
+        offset: projectsOffset,
       })
-      setCompletedProjects(sortCompletedProjects(list))
+      setCompletedProjects(sortCompletedProjects(page.items))
+      setProjectsTotal(page.total)
     } catch (err) {
       setCompletedProjects([])
+      setProjectsTotal(0)
       setProjectsError(err instanceof Error ? err.message : String(err))
     } finally {
       setProjectsLoading(false)
     }
-  }, [onEnsureGames])
+  }, [onEnsureGames, debouncedSearch, projectsOffset])
+
+  const loadCompletedRecordings = useCallback(async () => {
+    setRecordingsLoading(true)
+    setRecordingsError('')
+    try {
+      const page = await gameCutApi.listRecordings({
+        workflowStatus: 'completed',
+        sortBy: 'completed_at',
+        sortDir: 'desc',
+        search: debouncedSearch || undefined,
+        limit: HISTORY_PAGE_SIZE,
+        offset: recordingsOffset,
+      })
+      setCompletedRecordings(page.items)
+      setRecordingsTotal(page.total)
+    } catch (err) {
+      setCompletedRecordings([])
+      setRecordingsTotal(0)
+      setRecordingsError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRecordingsLoading(false)
+    }
+  }, [debouncedSearch, recordingsOffset])
 
   const loadReviews = useCallback(async () => {
     setReviewsLoading(true)
-    setLegacyLoading(true)
     setReviewsError('')
-    setLegacyError('')
-
-    const [reviewsRes, stateRes] = await Promise.allSettled([
-      visionReviewApi.listReviews({ limit: 200 }),
-      visionReviewApi.getState(),
-    ])
-
-    if (reviewsRes.status === 'fulfilled') {
-      setReviews(reviewsRes.value.items)
-    } else {
+    try {
+      const page = await visionReviewApi.listReviews({
+        completedOnly: true,
+        search: debouncedSearch || undefined,
+        limit: HISTORY_PAGE_SIZE,
+        offset: reviewsOffset,
+      })
+      setReviews(page.items)
+      setReviewsTotal(page.total)
+    } catch (err) {
       setReviews([])
-      setReviewsError(
-        reviewsRes.reason instanceof Error ? reviewsRes.reason.message : String(reviewsRes.reason),
-      )
+      setReviewsTotal(0)
+      setReviewsError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setReviewsLoading(false)
     }
-    setReviewsLoading(false)
-
-    if (stateRes.status === 'fulfilled') {
-      setCandidates(stateRes.value.candidates)
-    } else {
-      setCandidates([])
-      setLegacyError(
-        stateRes.reason instanceof Error ? stateRes.reason.message : String(stateRes.reason),
-      )
-    }
-    setLegacyLoading(false)
-  }, [])
+  }, [debouncedSearch, reviewsOffset])
 
   const loadAll = useCallback(async () => {
-    await Promise.allSettled([loadCompletedProjects(), loadReviews()])
-  }, [loadCompletedProjects, loadReviews])
+    await Promise.allSettled([
+      loadCompletedProjects(),
+      loadCompletedRecordings(),
+      loadReviews(),
+    ])
+  }, [loadCompletedProjects, loadCompletedRecordings, loadReviews])
 
   useEffect(() => {
     void loadAll()
@@ -209,6 +236,7 @@ export function ReviewHistoryView({
     try {
       await gameCutApi.updateProject(project.id, { status: 'active' }, gameTitleById)
       setCompletedProjects((prev) => prev.filter((item) => item.id !== project.id))
+      setProjectsTotal((prev) => Math.max(0, prev - 1))
       onProjectStatusChanged?.()
       setFeedback({
         kind: 'success',
@@ -218,6 +246,25 @@ export function ReviewHistoryView({
       setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
     } finally {
       setReopeningProjectId(null)
+    }
+  }
+
+  const handleRestoreRecording = async (recording: Recording) => {
+    setRestoringRecordingId(recording.id)
+    setFeedback(null)
+    try {
+      await gameCutApi.restoreRecording(recording.id)
+      setCompletedRecordings((prev) => prev.filter((item) => item.id !== recording.id))
+      setRecordingsTotal((prev) => Math.max(0, prev - 1))
+      onRecordingStatusChanged?.()
+      setFeedback({
+        kind: 'success',
+        text: `Restored "${recording.filename}" back to active Recordings.`,
+      })
+    } catch (err) {
+      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setRestoringRecordingId(null)
     }
   }
 
@@ -249,115 +296,45 @@ export function ReviewHistoryView({
     }
   }
 
-  const loadLegacyRevisions = async (candidateKey: string) => {
-    setLoadingRevKey(candidateKey)
-    setRevisionErrorsByKey((prev) => {
-      const next = { ...prev }
-      delete next[candidateKey]
-      return next
-    })
-    try {
-      const [list, currentState] = await Promise.all([
-        visionReviewApi.listRevisions(candidateKey),
-        visionReviewApi.getAnnotationState(candidateKey),
-      ])
-      setRevisionsByKey((prev) => ({ ...prev, [candidateKey]: list }))
-      setCurrentStateByKey((prev) => ({ ...prev, [candidateKey]: currentState }))
-    } catch (err) {
-      setRevisionErrorsByKey((prev) => ({
-        ...prev,
-        [candidateKey]: err instanceof Error ? err.message : String(err),
-      }))
-    } finally {
-      setLoadingRevKey(null)
-    }
-  }
-
-  const toggleCandidateExpand = async (candidateKey: string) => {
-    const nextOpen = !expandedKeys[candidateKey]
-    setExpandedKeys((prev) => ({ ...prev, [candidateKey]: nextOpen }))
-    if (nextOpen && !revisionsByKey[candidateKey]) {
-      await loadLegacyRevisions(candidateKey)
-    }
-  }
-
-  const handleInspectLegacyRevision = async (candidateKey: string, revisionNumber: number) => {
-    const detailKey = `${candidateKey}:${revisionNumber}`
-    setLoadingDetailKey(detailKey)
-    setDetailErrorsByKey((prev) => {
-      const next = { ...prev }
-      delete next[detailKey]
-      return next
-    })
-    try {
-      const detail = await visionReviewApi.getRevision(candidateKey, revisionNumber)
-      setSelectedDetail((prev) => ({ ...prev, [detailKey]: detail }))
-    } catch (err) {
-      setDetailErrorsByKey((prev) => ({
-        ...prev,
-        [detailKey]: err instanceof Error ? err.message : String(err),
-      }))
-    } finally {
-      setLoadingDetailKey(null)
-    }
-  }
-
-  const handleReopenLegacy = async (candidate: CandidateView) => {
-    setReopeningKey(candidate.candidate_key)
+  const handleReopenReview = async (review: VisionReviewSummary) => {
+    setReopeningReviewId(review.id)
     setFeedback(null)
     try {
-      const result = await visionReviewApi.reopenCandidate(candidate.candidate_key, {
-        expected_sha256: candidate.current_sha256,
-        summary_note: 'Reopened from History',
-      })
+      await visionReviewApi.updateReview(review.id, { lifecycle_status: 'in_review' })
+      setReviews((prev) => prev.filter((item) => item.id !== review.id))
+      setReviewsTotal((prev) => Math.max(0, prev - 1))
+      await loadCompletedRecordings()
+      onRecordingStatusChanged?.()
       setFeedback({
         kind: 'success',
-        text: `Reopened ${candidate.candidate_key} as revision ${result.revision_number}.`,
+        text: `Reopened review "${review.name}" and returned it to active Vision Review.`,
       })
-      await loadReviews()
-      await loadLegacyRevisions(candidate.candidate_key)
-      setExpandedKeys((prev) => ({ ...prev, [candidate.candidate_key]: true }))
     } catch (err) {
       setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
     } finally {
-      setReopeningKey(null)
+      setReopeningReviewId(null)
     }
   }
 
+  const isSearchPending = search.trim() !== debouncedSearch
+
   const filteredProjects = useMemo(
-    () => filterHistoryProjects(enrichedProjects, search),
-    [enrichedProjects, search],
+    () => (isSearchPending ? filterHistoryProjects(enrichedProjects, search) : enrichedProjects),
+    [enrichedProjects, isSearchPending, search],
   )
 
   const filteredReviews = useMemo(
-    () => filterHistoryReviews(reviews, search),
-    [reviews, search],
+    () => (isSearchPending ? filterHistoryReviews(reviews, search) : reviews),
+    [reviews, isSearchPending, search],
   )
 
-  const filteredCandidates = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return candidates.filter((cand) => {
-      if (statusFilter !== 'all' && cand.review_status !== statusFilter) return false
-      if (!q) return true
-      const haystack = [
-        cand.candidate_key,
-        cand.title,
-        cand.recording_filename,
-        cand.project?.name ?? '',
-        cand.deliverable?.title ?? '',
-      ]
-        .join(' ')
-        .toLowerCase()
-      return haystack.includes(q)
-    })
-  }, [candidates, search, statusFilter])
-
   const showProjectsSection = activeTab === 'all' || activeTab === 'projects'
+  const showRecordingsSection = activeTab === 'all' || activeTab === 'recordings'
   const showReviewsSection = activeTab === 'all' || activeTab === 'reviews'
-  const totalCount = completedProjects.length + reviews.length
+  const totalCount = projectsTotal + recordingsTotal + reviewsTotal
   const hasSearch = search.trim().length > 0
 
-  const headerMeta = `${completedProjects.length} completed ${completedProjects.length === 1 ? 'project' : 'projects'} · ${reviews.length} ${reviews.length === 1 ? 'review' : 'reviews'}${isMockMode ? ' · Mock mode' : ''}`
+  const headerMeta = `${projectsTotal} completed ${projectsTotal === 1 ? 'project' : 'projects'} · ${recordingsTotal} completed ${recordingsTotal === 1 ? 'recording' : 'recordings'} · ${reviewsTotal} completed ${reviewsTotal === 1 ? 'review' : 'reviews'}${isMockMode ? ' · Mock mode' : ''}`
 
   return (
     <div className="page-stack">
@@ -365,9 +342,20 @@ export function ReviewHistoryView({
         title="History"
         meta={headerMeta}
         actions={
-          <button type="button" className="btn btn-secondary" onClick={() => void loadAll()}>
-            Refresh
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {onOpenRecordings ? (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={onOpenRecordings}
+              >
+                <ArrowLeft size={14} /> Back to Videos
+              </button>
+            ) : null}
+            <button type="button" className="btn btn-secondary" onClick={() => void loadAll()}>
+              Refresh
+            </button>
+          </div>
         }
       />
 
@@ -378,6 +366,19 @@ export function ReviewHistoryView({
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={() => void loadCompletedProjects()}
+          >
+            Retry
+          </button>
+        </div>
+      ) : null}
+
+      {recordingsError ? (
+        <div className="inline-notice notice-error" role="alert">
+          <span>Could not load completed recordings: {recordingsError}</span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => void loadCompletedRecordings()}
           >
             Retry
           </button>
@@ -427,7 +428,18 @@ export function ReviewHistoryView({
           >
             <FolderKanban size={13} aria-hidden="true" />
             <span>Projects</span>
-            <span className="uh-tab-count">{completedProjects.length}</span>
+            <span className="uh-tab-count">{projectsTotal}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'recordings'}
+            className={`uh-tab${activeTab === 'recordings' ? ' active' : ''}`}
+            onClick={() => setActiveTab('recordings')}
+          >
+            <Video size={13} aria-hidden="true" />
+            <span>Recordings</span>
+            <span className="uh-tab-count">{recordingsTotal}</span>
           </button>
           <button
             type="button"
@@ -438,7 +450,7 @@ export function ReviewHistoryView({
           >
             <Eye size={13} aria-hidden="true" />
             <span>Reviews</span>
-            <span className="uh-tab-count">{reviews.length}</span>
+            <span className="uh-tab-count">{reviewsTotal}</span>
           </button>
         </div>
 
@@ -451,9 +463,11 @@ export function ReviewHistoryView({
             placeholder={
               activeTab === 'projects'
                 ? 'Search completed projects, game, slug...'
-                : activeTab === 'reviews'
-                  ? 'Search reviews, instructions, #id...'
-                  : 'Search completed projects and reviews...'
+                : activeTab === 'recordings'
+                  ? 'Search completed recordings, game, project...'
+                  : activeTab === 'reviews'
+                    ? 'Search reviews, project, #id...'
+                    : 'Search projects, recordings, and reviews...'
             }
             value={search}
             onChange={(event) => setSearch(event.target.value)}
@@ -474,15 +488,22 @@ export function ReviewHistoryView({
       {/* All-empty state when there is no history at all */}
       {activeTab === 'all' &&
       !projectsLoading &&
+      !recordingsLoading &&
       !reviewsLoading &&
       !projectsError &&
+      !recordingsError &&
       !reviewsError &&
-      completedProjects.length === 0 &&
-      reviews.length === 0 ? (
+      projectsTotal === 0 &&
+      recordingsTotal === 0 &&
+      reviewsTotal === 0 ? (
         <Panel>
           <EmptyState
-            title="No history yet"
-            description="Completed projects and Vision Review edit-plan histories will appear here once recorded."
+            title={hasSearch ? 'No matching history items' : 'No history yet'}
+            description={
+              hasSearch
+                ? 'Try a different project name, recording filename, game title, or review identifier.'
+                : 'Completed projects, completed recordings, and completed Vision Reviews will appear here.'
+            }
           />
         </Panel>
       ) : null}
@@ -567,6 +588,160 @@ export function ReviewHistoryView({
               />
             </Panel>
           )}
+          {projectsTotal > HISTORY_PAGE_SIZE ? (
+            <div className="uh-pagination">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={projectsOffset === 0 || projectsLoading}
+                onClick={() => setProjectsOffset((prev) => Math.max(0, prev - HISTORY_PAGE_SIZE))}
+              >
+                Previous
+              </button>
+              <span className="uh-pagination-meta tabular">
+                {projectsOffset + 1}–{Math.min(projectsOffset + completedProjects.length, projectsTotal)} of {projectsTotal}
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={projectsOffset + HISTORY_PAGE_SIZE >= projectsTotal || projectsLoading}
+                onClick={() => setProjectsOffset((prev) => prev + HISTORY_PAGE_SIZE)}
+              >
+                Next
+              </button>
+            </div>
+          ) : null}
+        </>
+      ) : null}
+
+      {/* Completed Recordings section */}
+      {showRecordingsSection &&
+      (recordingsLoading || completedRecordings.length > 0 || activeTab === 'recordings') ? (
+        <>
+          <div className="vr-section-heading">
+            <h2>Completed recordings</h2>
+            <span>Manually completed recordings — restore anytime without affecting media files</span>
+          </div>
+
+          {recordingsLoading ? (
+            <Panel>
+              <p className="vr-note">Loading completed recordings...</p>
+            </Panel>
+          ) : completedRecordings.length ? (
+            <Panel flush>
+              {completedRecordings.map((recording) => {
+                const gameLabel =
+                  recording.game_title ||
+                  (recording.game_id != null ? gameTitleById.get(recording.game_id) ?? null : null)
+                const durationLabel = formatRecordingDuration(recording.duration_seconds)
+                const resolutionLabel =
+                  recording.video?.width && recording.video?.height
+                    ? `${recording.video.width} × ${recording.video.height}`
+                    : null
+                const codecLabel = recording.video?.codec || null
+                const hdrLabel = recording.hdr?.type || null
+                const metaParts: string[] = []
+                if (gameLabel) metaParts.push(gameLabel)
+                if (recording.associated_project_names?.length) {
+                  metaParts.push(`Project: ${recording.associated_project_names.join(', ')}`)
+                }
+                metaParts.push(`Completed ${formatCompletedDate(recording.completed_at)}`)
+                if (durationLabel) metaParts.push(durationLabel)
+                if (resolutionLabel) metaParts.push(resolutionLabel)
+                if (codecLabel) metaParts.push(codecLabel)
+                if (recording.storage_volume_name) metaParts.push(recording.storage_volume_name)
+
+                return (
+                  <div key={recording.id} className="uh-project-row">
+                    <div className="uh-project-main">
+                      <div className="uh-project-title-line">
+                        <span className="uh-type-indicator uh-type-recording">
+                          <Video size={11} aria-hidden="true" /> Recording
+                        </span>
+                        <span className="uh-project-title">{recording.filename}</span>
+                        {(() => {
+                          const avail = formatAvailabilityMeta(recording.availability)
+                          const badgeClass =
+                            avail.tone === 'ok'
+                              ? 'is-ready'
+                              : avail.tone === 'warn'
+                                ? 'is-warn'
+                                : avail.tone === 'danger'
+                                  ? 'is-error'
+                                  : 'is-neutral'
+                          return (
+                            <span
+                              className={`ingest-access-badge ${badgeClass}`}
+                              title={avail.hint}
+                            >
+                              {avail.label}
+                            </span>
+                          )
+                        })()}
+                        {hdrLabel ? <span className="vr-pill vr-pill-ok">{hdrLabel}</span> : null}
+                      </div>
+                      {recording.original_filename &&
+                      recording.original_filename !== recording.filename ? (
+                        <span className="uh-project-meta">Original: {recording.original_filename}</span>
+                      ) : null}
+                      <span className="uh-project-meta tabular">{metaParts.join(' · ')}</span>
+                    </div>
+                    <div className="uh-project-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={restoringRecordingId === recording.id}
+                        onClick={() => void handleRestoreRecording(recording)}
+                      >
+                        <RotateCcw size={12} />{' '}
+                        {restoringRecordingId === recording.id
+                          ? 'Restoring...'
+                          : 'Restore to Recordings'}
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </Panel>
+          ) : (
+            <Panel>
+              <EmptyState
+                title={
+                  hasSearch ? 'No matching completed recordings' : 'No completed recordings yet'
+                }
+                description={
+                  hasSearch
+                    ? 'Try a different filename, game title, project name, or clear your search.'
+                    : 'Mark a recording as Completed in Recordings to move it here without touching its files.'
+                }
+              />
+            </Panel>
+          )}
+          {recordingsTotal > HISTORY_PAGE_SIZE ? (
+            <div className="uh-pagination">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={recordingsOffset === 0 || recordingsLoading}
+                onClick={() =>
+                  setRecordingsOffset((prev) => Math.max(0, prev - HISTORY_PAGE_SIZE))
+                }
+              >
+                Previous
+              </button>
+              <span className="uh-pagination-meta tabular">
+                {recordingsOffset + 1}–{Math.min(recordingsOffset + completedRecordings.length, recordingsTotal)} of {recordingsTotal}
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={recordingsOffset + HISTORY_PAGE_SIZE >= recordingsTotal || recordingsLoading}
+                onClick={() => setRecordingsOffset((prev) => prev + HISTORY_PAGE_SIZE)}
+              >
+                Next
+              </button>
+            </div>
+          ) : null}
         </>
       ) : null}
 
@@ -575,13 +750,13 @@ export function ReviewHistoryView({
       (reviewsLoading || reviews.length > 0 || activeTab === 'reviews') ? (
         <>
           <div className="vr-section-heading">
-            <h2>Review edit-plan revisions</h2>
-            <span>Immutable snapshots saved from Vision Review workspaces</span>
+            <h2>Completed reviews</h2>
+            <span>Approved, rendered, and archived reviews — open revisions or reopen anytime</span>
           </div>
 
           {reviewsLoading ? (
             <Panel>
-              <p className="vr-note">Loading Review edit-plan history...</p>
+              <p className="vr-note">Loading completed reviews...</p>
             </Panel>
           ) : filteredReviews.length ? (
             <div className="gc-history-list">
@@ -636,6 +811,18 @@ export function ReviewHistoryView({
                         >
                           Open
                         </button>
+                        {review.lifecycle_status === 'approved' ||
+                        review.lifecycle_status === 'archived' ? (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={reopeningReviewId === review.id}
+                            onClick={() => void handleReopenReview(review)}
+                          >
+                            <RotateCcw size={12} />{' '}
+                            {reopeningReviewId === review.id ? 'Reopening...' : 'Reopen'}
+                          </button>
+                        ) : null}
                       </div>
                     </div>
 
@@ -724,214 +911,42 @@ export function ReviewHistoryView({
             <Panel>
               <EmptyState
                 title={
-                  hasSearch && reviews.length > 0 ? 'No matching reviews' : 'No Reviews found'
+                  hasSearch && reviews.length > 0
+                    ? 'No matching completed reviews'
+                    : 'No completed reviews yet'
                 }
                 description={
                   hasSearch && reviews.length > 0
                     ? 'Try a different review name, instruction keyword, or #id.'
-                    : 'Create a Review in Vision Review and save an edit-plan revision to see immutable history here.'
+                    : 'When a Vision Review is approved, rendered, or archived, it moves here along with its linked recordings.'
                 }
               />
             </Panel>
           )}
-        </>
-      ) : null}
-
-      {/* Secondary section: Legacy candidate annotation revisions */}
-      {showReviewsSection ? (
-        <Panel flush>
-          <button
-            type="button"
-            className="vr-legacy-toggle"
-            onClick={() => setShowLegacy((prev) => !prev)}
-          >
-            {showLegacy ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-            <span className="vr-legacy-toggle-title">
-              Legacy candidate annotation revisions ({candidates.length})
-            </span>
-            <span className="vr-legacy-toggle-meta">
-              Secondary archive of lower-level candidate annotations
-            </span>
-          </button>
-
-          {showLegacy ? (
-            <div className="vr-legacy-body">
-              {legacyError ? (
-                <div className="inline-notice notice-error" role="alert">
-                  <span>Could not load legacy candidates: {legacyError}</span>
-                </div>
-              ) : null}
-
-              <div className="toolbar-row">
-                <div className="filter-control">
-                  <CustomSelect
-                    id="history-status-filter"
-                    ariaLabel="Filter legacy candidates by review status"
-                    compact
-                    prefixLabel="Status:"
-                    value={statusFilter}
-                    onChange={setStatusFilter}
-                    options={[{ value: 'all', label: 'All statuses' }, ...REVIEW_STATUS_OPTIONS]}
-                  />
-                </div>
-              </div>
-
-              {legacyLoading ? (
-                <p className="vr-note">Loading legacy candidate history...</p>
-              ) : filteredCandidates.length ? (
-                <div className="gc-history-list">
-                  {filteredCandidates.map((candidate) => {
-                    const expanded = Boolean(expandedKeys[candidate.candidate_key])
-                    const revisions = revisionsByKey[candidate.candidate_key] ?? []
-                    const revErr = revisionErrorsByKey[candidate.candidate_key]
-                    const currentAnnState = currentStateByKey[candidate.candidate_key]
-                    const currentSnapshot = currentAnnState
-                      ? annotationStateToSnapshot(currentAnnState, candidate.clip_offset_seconds)
-                      : null
-
-                    return (
-                      <Panel key={candidate.candidate_key} flush>
-                        <div className="gc-history-head">
-                          <button
-                            type="button"
-                            className="gc-history-toggle"
-                            onClick={() => void toggleCandidateExpand(candidate.candidate_key)}
-                          >
-                            {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                            <div className="gc-history-title-wrap">
-                              <div className="gc-history-title-row">
-                                <span className="gc-format-tag">{candidate.candidate_key}</span>
-                                <strong>{candidate.title}</strong>
-                              </div>
-                              <span className="list-row-meta tabular">
-                                {candidate.recording_filename}
-                                {' · '}Rev {candidate.current_revision_number}
-                              </span>
-                            </div>
-                          </button>
-
-                          <div className="gc-history-meta-right">
-                            <span className={`vr-status-text vr-status-${candidate.review_status}`}>
-                              {REVIEW_STATUS_LABELS[candidate.review_status]} ·{' '}
-                              {DECISION_LABELS[candidate.decision]}
-                            </span>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => onOpenCandidate(candidate.candidate_key)}
-                            >
-                              Open
-                            </button>
-                            {isReopenableStatus(candidate.review_status) ? (
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                disabled={reopeningKey === candidate.candidate_key}
-                                onClick={() => void handleReopenLegacy(candidate)}
-                              >
-                                <RotateCcw size={12} />{' '}
-                                {reopeningKey === candidate.candidate_key
-                                  ? 'Reopening...'
-                                  : 'Reopen'}
-                              </button>
-                            ) : null}
-                          </div>
-                        </div>
-
-                        {expanded ? (
-                          <div className="gc-history-body">
-                            <div className="gc-revisions-wrap">
-                              {revErr ? (
-                                <div className="inline-notice notice-error" role="alert">
-                                  <span>Could not load revisions: {revErr}</span>
-                                </div>
-                              ) : null}
-
-                              {loadingRevKey === candidate.candidate_key ? (
-                                <p className="vr-note">Loading revisions...</p>
-                              ) : revisions.length ? (
-                                revisions.map((rev) => {
-                                  const detailKey = `${candidate.candidate_key}:${rev.revision_number}`
-                                  const detail = selectedDetail[detailKey]
-                                  const resolved = detail ?? rev
-                                  const detailErr = detailErrorsByKey[detailKey]
-                                  const author = getRevisionAuthor(resolved.annotation_json)
-                                  const isCurrent =
-                                    rev.revision_number === candidate.current_revision_number ||
-                                    (Boolean(candidate.current_sha256) &&
-                                      rev.sha256 === candidate.current_sha256)
-                                  const historicalSnapshot = revisionToSnapshot(
-                                    resolved,
-                                    candidate.clip_offset_seconds,
-                                  )
-
-                                  return (
-                                    <details
-                                      key={rev.id}
-                                      className="vr-meta-disclosure"
-                                      onToggle={(event) => {
-                                        if (event.currentTarget.open && !detail) {
-                                          void handleInspectLegacyRevision(
-                                            candidate.candidate_key,
-                                            rev.revision_number,
-                                          )
-                                        }
-                                      }}
-                                    >
-                                      <summary className="tabular">
-                                        <span className="vr-rev-title-group">
-                                          <strong>Rev {rev.revision_number}</strong>
-                                          <span
-                                            className={`vr-rev-badge ${isCurrent ? 'is-current' : 'is-historical'}`}
-                                          >
-                                            {isCurrent ? 'Current' : 'Historical'}
-                                          </span>
-                                        </span>
-                                        {' · '}
-                                        {REVIEW_STATUS_LABELS[rev.review_status]} ·{' '}
-                                        {DECISION_LABELS[rev.decision]} ·{' '}
-                                        {new Date(rev.created_at).toLocaleString()}
-                                        {author ? ` · ${author}` : ''}
-                                        {rev.summary_note ? ` · ${rev.summary_note}` : ''}
-                                      </summary>
-                                      <div className="vr-disclosure-body">
-                                        {detailErr ? (
-                                          <div className="inline-notice notice-error" role="alert">
-                                            <span>Could not load revision details: {detailErr}</span>
-                                          </div>
-                                        ) : null}
-                                        {loadingDetailKey === detailKey ? (
-                                          <p className="vr-note">Loading revision snapshot...</p>
-                                        ) : (
-                                          <RevisionComparisonPanel
-                                            historical={historicalSnapshot}
-                                            current={currentSnapshot}
-                                            isCurrentRevision={isCurrent}
-                                            rawJson={resolved.annotation_json}
-                                          />
-                                        )}
-                                      </div>
-                                    </details>
-                                  )
-                                })
-                              ) : !revErr ? (
-                                <p className="vr-note">
-                                  No immutable annotation revisions saved for this candidate yet.
-                                </p>
-                              ) : null}
-                            </div>
-                          </div>
-                        ) : null}
-                      </Panel>
-                    )
-                  })}
-                </div>
-              ) : (
-                <p className="vr-note">No legacy candidate history records.</p>
-              )}
+          {reviewsTotal > HISTORY_PAGE_SIZE ? (
+            <div className="uh-pagination">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={reviewsOffset === 0 || reviewsLoading}
+                onClick={() => setReviewsOffset((prev) => Math.max(0, prev - HISTORY_PAGE_SIZE))}
+              >
+                Previous
+              </button>
+              <span className="uh-pagination-meta tabular">
+                {reviewsOffset + 1}–{Math.min(reviewsOffset + reviews.length, reviewsTotal)} of {reviewsTotal}
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={reviewsOffset + HISTORY_PAGE_SIZE >= reviewsTotal || reviewsLoading}
+                onClick={() => setReviewsOffset((prev) => prev + HISTORY_PAGE_SIZE)}
+              >
+                Next
+              </button>
             </div>
           ) : null}
-        </Panel>
+        </>
       ) : null}
     </div>
   )

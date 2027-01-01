@@ -89,7 +89,7 @@ EXPECTED_OTHER_MODULE_TABLES: set[str] = {
 }
 
 ALL_EXPECTED_TABLES: set[str] = EXPECTED_GAMECUT_TABLES | EXPECTED_OTHER_MODULE_TABLES
-CURRENT_MIGRATION_HEAD = "0013_project_completed_at_and_on_hold"
+CURRENT_MIGRATION_HEAD = "0015_recording_source_referencing_and_fingerprint"
 
 
 def test_all_gamecut_tables_registered_on_shared_base() -> None:

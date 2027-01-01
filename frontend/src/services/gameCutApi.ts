@@ -13,7 +13,10 @@ import {
   adaptProductionJob,
   adaptProject,
   adaptRecording,
+  adaptRegisterResponse,
+  adaptRelinkResponse,
   adaptStorageVolume,
+  adaptVerifyResponse,
   normalizeNullableText,
   sortDeliverableHistory,
   toBackendDeliverableCreatePayload,
@@ -38,6 +41,9 @@ import {
   type ProjectUpdateInput,
   type ProjectWriteInput,
   type RawRecordingImportResponse,
+  type RawRecordingRegisterResponse,
+  type RawRecordingRelinkResponse,
+  type RawRecordingVerifyResponse,
 } from './gameCutAdapter.ts'
 import type {
   BackendChannelAsset,
@@ -54,6 +60,7 @@ import type {
   ChannelAssetSource,
   ChannelAssetStatus,
   ChannelAssetType,
+  DiscoveredStorageVolume,
   GameCutDeliverableLifecycle,
   GameCutDeliverableType,
   GameCutJobAttemptStatus,
@@ -63,11 +70,28 @@ import type {
   GameCutProjectStatus,
   GameCutRecordingAvailability,
   GameCutRecordingReviewStatus,
+  GameCutRecordingWorkflowStatus,
+  NativePickerCapabilities,
+  NativePickerResult,
   Project,
   Recording,
+  RecordingBatchRelinkRequest,
+  RecordingBatchRelinkResponse,
+  RecordingFingerprintStatusResponse,
   RecordingImportRequest,
   RecordingImportResponse,
+  RecordingRegisterRequest,
+  RecordingRegisterResponse,
+  RecordingRelinkRequest,
+  RecordingRelinkResponse,
+  RecordingReplaceSourceResponse,
+  RecordingStageRequest,
+  RecordingStageResponse,
+  RecordingVerifyResponse,
+  ScanFolderResponse,
+  SourceFolderApproveRequest,
   StorageFileListResponse,
+  StorageVolumeRegisterRequest,
   UploadRecordingInput,
 } from '../types/domain'
 
@@ -116,6 +140,9 @@ export interface ListRecordingsParams {
   storageVolumeId?: number
   availability?: GameCutRecordingAvailability
   reviewStatus?: GameCutRecordingReviewStatus
+  workflowStatus?: GameCutRecordingWorkflowStatus
+  attentionOnly?: boolean
+  processingOnly?: boolean
   includeDeleted?: boolean
   search?: string
   sortBy?: string
@@ -134,6 +161,7 @@ export interface ListStorageVolumesParams {
 export interface ListStorageFilesParams {
   storageVolumeId?: number | null
   subpath?: string
+  recursive?: boolean
   limit?: number
 }
 
@@ -274,6 +302,9 @@ export const gameCutApi = {
       storage_volume_id: params.storageVolumeId,
       availability: params.availability,
       review_status: params.reviewStatus,
+      workflow_status: params.workflowStatus,
+      attention_only: params.attentionOnly ? true : undefined,
+      processing_only: params.processingOnly ? true : undefined,
       include_deleted: params.includeDeleted,
       search: params.search?.trim(),
       sort_by: params.sortBy,
@@ -297,6 +328,44 @@ export const gameCutApi = {
     const response = await apiRequest<BackendRecording>(gameCutPath(`/recordings/${recordingId}`))
     return adaptRecording(response)
   },
+
+  updateRecording: async (
+    recordingId: number,
+    input: {
+      review_status?: GameCutRecordingReviewStatus
+      workflow_status?: GameCutRecordingWorkflowStatus
+      game_id?: number | null
+      notes?: string | null
+    },
+  ): Promise<Recording> => {
+    const response = await apiRequest<BackendRecording>(
+      gameCutPath(`/recordings/${recordingId}`),
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+    )
+    return adaptRecording(response)
+  },
+
+  completeRecording: async (recordingId: number): Promise<Recording> => {
+    const response = await apiRequest<BackendRecording>(
+      gameCutPath(`/recordings/${recordingId}/complete`),
+      { method: 'POST' },
+    )
+    return adaptRecording(response)
+  },
+
+  restoreRecording: async (recordingId: number): Promise<Recording> => {
+    const response = await apiRequest<BackendRecording>(
+      gameCutPath(`/recordings/${recordingId}/restore`),
+      { method: 'POST' },
+    )
+    return adaptRecording(response)
+  },
+
+  deleteRecording: (recordingId: number) =>
+    apiRequest<void>(gameCutPath(`/recordings/${recordingId}`), { method: 'DELETE' }),
 
   // ---------------------------------------------------------------------------
   // Projects
@@ -640,10 +709,53 @@ export const gameCutApi = {
       gameCutApi.listStorageVolumes({ ...params, limit, offset }),
     ),
 
+  listDiscoveredStorageVolumes: (): Promise<DiscoveredStorageVolume[]> =>
+    apiRequest<DiscoveredStorageVolume[]>(gameCutPath('/storage-volumes/discovered')),
+
+  registerStorageVolume: async (
+    input: StorageVolumeRegisterRequest,
+  ): Promise<BackendStorageVolume> => {
+    const created = await apiRequest<BackendStorageVolume>(
+      gameCutPath('/storage-volumes/register'),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          mount_path: input.mount_path,
+          name: normalizeNullableText(input.name),
+          notes: normalizeNullableText(input.notes),
+        }),
+      },
+    )
+    return adaptStorageVolume(created)
+  },
+
+  approveSourceFolder: async (
+    input: SourceFolderApproveRequest,
+  ): Promise<BackendStorageVolume> => {
+    const created = await apiRequest<BackendStorageVolume>(
+      gameCutPath('/storage-volumes/approve-folder'),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          folder_path: input.folder_path,
+          name: normalizeNullableText(input.name),
+          notes: normalizeNullableText(input.notes),
+        }),
+      },
+    )
+    return adaptStorageVolume(created)
+  },
+
+  deleteStorageVolume: (volumeId: number): Promise<void> =>
+    apiRequest<void>(gameCutPath(`/storage-volumes/${volumeId}`), {
+      method: 'DELETE',
+    }),
+
   listStorageFiles: (params: ListStorageFilesParams = {}): Promise<StorageFileListResponse> => {
     const query = buildQuery({
       storage_volume_id: params.storageVolumeId ?? undefined,
       subpath: params.subpath,
+      recursive: params.recursive,
       limit: params.limit ?? 200,
     })
     return apiRequest<StorageFileListResponse>(gameCutPath(`/recordings/storage-files${query}`))
@@ -661,6 +773,190 @@ export const gameCutApi = {
       }),
     })
     return adaptImportResponse(response)
+  },
+
+  registerRecordings: async (
+    input: RecordingRegisterRequest,
+  ): Promise<RecordingRegisterResponse> => {
+    const response = await apiRequest<RawRecordingRegisterResponse>(
+      gameCutPath('/recordings/register'),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          storage_volume_id: input.storage_volume_id ?? null,
+          game_id: input.game_id ?? null,
+          relative_paths: input.relative_paths ?? [],
+          folder_subpath: input.folder_subpath ?? null,
+          recursive: input.recursive ?? true,
+          notes: normalizeNullableText(input.notes),
+          probe_metadata: input.probe_metadata ?? false,
+          wait_for_fingerprint: input.wait_for_fingerprint ?? false,
+        }),
+      },
+    )
+    return adaptRegisterResponse(response)
+  },
+
+  getRecordingFingerprintStatus: (
+    recordingId: number,
+  ): Promise<RecordingFingerprintStatusResponse> =>
+    apiRequest<RecordingFingerprintStatusResponse>(
+      gameCutPath(`/recordings/${recordingId}/fingerprint-status`),
+    ),
+
+  refreshRecordingMetadata: (options?: {
+    recordingIds?: number[]
+    force?: boolean
+  }): Promise<{
+    ffprobe_available: boolean
+    queued_count: number
+    skipped_count: number
+    recording_ids: number[]
+  }> =>
+    apiRequest(gameCutPath('/recordings/refresh-metadata'), {
+      method: 'POST',
+      body: JSON.stringify({
+        recording_ids: options?.recordingIds ?? null,
+        force: options?.force ?? false,
+      }),
+    }),
+
+  verifyRecording: async (
+    recordingId: number,
+    options?: { forceHash?: boolean },
+  ): Promise<RecordingVerifyResponse> => {
+    const query = buildQuery({ force_hash: options?.forceHash ? true : undefined })
+    const response = await apiRequest<RawRecordingVerifyResponse>(
+      gameCutPath(`/recordings/${recordingId}/verify${query}`),
+      { method: 'POST' },
+    )
+    return adaptVerifyResponse(response)
+  },
+
+  relinkRecording: async (
+    recordingId: number,
+    input: RecordingRelinkRequest,
+  ): Promise<RecordingRelinkResponse> => {
+    const response = await apiRequest<RawRecordingRelinkResponse>(
+      gameCutPath(`/recordings/${recordingId}/relink`),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          storage_volume_id: input.storage_volume_id ?? null,
+          relative_path: input.relative_path,
+          register_as_new: input.register_as_new ?? false,
+        }),
+      },
+    )
+    return adaptRelinkResponse(response)
+  },
+
+  batchRelinkRecordings: (
+    input: RecordingBatchRelinkRequest,
+  ): Promise<RecordingBatchRelinkResponse> =>
+    apiRequest<RecordingBatchRelinkResponse>(gameCutPath('/recordings/relink-batch'), {
+      method: 'POST',
+      body: JSON.stringify({
+        storage_volume_id: input.storage_volume_id ?? null,
+        folder_subpath: input.folder_subpath ?? '',
+        recursive: input.recursive ?? true,
+        recording_ids: input.recording_ids ?? null,
+      }),
+    }),
+
+  stageRecordingsForEditing: (
+    input: RecordingStageRequest,
+  ): Promise<RecordingStageResponse> =>
+    apiRequest<RecordingStageResponse>(gameCutPath('/recordings/stage'), {
+      method: 'POST',
+      body: JSON.stringify({
+        job_key: input.job_key,
+        recording_ids: input.recording_ids,
+        reuse_existing: input.reuse_existing ?? true,
+      }),
+    }),
+
+  cleanupEditingWorkspace: (jobKey: string): Promise<void> =>
+    apiRequest<void>(gameCutPath(`/recordings/stage/${encodeURIComponent(jobKey)}`), {
+      method: 'DELETE',
+    }),
+
+  getPickerCapabilities: (): Promise<NativePickerCapabilities> =>
+    apiRequest<NativePickerCapabilities>(gameCutPath('/recordings/picker/capabilities')),
+
+  pickFolderNative: (prompt?: string): Promise<NativePickerResult> =>
+    apiRequest<NativePickerResult>(gameCutPath('/recordings/picker/folder'), {
+      method: 'POST',
+      body: JSON.stringify({ prompt: normalizeNullableText(prompt) }),
+    }),
+
+  pickFileNative: (options?: {
+    prompt?: string
+    allowedExtensions?: string[]
+  }): Promise<NativePickerResult> =>
+    apiRequest<NativePickerResult>(gameCutPath('/recordings/picker/file'), {
+      method: 'POST',
+      body: JSON.stringify({
+        prompt: normalizeNullableText(options?.prompt),
+        allowed_extensions: options?.allowedExtensions ?? null,
+      }),
+    }),
+
+  scanSourceFolder: (input: {
+    folder_path: string
+    recursive?: boolean
+    probe_metadata?: boolean
+  }): Promise<ScanFolderResponse> =>
+    apiRequest<ScanFolderResponse>(gameCutPath('/recordings/scan-folder'), {
+      method: 'POST',
+      body: JSON.stringify({
+        folder_path: input.folder_path,
+        recursive: input.recursive ?? true,
+        probe_metadata: input.probe_metadata ?? false,
+      }),
+    }),
+
+  getPreviewThumbnailUrl: (token: string): string =>
+    gameCutPath(`/recordings/preview-thumbnail?token=${encodeURIComponent(token)}`),
+
+  getRecordingThumbnailUrl: (recordingId: number): string =>
+    gameCutPath(`/recordings/${recordingId}/thumbnail`),
+
+  relinkRecordingByFile: async (
+    recordingId: number,
+    input: { candidate_path: string; notes?: string | null },
+  ): Promise<RecordingRelinkResponse> => {
+    const response = await apiRequest<RawRecordingRelinkResponse>(
+      gameCutPath(`/recordings/${recordingId}/relink-file`),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          candidate_path: input.candidate_path,
+          notes: normalizeNullableText(input.notes),
+        }),
+      },
+    )
+    return adaptRelinkResponse(response)
+  },
+
+  replaceRecordingSource: async (
+    recordingId: number,
+    input: { candidate_path: string; confirmed: boolean; notes?: string | null },
+  ): Promise<RecordingReplaceSourceResponse> => {
+    const response = await apiRequest<
+      Omit<RecordingReplaceSourceResponse, 'recording'> & { recording?: BackendRecording | null }
+    >(gameCutPath(`/recordings/${recordingId}/replace-source`), {
+      method: 'POST',
+      body: JSON.stringify({
+        candidate_path: input.candidate_path,
+        confirmed: input.confirmed,
+        notes: normalizeNullableText(input.notes),
+      }),
+    })
+    return {
+      ...response,
+      recording: response.recording ? adaptRecording(response.recording) : null,
+    }
   },
 
   uploadRecording: (input: UploadRecordingInput): Promise<Recording> =>

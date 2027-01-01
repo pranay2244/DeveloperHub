@@ -36,11 +36,24 @@ export interface DatabaseHealth {
   error?: string | null
 }
 
+export interface StorageVolumeHealth {
+  volume_key: string
+  display_name: string
+  status: 'connected' | 'disconnected' | 'permission_denied' | 'read_only' | 'unavailable'
+  readable: boolean
+  writable: boolean
+  permission_status: 'ok' | 'denied' | 'unknown'
+  availability_reason?: string | null
+  free_bytes?: number | null
+  total_bytes?: number | null
+}
+
 export interface HealthResponse {
   status: 'ok' | 'degraded'
   service: string
   environment: string
   database: DatabaseHealth
+  storage?: StorageVolumeHealth[]
 }
 
 export type CodeAcademyContentType = 'long_form' | 'short' | 'demo'
@@ -86,15 +99,20 @@ export interface ContentPiece {
 export type GameCutRecordingAvailability =
   | 'available'
   | 'missing'
+  | 'disconnected'
+  | 'changed'
+  | 'unverified'
   | 'offline'
   | 'archived'
   | 'pending_ingest'
+export type GameCutFingerprintStatus = 'pending' | 'in_progress' | 'ready' | 'failed'
 export type GameCutRecordingReviewStatus =
   | 'unreviewed'
   | 'in_review'
   | 'reviewed'
   | 'flagged'
   | 'archived'
+export type GameCutRecordingWorkflowStatus = 'active' | 'completed'
 export type GameCutFileVersionRole = 'source' | 'proxy' | 'remux' | 'trimmed' | 'archive' | 'backup'
 export type GameCutProjectStatus =
   | 'draft'
@@ -149,6 +167,11 @@ export type GameCutJobAttemptStatus =
   | 'cancelled'
   | 'timed_out'
 export type GameCutVolumeType = 'local' | 'external' | 'nas' | 'cloud' | 'archive' | 'other'
+export type StorageVolumeAccessMode =
+  | 'read_write'
+  | 'read_only'
+  | 'permission_denied'
+  | 'unavailable'
 export type RecordingImportItemStatus = 'imported' | 'skipped_duplicate' | 'error'
 
 export interface BackendStorageVolume {
@@ -160,7 +183,13 @@ export interface BackendStorageVolume {
   is_online: boolean
   is_default: boolean
   mount_verified: boolean
+  is_approved?: boolean
+  is_writable?: boolean
+  access_mode?: StorageVolumeAccessMode
+  unavailable_reason?: string | null
+  permission_guidance?: string | null
   total_bytes: number | null
+  used_bytes?: number | null
   free_bytes: number | null
   last_scanned_at: string | null
   notes: string | null
@@ -168,10 +197,41 @@ export interface BackendStorageVolume {
   updated_at: string
 }
 
+export interface DiscoveredStorageVolume {
+  name: string
+  mount_path: string
+  volume_type: GameCutVolumeType
+  access_mode: StorageVolumeAccessMode
+  is_writable: boolean
+  unavailable_reason: string | null
+  permission_guidance: string | null
+  host_app_hint: string | null
+  total_bytes: number | null
+  used_bytes: number | null
+  free_bytes: number | null
+  already_registered: boolean
+  registered_volume_id: number | null
+}
+
+export interface StorageVolumeRegisterRequest {
+  mount_path: string
+  name?: string | null
+  notes?: string | null
+}
+
+export interface StorageDirectory {
+  name: string
+  relative_path: string
+  video_count: number
+  direct_video_count: number
+  has_subdirectories: boolean
+}
+
 export interface StorageMediaFile {
   relative_path: string
   filename: string
   extension: string
+  media_type?: string | null
   file_size_bytes: number
   modified_at: string
   storage_volume_id: number | null
@@ -183,6 +243,10 @@ export interface StorageFileListResponse {
   storage_volume_id: number | null
   volume_name: string
   subpath: string | null
+  parent_subpath?: string | null
+  recursive?: boolean
+  is_writable?: boolean
+  directories?: StorageDirectory[]
   items: StorageMediaFile[]
   total: number
   truncated: boolean
@@ -211,6 +275,127 @@ export interface RecordingImportResponse {
   skipped_count: number
   error_count: number
   results: RecordingImportItemResult[]
+}
+
+export type RecordingRegisterItemStatus = 'registered' | 'updated' | 'skipped_duplicate' | 'error'
+
+export interface RecordingRegisterRequest {
+  storage_volume_id?: number | null
+  game_id?: number | null
+  relative_paths?: string[]
+  folder_subpath?: string | null
+  recursive?: boolean
+  notes?: string | null
+  probe_metadata?: boolean
+  wait_for_fingerprint?: boolean
+}
+
+export interface RecordingRegisterItemResult {
+  relative_path: string
+  source_path: string | null
+  filename: string
+  status: RecordingRegisterItemStatus
+  recording_id: number | null
+  recording: Recording | null
+  reason: string | null
+}
+
+export interface RecordingRegisterResponse {
+  registered_count: number
+  updated_count?: number
+  skipped_count: number
+  error_count: number
+  fingerprints_queued: number
+  results: RecordingRegisterItemResult[]
+}
+
+export interface RecordingFingerprintStatusResponse {
+  recording_id: number
+  fingerprint_status: GameCutFingerprintStatus
+  fingerprint_progress_pct: number | null
+  fingerprint_error: string | null
+  sha256: string | null
+  availability: GameCutRecordingAvailability
+  last_verified_at: string | null
+}
+
+export interface RecordingVerifyResponse {
+  recording_id: number
+  availability: GameCutRecordingAvailability
+  fingerprint_status: GameCutFingerprintStatus
+  verified: boolean
+  rehashed: boolean
+  reason: string
+  permission_guidance: string | null
+  source_path: string | null
+  stored_sha256: string | null
+  computed_sha256: string | null
+  checked_at: string
+  recording: Recording
+}
+
+export interface RecordingRelinkRequest {
+  storage_volume_id?: number | null
+  relative_path: string
+  register_as_new?: boolean
+  game_id?: number | null
+  notes?: string | null
+}
+
+export type RecordingRelinkStatus = 'relinked' | 'registered_new' | 'hash_mismatch'
+
+export interface RecordingRelinkResponse {
+  status: RecordingRelinkStatus
+  matched: boolean
+  reason: string
+  stored_sha256: string | null
+  candidate_sha256: string | null
+  candidate_source_path: string
+  recording: Recording | null
+}
+
+export interface RecordingBatchRelinkRequest {
+  storage_volume_id?: number | null
+  folder_subpath?: string | null
+  recursive?: boolean
+  recording_ids?: number[] | null
+}
+
+export interface RecordingBatchRelinkItem {
+  recording_id: number
+  filename: string
+  previous_source_path: string | null
+  new_source_path: string | null
+  candidate_paths: string[]
+  reason: string
+}
+
+export interface RecordingBatchRelinkResponse {
+  relinked: RecordingBatchRelinkItem[]
+  ambiguous: RecordingBatchRelinkItem[]
+  unmatched_recordings: RecordingBatchRelinkItem[]
+  unmatched_files: string[]
+}
+
+export interface RecordingStageRequest {
+  job_key: string
+  recording_ids: number[]
+  reuse_existing?: boolean
+}
+
+export interface StagedRecordingAsset {
+  recording_id: number
+  source_path: string
+  staged_path: string
+  file_size_bytes: number
+  sha256: string | null
+  reused: boolean
+}
+
+export interface RecordingStageResponse {
+  job_key: string
+  workspace_dir: string
+  staged: StagedRecordingAsset[]
 }
 
 export interface UploadProgressInfo {
@@ -255,6 +440,7 @@ export interface BackendMediaMetadata {
   video_profile: string | null
   width: number | null
   height: number | null
+  resolution_label?: string | null
   fps: number | null
   frame_count: number | null
   bit_rate_bps: number | null
@@ -304,6 +490,8 @@ export interface BackendRecordingSummary {
   file_size_bytes: number | null
   availability: GameCutRecordingAvailability
   review_status: GameCutRecordingReviewStatus
+  workflow_status?: GameCutRecordingWorkflowStatus
+  completed_at?: string | null
   file_verified: boolean
 }
 
@@ -314,16 +502,33 @@ export interface BackendRecording {
   filename: string
   original_filename: string | null
   relative_path: string
+  source_path?: string | null
+  volume_identity?: string | null
+  file_extension?: string | null
+  media_type?: string | null
   sha256: string | null
   file_size_bytes: number | null
+  source_mtime_ns?: number | null
+  source_modified_at?: string | null
+  source_device_id?: string | null
+  source_inode?: string | null
+  fingerprint_status?: GameCutFingerprintStatus
+  fingerprint_progress_pct?: number
+  fingerprint_error?: string | null
+  last_verified_at?: string | null
   duration_seconds: number | null
   availability: GameCutRecordingAvailability
   review_status: GameCutRecordingReviewStatus
+  workflow_status?: GameCutRecordingWorkflowStatus
+  completed_at?: string | null
   recorded_at: string | null
   ingested_at: string | null
   is_deleted: boolean
   file_verified: boolean
   notes: string | null
+  game_title?: string | null
+  storage_volume_name?: string | null
+  associated_project_names?: string[]
   media_metadata: BackendMediaMetadata | null
   file_versions: BackendRecordingFileVersion[]
   created_at: string
@@ -467,6 +672,7 @@ export interface Recording {
   video?: {
     width?: number
     height?: number
+    resolution_label?: string
     codec?: string
   }
   hdr?: {
@@ -476,13 +682,30 @@ export interface Recording {
   storage_volume_id?: number | null
   original_filename?: string | null
   relative_path?: string
+  source_path?: string | null
+  volume_identity?: string | null
+  file_extension?: string | null
+  media_type?: string | null
   sha256?: string | null
+  source_mtime_ns?: number | null
+  source_modified_at?: string | null
+  source_device_id?: string | null
+  source_inode?: string | null
+  fingerprint_status?: GameCutFingerprintStatus
+  fingerprint_progress_pct?: number
+  fingerprint_error?: string | null
+  last_verified_at?: string | null
   review_status?: GameCutRecordingReviewStatus
+  workflow_status?: GameCutRecordingWorkflowStatus
+  completed_at?: string | null
   recorded_at?: string | null
   ingested_at?: string | null
   is_deleted?: boolean
   file_verified?: boolean
   notes?: string | null
+  game_title?: string | null
+  storage_volume_name?: string | null
+  associated_project_names?: string[]
   media_metadata?: BackendMediaMetadata | null
   file_versions?: BackendRecordingFileVersion[]
   created_at?: string
@@ -1050,4 +1273,81 @@ export interface YouTubeVideoBatchRefreshResponse {
   stale_count: number
   unavailable_count: number
   items: YouTubeVideoAnalytics[]
+}
+
+export interface SourceFolderApproveRequest {
+  folder_path: string
+  name?: string | null
+  notes?: string | null
+}
+
+export interface NativePickerCapabilities {
+  supported: boolean
+  platform: string
+  supports_folder: boolean
+  supports_file: boolean
+  reason?: string | null
+}
+
+export interface NativePickerResult {
+  status: 'selected' | 'cancelled' | 'unavailable' | 'permission_denied'
+  selected_path?: string | null
+  display_name?: string | null
+  reason?: string | null
+}
+
+export interface ScannedVideoItem {
+  relative_path: string
+  relative_folder: string
+  filename: string
+  extension: string
+  file_size_bytes: number
+  modified_at: string
+  duration_seconds?: number | null
+  width?: number | null
+  height?: number | null
+  already_registered: boolean
+  existing_recording_id?: number | null
+  thumbnail_token?: string | null
+}
+
+export interface ScanFolderResponse {
+  status: 'ok' | 'needs_approval' | 'permission_denied' | 'unavailable'
+  folder_path: string
+  folder_name: string
+  friendly_path: string
+  storage_volume_id?: number | null
+  storage_volume_name?: string | null
+  needs_approval: boolean
+  approval_reason?: string | null
+  permission_guidance?: string | null
+  total_count: number
+  registered_count: number
+  new_count: number
+  truncated: boolean
+  items: ScannedVideoItem[]
+}
+
+export interface RecordingReplaceSourcePreview {
+  previous_source_path?: string | null
+  previous_filename: string
+  previous_file_size_bytes?: number | null
+  previous_sha256?: string | null
+  candidate_source_path: string
+  candidate_filename: string
+  candidate_file_size_bytes: number
+  candidate_sha256: string
+  hashes_match: boolean
+  dependent_analysis_plans_count: number
+  dependent_reviews_count: number
+  dependent_projects_count: number
+}
+
+export interface RecordingReplaceSourceResponse {
+  status: 'preview' | 'replaced' | 'same_file'
+  confirmed: boolean
+  reason: string
+  stale_analysis_plans_marked: number
+  preview: RecordingReplaceSourcePreview
+  recording?: Recording | null
 }

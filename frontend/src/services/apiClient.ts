@@ -78,7 +78,9 @@ function isHealthResponse(value: unknown): value is HealthResponse {
   const db = candidate.database
   if (!db || typeof db !== 'object') return false
   const dbStatus = (db as Record<string, unknown>).status
-  return dbStatus === 'ok' || dbStatus === 'error'
+  if (dbStatus !== 'ok' && dbStatus !== 'error') return false
+  if (candidate.storage !== undefined && !Array.isArray(candidate.storage)) return false
+  return true
 }
 
 export function buildApiErrorFromPayload(status: number, payload: unknown): ApiError {

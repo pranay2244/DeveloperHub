@@ -53,11 +53,20 @@ import type {
 } from './types/domain'
 import type { VisionReviewSummary } from './types/visionReview'
 import { createResourceCoordinator } from './services/workspaceFetchController'
-import { formatHashRoute, parseHashRoute } from './utils/routing'
+import {
+  formatRoute,
+  legacyHashToCleanPath,
+  parseRoute,
+  resolveInitialLocation,
+} from './utils/routing'
 
 function readInitialRoute(): RouteState {
   if (typeof window === 'undefined') return { section: 'global', page: 'overview' }
-  return parseHashRoute(window.location.hash)
+  return resolveInitialLocation(
+    window.location.pathname,
+    window.location.search,
+    window.location.hash,
+  ).route
 }
 
 export default function App() {
@@ -144,7 +153,7 @@ export default function App() {
   const contentFetchSeqRef = useRef(0)
   const routeRef = useRef<RouteState>(route)
   routeRef.current = route
-  const routeKey = formatHashRoute(route)
+  const routeKey = formatRoute(route)
   const isOverviewPage = route.section === 'global' && route.page === 'overview'
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([])
   const [calendarLoading, setCalendarLoading] = useState(false)
@@ -225,16 +234,16 @@ export default function App() {
       setActiveService(next.scope)
     }
     if (typeof window !== 'undefined') {
-      const targetHash = formatHashRoute(next)
-      if (window.location.hash !== targetHash) {
-        window.location.hash = targetHash
+      const targetPath = formatRoute(next)
+      const currentPath = `${window.location.pathname}${window.location.search}`
+      if (currentPath !== targetPath || window.location.hash) {
+        window.history.pushState(null, '', targetPath)
       }
     }
   }, [])
 
   useEffect(() => {
-    const onHashChange = () => {
-      const parsed = parseHashRoute(window.location.hash)
+    const applyRouteState = (parsed: RouteState) => {
       setRoute(parsed)
       if (parsed.section === 'service') {
         setActiveService(parsed.service)
@@ -244,8 +253,41 @@ export default function App() {
         setActiveService(parsed.scope)
       }
     }
+
+    // Translate any legacy #/... bookmark on initial load without adding a history entry.
+    const initial = resolveInitialLocation(
+      window.location.pathname,
+      window.location.search,
+      window.location.hash,
+    )
+    if (initial.replacePath) {
+      window.history.replaceState(null, '', initial.replacePath)
+    }
+
+    const onPopState = () => {
+      const migrated = legacyHashToCleanPath(window.location.hash)
+      if (migrated) {
+        window.history.replaceState(null, '', migrated)
+        applyRouteState(parseRoute(migrated))
+        return
+      }
+      applyRouteState(parseRoute(window.location.pathname, window.location.search))
+    }
+
+    const onHashChange = () => {
+      const migrated = legacyHashToCleanPath(window.location.hash)
+      if (migrated) {
+        window.history.replaceState(null, '', migrated)
+        applyRouteState(parseRoute(migrated))
+      }
+    }
+
+    window.addEventListener('popstate', onPopState)
     window.addEventListener('hashchange', onHashChange)
-    return () => window.removeEventListener('hashchange', onHashChange)
+    return () => {
+      window.removeEventListener('popstate', onPopState)
+      window.removeEventListener('hashchange', onHashChange)
+    }
   }, [])
 
   const handleSelectService = useCallback(
@@ -1296,6 +1338,7 @@ export default function App() {
           historyRefreshSignal={historyRefreshSignal}
           gameCutState={gameCutState}
           isMockMode={isGameCutMockMode}
+          storageHealth={backendHealth?.storage}
           initialNewProjectOpen={openNewProjectModal}
           onConsumedInitialNewProject={consumeInitialNewProject}
           onRefreshWorkspace={refreshActiveRoute}
