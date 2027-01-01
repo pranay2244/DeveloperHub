@@ -120,6 +120,11 @@ export const visionReviewApi = {
       body: JSON.stringify(payload),
     }),
 
+  enqueueAiAnalysis: (reviewId: number): Promise<VisionReviewDetail> =>
+    apiRequest<VisionReviewDetail>(gameCutPath(`${VISION_BASE}/reviews/${reviewId}/analyze`), {
+      method: 'POST',
+    }),
+
   deleteReview: (reviewId: number): Promise<void> =>
     apiRequest<void>(gameCutPath(`${VISION_BASE}/reviews/${reviewId}`), {
       method: 'DELETE',

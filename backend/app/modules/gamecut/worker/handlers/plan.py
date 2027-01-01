@@ -25,6 +25,7 @@ from app.modules.gamecut.models import (
     Recording,
     Transcription,
     VisionReview,
+    VisionReviewRecording,
     VisualSampling,
 )
 from app.modules.gamecut.schemas.ai_plan import (
@@ -352,6 +353,8 @@ def _record_workflow_stage_completion(
 
 
 def _link_plan_to_production(ctx: JobContext, plan_id: int) -> None:
+    if ctx.production is None:
+        return
     production = ctx.db.get(Production, ctx.production.id)
     if production is not None and production.analysis_plan_id != plan_id:
         production.analysis_plan_id = plan_id
@@ -392,19 +395,6 @@ def plan_handler(ctx: JobContext) -> JobExecutionResult:
             retryable=False,
         )
 
-    project_rec_link = ctx.db.execute(
-        select(ProjectRecording.id).where(
-            ProjectRecording.project_id == ctx.production.project_id,
-            ProjectRecording.recording_id == recording_id,
-        )
-    ).scalar_one_or_none()
-    if project_rec_link is None:
-        raise JobHandlerError(
-            "recording_not_linked",
-            f"Recording {recording_id} is not attached to project {ctx.production.project_id}.",
-            retryable=False,
-        )
-
     review: VisionReview | None = None
     if vision_review_id is not None:
         review = ctx.db.get(VisionReview, vision_review_id)
@@ -414,12 +404,62 @@ def plan_handler(ctx: JobContext) -> JobExecutionResult:
                 f"Vision Review {vision_review_id} not found.",
                 retryable=False,
             )
-        if review.project_id is not None and review.project_id != ctx.production.project_id:
+
+    if ctx.production is None:
+        if review is None or ctx.job.vision_review_id != review.id:
+            raise JobHandlerError(
+                "review_job_context_missing",
+                "A Production-less plan job must reference its owning Vision Review.",
+                retryable=False,
+            )
+        if not review.ai_review_enabled:
+            raise JobHandlerError(
+                "vision_review_ai_disabled",
+                f"AI analysis is disabled for Vision Review #{review.id}.",
+                retryable=False,
+            )
+        attached_recording = ctx.db.execute(
+            select(VisionReviewRecording.id).where(
+                VisionReviewRecording.review_id == review.id,
+                VisionReviewRecording.recording_id == recording_id,
+            )
+        ).scalar_one_or_none()
+        if attached_recording is None:
+            raise JobHandlerError(
+                "recording_not_linked",
+                f"Recording {recording_id} is not attached to Vision Review {review.id}.",
+                retryable=False,
+            )
+    else:
+        project_rec_link = ctx.db.execute(
+            select(ProjectRecording.id).where(
+                ProjectRecording.project_id == ctx.production.project_id,
+                ProjectRecording.recording_id == recording_id,
+            )
+        ).scalar_one_or_none()
+        if project_rec_link is None:
+            raise JobHandlerError(
+                "recording_not_linked",
+                f"Recording {recording_id} is not attached to project {ctx.production.project_id}.",
+                retryable=False,
+            )
+        if review is not None and review.project_id is not None and review.project_id != ctx.production.project_id:
             raise JobHandlerError(
                 "vision_review_mismatch",
                 f"Vision Review {vision_review_id} does not belong to project {ctx.production.project_id}.",
                 retryable=False,
             )
+
+    project_id = (
+        ctx.production.project_id
+        if ctx.production is not None
+        else review.project_id if review is not None else None
+    )
+    deliverable_id = (
+        ctx.production.deliverable_id
+        if ctx.production is not None
+        else review.deliverable_id if review is not None else None
+    )
 
     secrets = (ctx.settings.ai_api_key,) if ctx.settings.ai_api_key else ()
     max_edits = int(ctx.settings.ai_max_proposed_edits)
@@ -448,10 +488,10 @@ def plan_handler(ctx: JobContext) -> JobExecutionResult:
             except AIApiError as exc:
                 raise JobHandlerError(exc.code, exc.message, retryable=exc.retryable) from exc
 
-        project = ctx.db.get(Project, ctx.production.project_id)
+        project = ctx.db.get(Project, project_id) if project_id is not None else None
         deliverable = (
-            ctx.db.get(Deliverable, ctx.production.deliverable_id)
-            if ctx.production.deliverable_id is not None
+            ctx.db.get(Deliverable, deliverable_id)
+            if deliverable_id is not None
             else None
         )
         content_piece = ctx.db.get(ContentPiece, content_piece_id) if content_piece_id is not None else None
@@ -477,7 +517,7 @@ def plan_handler(ctx: JobContext) -> JobExecutionResult:
                     ctx.db,
                     review.id,
                     status="running",
-                    production_id=ctx.production.id,
+                    production_id=ctx.production.id if ctx.production is not None else None,
                 )
             except GameCutServiceError as exc:
                 raise JobHandlerError("vision_review_error", exc.message, retryable=False) from exc
@@ -586,7 +626,7 @@ def plan_handler(ctx: JobContext) -> JobExecutionResult:
             plan = analysis_service.create_analysis_plan(
                 ctx.db,
                 AnalysisPlanCreate(
-                    project_id=ctx.production.project_id,
+                    project_id=project_id,
                     recording_id=recording.id,
                     title=validated.title,
                     mode="ai_generate",
@@ -619,7 +659,7 @@ def plan_handler(ctx: JobContext) -> JobExecutionResult:
                 provider=provider,
                 model_name=model_name,
                 schema_version=AI_PLAN_SCHEMA_VERSION,
-                production_id=ctx.production.id,
+                production_id=ctx.production.id if ctx.production is not None else None,
                 summary_note=(
                     f"Added {proposal_count} AI-proposed edit(s) from AnalysisPlan {plan.id} "
                     f"({provider}/{model_name}); awaiting human approval."

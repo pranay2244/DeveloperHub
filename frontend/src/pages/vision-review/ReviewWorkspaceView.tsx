@@ -81,6 +81,7 @@ export function ReviewWorkspaceView({
   const [instructionsDraft, setInstructionsDraft] = useState('')
   const [aiEnabledDraft, setAiEnabledDraft] = useState(false)
   const [savingMeta, setSavingMeta] = useState(false)
+  const [aiAnalysisBusy, setAiAnalysisBusy] = useState(false)
 
   // Save revision
   const [savingRevision, setSavingRevision] = useState(false)
@@ -299,13 +300,31 @@ export function ReviewWorkspaceView({
       setFeedback({
         kind: 'success',
         text: aiEnabledDraft && !review.ai_review_enabled
-          ? 'Instructions saved and Review queued for future local AI analysis.'
+          ? 'Instructions saved and AI analysis jobs queued for the source videos.'
           : 'Review instructions updated.',
       })
     } catch (err) {
       setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
     } finally {
       setSavingMeta(false)
+    }
+  }
+
+  const handleQueueAiAnalysis = async () => {
+    if (!review) return
+    setAiAnalysisBusy(true)
+    setFeedback(null)
+    try {
+      await visionReviewApi.enqueueAiAnalysis(review.id)
+      await refreshDetailAndRevisions()
+      setFeedback({
+        kind: 'success',
+        text: 'AI analysis jobs are queued for the source videos. Start the local GameCut worker to process them; generated suggestions will remain pending approval.',
+      })
+    } catch (err) {
+      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setAiAnalysisBusy(false)
     }
   }
 
@@ -463,10 +482,32 @@ export function ReviewWorkspaceView({
         <div className="inline-notice" role="status">
           <Sparkles size={14} />
           <span>
-            This Review is queued for future local AI analysis. No AI worker is connected in this
-            stage, so zero automated proposals have been fabricated. You can add and approve manual
-            proposed edits at any time.
+            AI analysis is queued for this Review. The local GameCut worker will analyse each source
+            video and add suggestions as pending edits. Nothing is approved automatically.
           </span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={aiAnalysisBusy || !review.ai_review_enabled}
+            onClick={() => void handleQueueAiAnalysis()}
+          >
+            {aiAnalysisBusy ? 'Queueing...' : 'Ensure AI jobs are queued'}
+          </button>
+        </div>
+      ) : null}
+
+      {review.ai_analysis_status === 'failed' ? (
+        <div className="inline-notice notice-error" role="alert">
+          <AlertTriangle size={14} />
+          <span>{review.ai_analysis_error || 'AI analysis failed. Check the local worker log and retry.'}</span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={aiAnalysisBusy || !review.ai_review_enabled}
+            onClick={() => void handleQueueAiAnalysis()}
+          >
+            {aiAnalysisBusy ? 'Queueing...' : 'Retry AI analysis'}
+          </button>
         </div>
       ) : null}
 
@@ -803,10 +844,14 @@ export function ReviewWorkspaceView({
                 </div>
                 <p className="vr-note">
                   {review.ai_analysis_status === 'queued'
-                    ? 'Queued and waiting for a local AI worker. No automated edits are created or approved until a real worker processes this Review.'
-                    : review.ai_analysis_status === 'disabled'
-                      ? 'AI Review is currently disabled. Enable it below to queue this Review for future local analysis.'
-                      : `Current AI status: ${REVIEW_AI_STATUS_LABELS[review.ai_analysis_status]}.`}
+                    ? 'One background AI planning job is queued for each source video. Start the local GameCut worker to process them. Suggestions are always pending until you approve them.'
+                    : review.ai_analysis_status === 'running'
+                      ? 'The local GameCut worker is analysing the source videos. You can continue reviewing footage; suggestions will appear when processing finishes.'
+                      : review.ai_analysis_status === 'disabled'
+                        ? 'AI Review is disabled. Enable it and save to queue local analysis.'
+                        : review.ai_analysis_status === 'failed'
+                          ? review.ai_analysis_error || 'AI analysis failed. Retry after checking the local worker and Ollama configuration.'
+                          : 'AI analysis completed. Review the generated pending edits individually; none are approved automatically.'}
                 </p>
               </div>
 

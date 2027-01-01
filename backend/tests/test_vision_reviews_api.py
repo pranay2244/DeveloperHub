@@ -4,7 +4,10 @@ from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
+
+from app.modules.gamecut.models import ProductionJob
 
 from app.core.config import Settings
 from app.db.session import get_db
@@ -32,7 +35,10 @@ def _create_recording(
     return resp.json()
 
 
-def test_create_single_and_multi_video_review_lifecycle(client: TestClient) -> None:
+def test_create_single_and_multi_video_review_lifecycle(
+    client: TestClient,
+    db_session_factory: sessionmaker[Session],
+) -> None:
     rec1 = _create_recording(client, filename="match_1.mp4")
     rec2 = _create_recording(client, filename="match_2.mp4")
 
@@ -77,6 +83,37 @@ def test_create_single_and_multi_video_review_lifecycle(client: TestClient) -> N
     assert [r["recording_id"] for r in multi_data["recordings"]] == [rec2["id"], rec1["id"]]
     assert [r["sort_order"] for r in multi_data["recordings"]] == [0, 1]
     assert multi_data["proposed_edits"] == []
+
+    # AI-enabled multi-video reviews enqueue one real plan job per attached recording.
+    with db_session_factory() as db:
+        ai_jobs = list(
+            db.execute(
+                select(ProductionJob)
+                .where(ProductionJob.vision_review_id == multi_data["id"])
+                .order_by(ProductionJob.sort_order.asc())
+            ).scalars().all()
+        )
+        assert len(ai_jobs) == 2
+        assert all(job.production_id is None for job in ai_jobs)
+        assert all(job.job_type == "plan" and job.status == "queued" for job in ai_jobs)
+        assert [job.payload_json["recording_id"] for job in ai_jobs] == [rec2["id"], rec1["id"]]
+
+    # Queue endpoint is idempotent while this generation is already active.
+    queued_again = client.post(f"/api/gamecut/vision-review/reviews/{multi_data['id']}/analyze")
+    assert queued_again.status_code == 202, queued_again.text
+    assert queued_again.json()["ai_analysis_status"] == "queued"
+    with db_session_factory() as db:
+        assert db.scalar(
+            select(ProductionJob.id).where(
+                ProductionJob.vision_review_id == multi_data["id"],
+                ProductionJob.status == "queued",
+            )
+        ) is not None
+        assert len(
+            db.execute(
+                select(ProductionJob.id).where(ProductionJob.vision_review_id == multi_data["id"])
+            ).scalars().all()
+        ) == 2
 
     # Filtering & retrieval
     queued_list = client.get(

@@ -39,7 +39,7 @@ class JobContext:
     settings: Settings
     job: ProductionJob
     attempt: ProductionJobAttempt
-    production: Production
+    production: Production | None
     worker_id: str
     command_timeout_seconds: float
     ai_client: AIClient | None = None

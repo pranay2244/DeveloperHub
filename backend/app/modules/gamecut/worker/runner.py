@@ -20,6 +20,7 @@ from app.core.config import Settings
 from app.modules.gamecut.models import (
     Production,
     ProductionJob,
+    VisionReview,
     ProductionJobAttempt,
     YouTubeUpload,
 )
@@ -422,12 +423,20 @@ def execute_claimed_job(
         attempt = db.get(ProductionJobAttempt, attempt_id)
         if job is None or attempt is None:
             return "failed"
-        production = db.get(Production, job.production_id)
-        if production is None:
+        production = db.get(Production, job.production_id) if job.production_id is not None else None
+        if production is None and not (
+            job.production_id is None
+            and job.job_type == "plan"
+            and job.vision_review_id is not None
+        ):
             finished_at = _utcnow()
             attempt.status = "failed"
             attempt.error_code = "production_not_found"
-            attempt.error_message = f"Production {job.production_id} not found."
+            attempt.error_message = (
+                f"Production {job.production_id} not found."
+                if job.production_id is not None
+                else "Job must belong to a Production or a Vision Review."
+            )
             attempt.finished_at = finished_at
             attempt.duration_ms = int((time.monotonic() - started_mono) * 1000)
             job.status = "failed"
@@ -528,7 +537,11 @@ def execute_claimed_job(
         refreshed_job.result_json = result.result_json
         refreshed_job.last_error = None
         refreshed_job.completed_at = finished_at
+        review_owner_id = refreshed_job.vision_review_id
         db.commit()
+        if review_owner_id is not None:
+            with session_factory() as status_db:
+                _sync_vision_review_ai_state(status_db, review_owner_id)
         logger.info(
             "Job succeeded job_id=%s job_type=%s attempt=%s worker_id=%s duration_ms=%s",
             job_id,
@@ -538,6 +551,54 @@ def execute_claimed_job(
             refreshed_attempt.duration_ms,
         )
         return "succeeded"
+
+
+def _sync_vision_review_ai_state(db: Session, review_id: int) -> None:
+    """Aggregate recording-specific plan jobs into one Vision Review AI status."""
+    review = db.get(VisionReview, review_id)
+    if review is None:
+        return
+    if not review.ai_review_enabled:
+        review.ai_analysis_status = "disabled"
+        review.ai_analysis_error = None
+        db.commit()
+        return
+
+    jobs = list(
+        db.execute(
+            select(ProductionJob).where(ProductionJob.vision_review_id == review_id)
+        ).scalars().all()
+    )
+    generation = int(review.ai_analysis_generation or 0)
+    current_jobs = [
+        job
+        for job in jobs
+        if isinstance(job.payload_json, dict)
+        and job.payload_json.get("analysis_generation") == generation
+    ]
+    if not current_jobs:
+        return
+
+    active_jobs = [job for job in current_jobs if job.status in {"queued", "running"}]
+    if active_jobs:
+        review.ai_analysis_status = (
+            "running" if any(job.status == "running" for job in active_jobs) else "queued"
+        )
+        review.ai_analysis_error = None
+    else:
+        failed_jobs = [job for job in current_jobs if job.status == "failed"]
+        if failed_jobs:
+            review.ai_analysis_status = "failed"
+            errors = [
+                f"Recording job #{job.id}: {job.last_error}"
+                for job in failed_jobs
+                if job.last_error
+            ]
+            review.ai_analysis_error = "\n".join(errors)[:2000] or "One or more recording analyses failed."
+        else:
+            review.ai_analysis_status = "completed"
+            review.ai_analysis_error = None
+    db.commit()
 
 
 def _sync_ai_plan_failure_state(
@@ -562,7 +623,10 @@ def _sync_ai_plan_failure_state(
             from app.modules.gamecut.services import review_service
 
             with session_factory() as db:
-                if should_retry:
+                owner_job = db.get(ProductionJob, job_id)
+                if owner_job is not None and owner_job.vision_review_id is not None:
+                    _sync_vision_review_ai_state(db, owner_job.vision_review_id)
+                elif should_retry:
                     review_service.set_ai_analysis_state(db, review_id, status="queued")
                 else:
                     review_service.set_ai_analysis_state(

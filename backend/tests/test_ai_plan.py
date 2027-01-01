@@ -1052,3 +1052,107 @@ def test_worker_plan_handler_empty_edit_batch_is_idempotent(
         assert review is not None
         assert review.ai_analysis_status == "completed"
         assert review.lifecycle_status != "approved"
+
+
+def test_standalone_vision_review_queues_and_processes_each_source_recording(
+    client: TestClient,
+    db_session_factory: sessionmaker[Session],
+    test_settings: Settings,
+) -> None:
+    ai_settings = _make_ai_settings(test_settings)
+    recordings = []
+    for filename in ("standalone-a.mp4", "standalone-b.mp4"):
+        response = client.post(
+            "/api/gamecut/recordings",
+            json={
+                "filename": filename,
+                "relative_path": filename,
+                "duration_seconds": 120.0,
+                "availability": "available",
+            },
+        )
+        assert response.status_code == 201, response.text
+        recordings.append(response.json())
+
+    review_response = client.post(
+        "/api/gamecut/vision-review/reviews",
+        json={
+            "name": "Standalone multi-source AI review",
+            "recording_ids": [item["id"] for item in recordings],
+            "ai_review_enabled": True,
+            "instructions": "Find the strongest gameplay moments in each source.",
+        },
+    )
+    assert review_response.status_code == 201, review_response.text
+    review_id = review_response.json()["id"]
+
+    fake_ai = _FakeAIClient(
+        [
+            _make_completion(
+                _valid_plan_payload(
+                    title="Source A plan",
+                    proposed_edits=[
+                        {
+                            "action": "highlight",
+                            "title": "Source A highlight",
+                            "rationale": "Strong action sequence.",
+                            "start_seconds": 10.0,
+                            "end_seconds": 25.0,
+                        }
+                    ],
+                )
+            ),
+            _make_completion(
+                _valid_plan_payload(
+                    title="Source B plan",
+                    proposed_edits=[
+                        {
+                            "action": "trim",
+                            "title": "Source B trim",
+                            "rationale": "Remove downtime.",
+                            "start_seconds": 30.0,
+                            "end_seconds": 45.0,
+                        }
+                    ],
+                )
+            ),
+        ]
+    )
+    worker = GameCutWorker(
+        db_session_factory,
+        settings=ai_settings,
+        registry=build_default_registry(),
+        worker_id="standalone-review-ai-worker",
+        batch_size=10,
+        ai_client=fake_ai,
+    )
+    summary = worker.run_once()
+    assert summary.claimed_jobs == 2
+    assert summary.succeeded_jobs == 2
+    assert summary.failed_jobs == 0
+    assert len(fake_ai.requests) == 2
+
+    with db_session_factory() as db:
+        review = db.get(VisionReview, review_id)
+        assert review is not None
+        assert review.ai_analysis_status == "completed"
+        jobs = list(
+            db.execute(
+                select(ProductionJob)
+                .where(ProductionJob.vision_review_id == review_id)
+                .order_by(ProductionJob.sort_order.asc())
+            ).scalars().all()
+        )
+        assert len(jobs) == 2
+        assert all(job.status == "succeeded" and job.production_id is None for job in jobs)
+        edits = list(
+            db.execute(
+                select(VisionReviewProposedEdit)
+                .where(VisionReviewProposedEdit.review_id == review_id)
+                .order_by(VisionReviewProposedEdit.sort_order.asc())
+            ).scalars().all()
+        )
+        assert len(edits) == 2
+        assert {edit.recording_id for edit in edits} == {item["id"] for item in recordings}
+        assert all(edit.source == "ai_proposal" and edit.approval_status == "pending" for edit in edits)
+        assert review.lifecycle_status == "in_review"
