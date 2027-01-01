@@ -781,7 +781,7 @@ export function ReviewWorkspaceView({
                   title="No proposed edits yet"
                   description={
                     review.ai_analysis_status === 'queued'
-                      ? 'This Review is queued for future local AI analysis. Add a manual proposed edit below if you want to start right away.'
+                      ? 'AI analysis is queued. The embedded GameCut worker will process each source video while this API is running.'
                       : 'Add a manual proposed edit below to begin reviewing and approving changes.'
                   }
                 />
@@ -878,11 +878,11 @@ export function ReviewWorkspaceView({
                   {review.ai_analysis_status === 'queued'
                     ? 'One background AI planning job is queued for each source video. The GameCut worker will process them automatically while this API is running. Suggestions are always pending until you approve them.'
                     : review.ai_analysis_status === 'running'
-                      ? 'The local GameCut worker is analysing the source videos. You can continue reviewing footage; suggestions will appear when processing finishes.'
+                      ? 'The embedded GameCut worker is analysing the source videos. You can continue reviewing footage; suggestions will appear when processing finishes.'
                       : review.ai_analysis_status === 'disabled'
                         ? 'AI Review is disabled. Enable it and save to queue local analysis.'
                         : review.ai_analysis_status === 'failed'
-                          ? review.ai_analysis_error || 'AI analysis failed. Retry after checking the local worker and Ollama configuration.'
+                          ? review.ai_analysis_error || 'AI analysis failed. Check that Ollama is running and AI_ENABLED=true in backend/.env, then retry.'
                           : 'AI analysis completed. Review the generated pending edits individually; none are approved automatically.'}
                 </p>
               </div>
@@ -904,7 +904,7 @@ export function ReviewWorkspaceView({
                 <textarea
                   rows={5}
                   value={instructionsDraft}
-                  placeholder="Natural-language editing context for manual reviewers and future local AI analysis."
+                  placeholder="Natural-language editing context for manual reviewers and local AI analysis."
                   onChange={(e) => setInstructionsDraft(e.target.value)}
                 />
               </label>
