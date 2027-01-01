@@ -681,6 +681,8 @@ class ScanFolderRequest(OrmSchema):
     folder_path: str = Field(..., min_length=1, max_length=1024)
     recursive: bool = True
     probe_metadata: bool = False
+    cursor: str | None = Field(default=None, max_length=128)
+    page_size: int = Field(default=200, ge=1, le=500)
 
 
 class ScannedVideoItem(BaseModel):
@@ -711,6 +713,11 @@ class ScanFolderResponse(BaseModel):
     total_count: int = 0
     registered_count: int = 0
     new_count: int = 0
+    page_size: int = 200
+    offset: int = 0
+    returned_count: int = 0
+    has_more: bool = False
+    next_cursor: str | None = None
     truncated: bool = False
     items: list[ScannedVideoItem] = Field(default_factory=list)
 

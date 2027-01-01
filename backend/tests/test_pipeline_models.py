@@ -13,11 +13,11 @@ from app.db.base import Base
 from app.db.session import create_db_engine
 from app.models import PipelineLink
 from app.modules.pipeline.models import PIPELINE_LINK_ROLES
-from tests.conftest import make_alembic_config
+from tests.conftest import get_alembic_head_revision, make_alembic_config
 
 EXPECTED_PIPELINE_TABLES: set[str] = {"pipeline_links"}
 PREVIOUS_MIGRATION_HEAD = "0007_youtube_analytics"
-CURRENT_MIGRATION_HEAD = "0015_recording_source_referencing_and_fingerprint"
+PIPELINE_MIGRATION_REVISION = "0008_pipeline_links"
 
 
 def test_pipeline_link_registered_on_shared_base_without_cross_module_fks(
@@ -247,16 +247,25 @@ def test_alembic_upgrade_downgrade_and_reupgrade_pipeline_links(
     test_db_path: Path,
 ) -> None:
     alembic_cfg = make_alembic_config(test_settings.effective_database_url)
-    command.upgrade(alembic_cfg, "head")
-    assert test_db_path.exists()
+    expected_head = get_alembic_head_revision(alembic_cfg)
 
+    command.upgrade(alembic_cfg, PREVIOUS_MIGRATION_HEAD)
+    assert test_db_path.exists()
     engine = create_db_engine(test_settings)
     try:
-        tables_at_head = set(inspect(engine).get_table_names())
+        tables_before = set(inspect(engine).get_table_names())
+        assert "pipeline_links" not in tables_before
+    finally:
+        engine.dispose()
+
+    command.upgrade(alembic_cfg, PIPELINE_MIGRATION_REVISION)
+    engine = create_db_engine(test_settings)
+    try:
+        tables_at_0008 = set(inspect(engine).get_table_names())
         with engine.connect() as conn:
             revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert revision == CURRENT_MIGRATION_HEAD
-        assert "pipeline_links" in tables_at_head
+        assert revision == PIPELINE_MIGRATION_REVISION
+        assert tables_at_0008 == tables_before | {"pipeline_links"}
     finally:
         engine.dispose()
 
@@ -268,23 +277,7 @@ def test_alembic_upgrade_downgrade_and_reupgrade_pipeline_links(
             down_revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
         assert down_revision == PREVIOUS_MIGRATION_HEAD
         assert "pipeline_links" not in tables_after_down
-        assert "gamecut_youtube_uploads" not in tables_after_down
-        # Existing tables must remain intact after downgrading past 0008, 0009, 0010, and 0011.
-        assert tables_after_down == tables_at_head - {
-            "pipeline_links",
-            "gamecut_youtube_uploads",
-            "analytics_youtube_video_cache",
-            "analytics_youtube_video_snapshots",
-            "settings_app_settings",
-            "settings_vault_credentials",
-            "settings_vault_audit_events",
-            "settings_integration_connections",
-            "settings_oauth_authorization_flows",
-            "settings_ai_providers",
-            "settings_ai_task_routes",
-            "settings_auth_config",
-            "settings_sessions",
-        }
+        assert tables_after_down == tables_before
     finally:
         engine.dispose()
 
@@ -294,7 +287,8 @@ def test_alembic_upgrade_downgrade_and_reupgrade_pipeline_links(
         tables_after_reup = set(inspect(engine).get_table_names())
         with engine.connect() as conn:
             reup_revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert reup_revision == CURRENT_MIGRATION_HEAD
-        assert tables_after_reup == tables_at_head
+        assert reup_revision == expected_head
+        assert "pipeline_links" in tables_after_reup
+        assert tables_after_reup == set(Base.metadata.tables.keys()) | {"alembic_version"}
     finally:
         engine.dispose()

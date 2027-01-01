@@ -29,10 +29,10 @@ from app.modules.gamecut.models.publishing import (
     YOUTUBE_UPLOAD_STATUSES,
 )
 from app.modules.shared.analytics.services.youtube_client import YouTubeValidationError
-from tests.conftest import make_alembic_config
+from tests.conftest import get_alembic_head_revision, make_alembic_config
 
 PREVIOUS_MIGRATION_HEAD = "0008_pipeline_links"
-CURRENT_MIGRATION_HEAD = "0015_recording_source_referencing_and_fingerprint"
+YOUTUBE_UPLOAD_MIGRATION_REVISION = "0009_youtube_uploads"
 
 SAMPLE_SHA256 = "a" * 64
 SAMPLE_SESSION_URI = (
@@ -195,16 +195,25 @@ def test_alembic_0009_upgrade_downgrade_and_reupgrade(
     test_db_path: Path,
 ) -> None:
     alembic_cfg = make_alembic_config(test_settings.effective_database_url)
-    command.upgrade(alembic_cfg, "head")
-    assert test_db_path.exists()
+    expected_head = get_alembic_head_revision(alembic_cfg)
 
+    command.upgrade(alembic_cfg, PREVIOUS_MIGRATION_HEAD)
+    assert test_db_path.exists()
     engine = create_db_engine(test_settings)
     try:
-        tables_at_head = set(inspect(engine).get_table_names())
+        tables_before = set(inspect(engine).get_table_names())
+        assert "gamecut_youtube_uploads" not in tables_before
+    finally:
+        engine.dispose()
+
+    command.upgrade(alembic_cfg, YOUTUBE_UPLOAD_MIGRATION_REVISION)
+    engine = create_db_engine(test_settings)
+    try:
+        tables_at_0009 = set(inspect(engine).get_table_names())
         with engine.connect() as conn:
             rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert rev == CURRENT_MIGRATION_HEAD
-        assert "gamecut_youtube_uploads" in tables_at_head
+        assert rev == YOUTUBE_UPLOAD_MIGRATION_REVISION
+        assert tables_at_0009 == tables_before | {"gamecut_youtube_uploads"}
     finally:
         engine.dispose()
 
@@ -216,20 +225,7 @@ def test_alembic_0009_upgrade_downgrade_and_reupgrade(
             down_rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
         assert down_rev == PREVIOUS_MIGRATION_HEAD
         assert "gamecut_youtube_uploads" not in tables_after_down
-        assert tables_after_down == tables_at_head - {
-            "gamecut_youtube_uploads",
-            "analytics_youtube_video_cache",
-            "analytics_youtube_video_snapshots",
-            "settings_app_settings",
-            "settings_vault_credentials",
-            "settings_vault_audit_events",
-            "settings_integration_connections",
-            "settings_oauth_authorization_flows",
-            "settings_ai_providers",
-            "settings_ai_task_routes",
-            "settings_auth_config",
-            "settings_sessions",
-        }
+        assert tables_after_down == tables_before
     finally:
         engine.dispose()
 
@@ -239,8 +235,9 @@ def test_alembic_0009_upgrade_downgrade_and_reupgrade(
         tables_after_reup = set(inspect(engine).get_table_names())
         with engine.connect() as conn:
             reup_rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert reup_rev == CURRENT_MIGRATION_HEAD
-        assert tables_after_reup == tables_at_head
+        assert reup_rev == expected_head
+        assert "gamecut_youtube_uploads" in tables_after_reup
+        assert tables_after_reup == set(Base.metadata.tables.keys()) | {"alembic_version"}
     finally:
         engine.dispose()
 

@@ -11,10 +11,13 @@ from app.modules.gamecut.models.analysis import (
     VisualSampling,
 )
 from app.modules.gamecut.models.catalog import (
+    FINGERPRINT_TASK_ACTIVE_STATUSES,
+    FINGERPRINT_TASK_STATUSES,
     Game,
     MediaMetadata,
     Recording,
     RecordingFileVersion,
+    RecordingFingerprintTask,
     StorageVolume,
 )
 from app.modules.gamecut.models.production import (
@@ -53,6 +56,9 @@ __all__ = [
     "StorageVolume",
     "MediaMetadata",
     "RecordingFileVersion",
+    "RecordingFingerprintTask",
+    "FINGERPRINT_TASK_STATUSES",
+    "FINGERPRINT_TASK_ACTIVE_STATUSES",
     "Project",
     "ProjectRecording",
     "Deliverable",

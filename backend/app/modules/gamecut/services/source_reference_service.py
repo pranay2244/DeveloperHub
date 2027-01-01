@@ -4,9 +4,13 @@ import errno
 import hashlib
 import mimetypes
 import os
+import secrets
 import stat as stat_module
+import threading
+import time
+from collections import OrderedDict
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -66,7 +70,8 @@ _DIRECTORY_OPEN_FLAGS = (
 )
 
 _METADATA_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="gamecut-metadata")
-_FINGERPRINT_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gamecut-post-ingest")
+_SCAN_SESSIONS_LOCK = threading.Lock()
+_PREVIEW_THUMB_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -213,14 +218,14 @@ def _metadata_matches_identity(recording: Recording, identity: SourceFileIdentit
     return True
 
 
-def _collect_folder_relative_paths(
+def _collect_folder_relative_paths_with_mtime(
     root: Path,
     folder_subpath: str | None,
     *,
     recursive: bool,
     settings: Settings,
-) -> list[str]:
-    """Walk an approved directory safely without following symlinks and collect supported videos."""
+) -> tuple[list[str], int | None]:
+    """Walk an approved directory safely without following symlinks and collect supported videos + root mtime."""
     rel_dir = ingest_service.validate_relative_path(folder_subpath or "", allow_empty=True)
     rel_parts = () if rel_dir == Path(".") else tuple(rel_dir.parts)
     if rel_parts:
@@ -233,8 +238,13 @@ def _collect_folder_relative_paths(
         os.close(root_fd)
 
     collected: list[str] = []
+    root_mtime_ns: int | None = None
     stack: list[tuple[int, tuple[str, ...]]] = [(scan_fd, rel_parts)]
     try:
+        try:
+            root_mtime_ns = os.fstat(scan_fd).st_mtime_ns
+        except OSError:
+            root_mtime_ns = None
         while stack:
             current_fd, parent_parts = stack.pop()
             try:
@@ -290,6 +300,23 @@ def _collect_folder_relative_paths(
                 pass
 
     collected.sort()
+    return collected, root_mtime_ns
+
+
+def _collect_folder_relative_paths(
+    root: Path,
+    folder_subpath: str | None,
+    *,
+    recursive: bool,
+    settings: Settings,
+) -> list[str]:
+    """Walk an approved directory safely without following symlinks and collect supported videos."""
+    collected, _ = _collect_folder_relative_paths_with_mtime(
+        root,
+        folder_subpath,
+        recursive=recursive,
+        settings=settings,
+    )
     return collected
 
 
@@ -500,40 +527,50 @@ def _generate_background_thumbnail(
         return
 
 
-def _run_background_post_ingest(
-    session_factory: sessionmaker[Session],
-    settings: Settings,
-    recording_id: int,
-) -> None:
-    db = session_factory()
-    try:
-        compute_and_persist_fingerprint(db, settings, recording_id)
-        try:
-            _generate_background_thumbnail(db, settings, recording_id)
-        except Exception:
-            db.rollback()
-    finally:
-        db.close()
-
-
 def enqueue_fingerprint_task(
-    session_factory: sessionmaker[Session],
+    session_factory: sessionmaker[Session] | None,
     settings: Settings,
     recording_id: int,
-) -> Future[None]:
-    """Queue fast parallel metadata probing immediately alongside serialized SHA-256 hashing & thumbnails."""
-    _METADATA_EXECUTOR.submit(
-        _run_background_metadata_probe,
-        session_factory,
-        settings,
-        recording_id,
-    )
-    return _FINGERPRINT_EXECUTOR.submit(
-        _run_background_post_ingest,
-        session_factory,
-        settings,
-        recording_id,
-    )
+    *,
+    db: Session | None = None,
+    force_requeue: bool = False,
+) -> int | None:
+    """Persist a durable RecordingFingerprintTask for the standalone GameCut worker.
+
+    Fast metadata probing (codec/duration/resolution) still runs immediately on the
+    lightweight metadata pool, while SHA-256 hashing is strictly worker-executed so
+    tasks survive API restarts, enforce retries/leases, and never create fake Productions.
+    """
+    from app.modules.gamecut.services import fingerprint_task_service
+
+    task_id: int | None = None
+    if db is not None:
+        task = fingerprint_task_service.enqueue_fingerprint_task_record(
+            db,
+            recording_id,
+            force_requeue=force_requeue,
+        )
+        task_id = task.id
+    elif session_factory is not None:
+        task_db = session_factory()
+        try:
+            task = fingerprint_task_service.enqueue_fingerprint_task_record(
+                task_db,
+                recording_id,
+                force_requeue=force_requeue,
+            )
+            task_id = task.id
+        finally:
+            task_db.close()
+
+    if session_factory is not None:
+        _METADATA_EXECUTOR.submit(
+            _run_background_metadata_probe,
+            session_factory,
+            settings,
+            recording_id,
+        )
+    return task_id
 
 
 def enqueue_missing_metadata_probes(
@@ -1349,25 +1386,88 @@ def batch_relink_folder(
     )
 
 
-_SCAN_MAX_ITEMS = 1000
-_PREVIEW_THUMB_TOKENS: dict[str, tuple[str, int, int]] = {}
-_PREVIEW_THUMB_MAX_TOKENS = 2000
+_SCAN_DEFAULT_PAGE_SIZE = 200
+_SCAN_MAX_PAGE_SIZE = 500
+_SCAN_SESSION_TTL_SECONDS = 900.0
+_SCAN_MAX_SESSIONS = 16
+
+
+@dataclass(frozen=True)
+class _FolderScanSession:
+    token: str
+    folder_path: str
+    approved_root: str
+    storage_volume_id: int | None
+    storage_volume_name: str
+    recursive: bool
+    folder_signature: str
+    rel_paths: tuple[str, ...]
+    created_at_mono: float
+    expires_at_mono: float
+
+
+_SCAN_SESSIONS: OrderedDict[str, _FolderScanSession] = OrderedDict()
+_PREVIEW_THUMB_TOKENS: OrderedDict[str, tuple[str, int, int]] = OrderedDict()
+_PREVIEW_THUMB_MAX_TOKENS = 10000
+
+
+def _purge_expired_scan_sessions(now_mono: float) -> None:
+    expired = [key for key, sess in _SCAN_SESSIONS.items() if sess.expires_at_mono <= now_mono]
+    for key in expired:
+        _SCAN_SESSIONS.pop(key, None)
+    while len(_SCAN_SESSIONS) > _SCAN_MAX_SESSIONS:
+        _SCAN_SESSIONS.popitem(last=False)
+
+
+def _compute_folder_signature(
+    folder_label: str,
+    rel_paths: list[str],
+    root_mtime_ns: int | None = None,
+) -> str:
+    """Stable lightweight digest of folder contents so mid-pagination changes are detected."""
+    hasher = hashlib.sha256()
+    hasher.update(f"{folder_label}|{len(rel_paths)}".encode("utf-8"))
+    if root_mtime_ns is not None:
+        hasher.update(f"|{root_mtime_ns}".encode("utf-8"))
+    for rel in rel_paths:
+        hasher.update(rel.encode("utf-8", errors="replace"))
+        hasher.update(b"\n")
+    return hasher.hexdigest()
+
+
+def _encode_scan_cursor(session_token: str, offset: int) -> str:
+    return f"{session_token}.{max(0, int(offset))}"
+
+
+def _decode_scan_cursor(cursor: str) -> tuple[str, int]:
+    parts = cursor.strip().split(".")
+    if len(parts) != 2 or not parts[0] or not parts[1].isdigit():
+        raise ValidationError("Invalid scan pagination cursor. Please re-scan the folder.")
+    offset = int(parts[1])
+    if offset < 0:
+        raise ValidationError("Invalid scan pagination offset. Please re-scan the folder.")
+    return parts[0], offset
 
 
 def _register_preview_thumb_token(source_path: str, file_size_bytes: int, mtime_ns: int) -> str:
     token = hashlib.sha256(f"{source_path}|{file_size_bytes}|{mtime_ns}".encode("utf-8")).hexdigest()[:32]
-    if len(_PREVIEW_THUMB_TOKENS) >= _PREVIEW_THUMB_MAX_TOKENS:
-        # Evict oldest inserted entry deterministically.
-        oldest_key = next(iter(_PREVIEW_THUMB_TOKENS))
-        _PREVIEW_THUMB_TOKENS.pop(oldest_key, None)
-    _PREVIEW_THUMB_TOKENS[token] = (source_path, file_size_bytes, mtime_ns)
+    with _PREVIEW_THUMB_LOCK:
+        if token in _PREVIEW_THUMB_TOKENS:
+            _PREVIEW_THUMB_TOKENS.move_to_end(token)
+        else:
+            while len(_PREVIEW_THUMB_TOKENS) >= _PREVIEW_THUMB_MAX_TOKENS:
+                _PREVIEW_THUMB_TOKENS.popitem(last=False)
+        _PREVIEW_THUMB_TOKENS[token] = (source_path, file_size_bytes, mtime_ns)
     return token
 
 
 def resolve_preview_thumbnail_file(settings: Settings, token: str) -> Path | None:
     """Resolve a preview thumbnail strictly from a server-issued scan token (never arbitrary client paths)."""
     cleaned = token.strip().lower()
-    entry = _PREVIEW_THUMB_TOKENS.get(cleaned)
+    with _PREVIEW_THUMB_LOCK:
+        entry = _PREVIEW_THUMB_TOKENS.get(cleaned)
+        if entry is not None:
+            _PREVIEW_THUMB_TOKENS.move_to_end(cleaned)
     if entry is None:
         return None
     source_path, size_bytes, mtime_ns = entry
@@ -1435,8 +1535,10 @@ def scan_source_folder(
     *,
     recursive: bool = True,
     probe_metadata: bool = False,
+    cursor: str | None = None,
+    page_size: int = _SCAN_DEFAULT_PAGE_SIZE,
 ) -> ScanFolderResponse:
-    """Recursively discover supported videos inside a native-picked folder without copying files."""
+    """Recursively discover supported videos inside a native-picked folder with bounded cursor pagination."""
     raw = folder_path.strip()
     if not raw or "\x00" in raw:
         raise ValidationError("Folder path must not be empty or contain null bytes.")
@@ -1444,6 +1546,7 @@ def scan_source_folder(
     if not candidate.is_absolute():
         raise ValidationError("Folder path must be an absolute path.")
 
+    bounded_page_size = max(1, min(int(page_size or _SCAN_DEFAULT_PAGE_SIZE), _SCAN_MAX_PAGE_SIZE))
     resolved = Path(os.path.realpath(os.fspath(candidate)))
     folder_name = resolved.name or resolved.as_posix()
     friendly = volume_discovery_service.friendly_display_path(resolved)
@@ -1462,6 +1565,7 @@ def scan_source_folder(
             friendly_path=friendly,
             permission_guidance=probe.permission_guidance or volume_discovery_service.build_macos_permission_guidance(),
             approval_reason=probe.unavailable_reason,
+            page_size=bounded_page_size,
         )
     if probe.access_mode == "unavailable":
         return ScanFolderResponse(
@@ -1470,6 +1574,7 @@ def scan_source_folder(
             folder_name=folder_name,
             friendly_path=friendly,
             approval_reason=probe.unavailable_reason or "Selected folder does not exist or is unreadable.",
+            page_size=bounded_page_size,
         )
 
     volume, approved_root = find_approved_volume_for_path(db, settings, resolved)
@@ -1484,48 +1589,112 @@ def scan_source_folder(
                 "This folder is outside StudioDeck's registered source locations. "
                 "Approve it to index videos in place without copying them."
             ),
+            page_size=bounded_page_size,
         )
 
-    # Walk strictly within the chosen folder (and bounded by approved_root).
+    now_mono = time.monotonic()
     folder_subpath: str | None = None
     if resolved != approved_root:
         folder_subpath = resolved.relative_to(approved_root).as_posix()
 
-    rel_paths = _collect_folder_relative_paths(
-        approved_root,
-        folder_subpath,
-        recursive=recursive,
-        settings=settings,
-    )
-    truncated = len(rel_paths) > _SCAN_MAX_ITEMS
-    if truncated:
-        rel_paths = rel_paths[:_SCAN_MAX_ITEMS]
+    scan_session: _FolderScanSession
+    offset = 0
+    if cursor:
+        session_token, offset = _decode_scan_cursor(cursor)
+        with _SCAN_SESSIONS_LOCK:
+            _purge_expired_scan_sessions(now_mono)
+            existing_session = _SCAN_SESSIONS.get(session_token)
+            if existing_session is None:
+                raise ValidationError(
+                    "This scan session has expired or is invalid. Please re-scan the folder to continue."
+                )
+            if (
+                existing_session.folder_path != resolved.as_posix()
+                or existing_session.approved_root != approved_root.as_posix()
+                or existing_session.recursive != bool(recursive)
+            ):
+                raise ValidationError(
+                    "Scan cursor does not match the requested folder or scan options. Please re-scan."
+                )
+            _SCAN_SESSIONS.move_to_end(session_token)
+            scan_session = existing_session
+        # Detect folder content changes without returning duplicate or silently shifted rows.
+        current_paths, current_mtime_ns = _collect_folder_relative_paths_with_mtime(
+            approved_root,
+            folder_subpath,
+            recursive=recursive,
+            settings=settings,
+        )
+        current_sig = _compute_folder_signature(resolved.as_posix(), current_paths, current_mtime_ns)
+        if current_sig != scan_session.folder_signature:
+            with _SCAN_SESSIONS_LOCK:
+                _SCAN_SESSIONS.pop(scan_session.token, None)
+            raise ValidationError(
+                "Folder contents changed since this scan started. Please re-scan to load the updated list."
+            )
+    else:
+        rel_paths, root_mtime_ns = _collect_folder_relative_paths_with_mtime(
+            approved_root,
+            folder_subpath,
+            recursive=recursive,
+            settings=settings,
+        )
+        sig = _compute_folder_signature(resolved.as_posix(), rel_paths, root_mtime_ns)
+        session_token = secrets.token_hex(12)
+        vol_id_initial = volume.id if volume is not None else None
+        scan_session = _FolderScanSession(
+            token=session_token,
+            folder_path=resolved.as_posix(),
+            approved_root=approved_root.as_posix(),
+            storage_volume_id=vol_id_initial,
+            storage_volume_name=volume.name if volume is not None else "Media",
+            recursive=bool(recursive),
+            folder_signature=sig,
+            rel_paths=tuple(rel_paths),
+            created_at_mono=now_mono,
+            expires_at_mono=now_mono + _SCAN_SESSION_TTL_SECONDS,
+        )
+        with _SCAN_SESSIONS_LOCK:
+            _purge_expired_scan_sessions(now_mono)
+            _SCAN_SESSIONS[session_token] = scan_session
 
-    # Preload existing recordings for fast duplicate checks without N+1 queries.
-    existing_recs = list(
-        db.execute(select(Recording).where(Recording.is_deleted.is_(False))).scalars().all()
-    )
+    total_count = len(scan_session.rel_paths)
+    if offset > total_count:
+        raise ValidationError("Scan pagination offset is out of range. Please re-scan the folder.")
+
+    vol_id = volume.id if volume is not None else scan_session.storage_volume_id
+    vol_name = volume.name if volume is not None else scan_session.storage_volume_name
+
+    # Preload existing recording mappings for accurate full-folder counts and fast page lookup.
+    existing_rows = db.execute(
+        select(Recording.id, Recording.source_path, Recording.storage_volume_id, Recording.relative_path).where(
+            Recording.is_deleted.is_(False)
+        )
+    ).all()
     by_source_path: dict[str, int] = {}
     by_vol_rel: dict[tuple[int | None, str], int] = {}
-    vol_id = volume.id if volume is not None else None
-    for rec in existing_recs:
-        if rec.source_path:
-            by_source_path[os.path.realpath(rec.source_path)] = rec.id
-        by_vol_rel[(rec.storage_volume_id, rec.relative_path)] = rec.id
+    for rec_id, rec_source, rec_vol_id, rec_rel in existing_rows:
+        if rec_source:
+            by_source_path[os.path.realpath(rec_source)] = rec_id
+        by_vol_rel[(rec_vol_id, rec_rel)] = rec_id
 
+    registered_total = 0
+    for rel_posix in scan_session.rel_paths:
+        canonical_guess = os.path.realpath(os.fspath(approved_root / rel_posix))
+        if canonical_guess in by_source_path or (vol_id, rel_posix) in by_vol_rel:
+            registered_total += 1
+
+    page_slice = scan_session.rel_paths[offset : offset + bounded_page_size]
     items: list[ScannedVideoItem] = []
-    registered_count = 0
-    for rel_posix in rel_paths:
-        abs_path = _assert_contained_regular_file(approved_root, approved_root / rel_posix, settings)
+    for rel_posix in page_slice:
         try:
+            abs_path = _assert_contained_regular_file(approved_root, approved_root / rel_posix, settings)
             st = os.stat(abs_path)
-        except OSError:
+        except (GameCutServiceError, OSError):
             continue
         canonical = os.path.realpath(os.fspath(abs_path))
         existing_id = by_source_path.get(canonical) or by_vol_rel.get((vol_id, rel_posix))
         already_reg = existing_id is not None
-        if already_reg:
-            registered_count += 1
 
         try:
             rel_to_picked = Path(canonical).relative_to(resolved)
@@ -1561,18 +1730,27 @@ def scan_source_folder(
             )
         )
 
+    next_offset = offset + len(page_slice)
+    has_more = next_offset < total_count
+    next_cursor = _encode_scan_cursor(scan_session.token, next_offset) if has_more else None
+
     return ScanFolderResponse(
         status="ok",
         folder_path=resolved.as_posix(),
         folder_name=folder_name,
         friendly_path=friendly,
         storage_volume_id=vol_id,
-        storage_volume_name=volume.name if volume is not None else "Media",
+        storage_volume_name=vol_name,
         needs_approval=False,
-        total_count=len(items),
-        registered_count=registered_count,
-        new_count=len(items) - registered_count,
-        truncated=truncated,
+        total_count=total_count,
+        registered_count=registered_total,
+        new_count=max(0, total_count - registered_total),
+        page_size=bounded_page_size,
+        offset=offset,
+        returned_count=len(items),
+        has_more=has_more,
+        next_cursor=next_cursor,
+        truncated=False,
         items=items,
     )
 

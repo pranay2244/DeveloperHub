@@ -3589,6 +3589,13 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
             thumbnail_token: null,
           }
         })
+        const pageSize = Math.max(1, Math.min(Number(body.page_size) || 200, 500))
+        const offset = typeof body.cursor === 'string' && body.cursor.includes('.')
+          ? Math.max(0, Number(body.cursor.split('.')[1]) || 0)
+          : 0
+        const sliced = items.slice(offset, offset + pageSize)
+        const nextOffset = offset + sliced.length
+        const hasMore = nextOffset < items.length
         return sendJson(res, 200, {
           status: 'ok',
           folder_path: rawFolder,
@@ -3602,8 +3609,13 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
           total_count: items.length,
           registered_count: registeredCount,
           new_count: items.length - registeredCount,
+          page_size: pageSize,
+          offset,
+          returned_count: sliced.length,
+          has_more: hasMore,
+          next_cursor: hasMore ? `mockscan.${nextOffset}` : null,
           truncated: false,
-          items,
+          items: sliced,
         })
       }
 
@@ -5619,6 +5631,105 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
           job.updated_at = new Date().toISOString()
           return sendJson(res, 200, job)
         }
+      }
+      if (sub === '/productions/render-profiles' && method === 'GET') {
+        return sendJson(res, 200, {
+          ffmpeg_available: false,
+          ffprobe_available: false,
+          has_libx264: false,
+          has_libx265: false,
+          supports_hdr_hevc: false,
+          profiles: [
+            {
+              key: 'youtube_1080p_h264',
+              label: 'YouTube 1080p (H.264 SDR)',
+              description: 'Standard 1920x1080 landscape MP4 compatible everywhere.',
+              width: 1920,
+              height: 1080,
+              aspect_ratio: '16:9',
+              fps: 60,
+              video_codec: 'libx264',
+              audio_codec: 'aac',
+              audio_bitrate: '192k',
+              crf: 18,
+              preset: 'medium',
+              prefer_hdr: false,
+              is_vertical: false,
+              fit_mode: 'pad',
+              available: false,
+              hdr_capable: false,
+            },
+          ],
+        })
+      }
+      const coreRenderMatch = sub.match(/^\/productions\/(\d+)\/render$/)
+      if (coreRenderMatch && method === 'POST') {
+        const prodId = Number(coreRenderMatch[1])
+        const prod = store.coreProductions.find((p) => p.id === prodId)
+        if (!prod) return sendJson(res, 404, { code: 'not_found', detail: 'Production not found.' })
+        const body = await readJson(req)
+        const now = new Date().toISOString()
+        const job: MockCoreProductionJob = {
+          id: nextCoreJobId++,
+          production_id: prodId,
+          job_key: `render-${prodId}-${nextCoreJobId}`,
+          job_type: 'render',
+          status: 'queued',
+          sort_order: 0,
+          priority: 10,
+          max_attempts: 2,
+          progress_pct: 0,
+          payload_json: body as Record<string, unknown>,
+          result_json: null,
+          last_error: null,
+          started_at: null,
+          completed_at: null,
+          attempts: [],
+          created_at: now,
+          updated_at: now,
+        }
+        store.coreProductionJobs.push(job)
+        prod.status = 'queued'
+        prod.progress_pct = 0
+        prod.updated_at = now
+        return sendJson(res, 202, job)
+      }
+      const coreCancelJobMatch = sub.match(/^\/production-jobs\/(\d+)\/cancel$/)
+      if (coreCancelJobMatch && method === 'POST') {
+        const job = store.coreProductionJobs.find((j) => j.id === Number(coreCancelJobMatch[1]))
+        if (!job) return sendJson(res, 404, { code: 'not_found', detail: 'Production job not found.' })
+        const now = new Date().toISOString()
+        job.status = 'cancelled'
+        job.completed_at = now
+        job.last_error = 'Cancelled by user.'
+        job.updated_at = now
+        const prod = store.coreProductions.find((p) => p.id === job.production_id)
+        if (prod) {
+          prod.status = 'cancelled'
+          prod.completed_at = now
+          prod.updated_at = now
+        }
+        return sendJson(res, 200, job)
+      }
+      const coreRetryJobMatch = sub.match(/^\/production-jobs\/(\d+)\/retry$/)
+      if (coreRetryJobMatch && method === 'POST') {
+        const job = store.coreProductionJobs.find((j) => j.id === Number(coreRetryJobMatch[1]))
+        if (!job) return sendJson(res, 404, { code: 'not_found', detail: 'Production job not found.' })
+        const now = new Date().toISOString()
+        job.status = 'queued'
+        job.progress_pct = 0
+        job.last_error = null
+        job.completed_at = null
+        job.updated_at = now
+        const prod = store.coreProductions.find((p) => p.id === job.production_id)
+        if (prod) {
+          prod.status = 'queued'
+          prod.progress_pct = 0
+          prod.completed_at = null
+          prod.error_message = null
+          prod.updated_at = now
+        }
+        return sendJson(res, 200, job)
       }
       const coreAttemptMatch = sub.match(/^\/production-jobs\/(\d+)\/attempts$/)
       if (coreAttemptMatch && method === 'POST') {

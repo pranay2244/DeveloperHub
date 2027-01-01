@@ -88,6 +88,8 @@ import type {
   RecordingStageRequest,
   RecordingStageResponse,
   RecordingVerifyResponse,
+  RenderProfilesResponse,
+  RenderStartRequest,
   ScanFolderResponse,
   SourceFolderApproveRequest,
   StorageFileListResponse,
@@ -686,6 +688,44 @@ export const gameCutApi = {
       },
     ),
 
+  getRenderProfiles: (): Promise<RenderProfilesResponse> =>
+    apiRequest<RenderProfilesResponse>(gameCutPath('/productions/render-profiles')),
+
+  startProductionRender: async (
+    productionId: number,
+    input: RenderStartRequest,
+  ): Promise<BackendProductionJob> => {
+    const job = await apiRequest<BackendProductionJob>(
+      gameCutPath(`/productions/${productionId}/render`),
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    )
+    return adaptProductionJob(job)
+  },
+
+  cancelProductionJob: async (jobId: number): Promise<BackendProductionJob> => {
+    const job = await apiRequest<BackendProductionJob>(
+      gameCutPath(`/production-jobs/${jobId}/cancel`),
+      { method: 'POST' },
+    )
+    return adaptProductionJob(job)
+  },
+
+  retryProductionJob: async (jobId: number): Promise<BackendProductionJob> => {
+    const job = await apiRequest<BackendProductionJob>(
+      gameCutPath(`/production-jobs/${jobId}/retry`),
+      { method: 'POST' },
+    )
+    return adaptProductionJob(job)
+  },
+
+  getChannelAssetMediaUrl: (assetId: number, options?: { download?: boolean }): string =>
+    gameCutPath(
+      `/channel-assets/${assetId}/media${options?.download ? '?download=true' : ''}`,
+    ),
+
   listStorageVolumes: async (
     params: ListStorageVolumesParams = {},
   ): Promise<PaginatedResponse<BackendStorageVolume>> => {
@@ -906,6 +946,8 @@ export const gameCutApi = {
     folder_path: string
     recursive?: boolean
     probe_metadata?: boolean
+    cursor?: string | null
+    page_size?: number
   }): Promise<ScanFolderResponse> =>
     apiRequest<ScanFolderResponse>(gameCutPath('/recordings/scan-folder'), {
       method: 'POST',
@@ -913,6 +955,8 @@ export const gameCutApi = {
         folder_path: input.folder_path,
         recursive: input.recursive ?? true,
         probe_metadata: input.probe_metadata ?? false,
+        cursor: input.cursor ?? null,
+        page_size: input.page_size ?? 200,
       }),
     }),
 

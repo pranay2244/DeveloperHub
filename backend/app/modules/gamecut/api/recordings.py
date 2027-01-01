@@ -357,6 +357,8 @@ def scan_source_folder(
         payload.folder_path,
         recursive=payload.recursive,
         probe_metadata=payload.probe_metadata,
+        cursor=payload.cursor,
+        page_size=payload.page_size,
     )
 
 

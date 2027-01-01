@@ -13,14 +13,26 @@ from app.modules.gamecut.schemas.production import (
     ProductionJobResponse,
     ProductionResponse,
     ProductionUpdate,
+    RenderProfilesResponse,
+    RenderStartRequest,
 )
 from app.modules.gamecut.services import (
     analysis_service,
     channel_asset_service,
     production_service,
 )
+from app.modules.gamecut.worker.handlers.render import list_render_profiles_payload
 
 router = APIRouter(prefix="/productions", tags=["gamecut-productions"])
+
+
+@router.get(
+    "/render-profiles",
+    response_model=RenderProfilesResponse,
+    summary="List available FFmpeg render profiles and host encoder capabilities",
+)
+def get_render_profiles() -> RenderProfilesResponse:
+    return RenderProfilesResponse.model_validate(list_render_profiles_payload())
 
 
 @router.post(
@@ -105,6 +117,33 @@ def create_production_job(
     return ProductionJobResponse.model_validate(
         production_service.create_production_job(db, production_id, payload)
     )
+
+
+@router.post(
+    "/{production_id}/render",
+    response_model=ProductionJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Queue a real FFmpeg render job for an approved editing plan",
+)
+def start_production_render(
+    production_id: int,
+    payload: RenderStartRequest,
+    db: Session = Depends(get_db),
+) -> ProductionJobResponse:
+    job = production_service.enqueue_render_job(
+        db,
+        production_id,
+        profile=payload.profile,
+        analysis_plan_id=payload.analysis_plan_id,
+        vision_review_id=payload.vision_review_id,
+        profile_overrides=payload.profile_overrides,
+        output_extension=payload.output_extension,
+        cleanup_workspace=payload.cleanup_workspace,
+        force_rerender=payload.force_rerender,
+        priority=payload.priority,
+        max_attempts=payload.max_attempts,
+    )
+    return ProductionJobResponse.model_validate(job)
 
 
 @router.get(

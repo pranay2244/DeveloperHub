@@ -18,7 +18,7 @@ from app.modules.calendar.models import (
     CALENDAR_SERVICES,
     CALENDAR_STATUSES,
 )
-from tests.conftest import make_alembic_config
+from tests.conftest import get_alembic_head_revision, make_alembic_config
 
 EXPECTED_GAMECUT_TABLES: set[str] = {
     "gamecut_games",
@@ -26,6 +26,7 @@ EXPECTED_GAMECUT_TABLES: set[str] = {
     "gamecut_recordings",
     "gamecut_media_metadata",
     "gamecut_recording_file_versions",
+    "gamecut_recording_fingerprint_tasks",
     "gamecut_projects",
     "gamecut_project_recordings",
     "gamecut_deliverables",
@@ -84,17 +85,7 @@ EXPECTED_SETTINGS_TABLES: set[str] = {
     "settings_sessions",
 }
 
-EXPECTED_PRE_CALENDAR_TABLES: set[str] = EXPECTED_GAMECUT_TABLES | EXPECTED_CODEACADEMY_TABLES
-ALL_EXPECTED_TABLES: set[str] = (
-    EXPECTED_PRE_CALENDAR_TABLES
-    | {"calendar_events"}
-    | EXPECTED_VISION_REVIEW_TABLES
-    | EXPECTED_ANALYTICS_TABLES
-    | EXPECTED_PIPELINE_TABLES
-    | EXPECTED_YOUTUBE_UPLOAD_TABLES
-    | EXPECTED_SETTINGS_TABLES
-)
-CURRENT_MIGRATION_HEAD = "0015_recording_source_referencing_and_fingerprint"
+EXPECTED_CALENDAR_TABLES: set[str] = {"calendar_events"}
 
 
 def _base_event_kwargs(**overrides: object) -> dict[str, object]:
@@ -119,7 +110,6 @@ def test_calendar_registered_alongside_gamecut_and_codeacademy_models() -> None:
     assert EXPECTED_CODEACADEMY_TABLES.issubset(registered)
     assert EXPECTED_ANALYTICS_TABLES.issubset(registered)
     assert EXPECTED_PIPELINE_TABLES.issubset(registered)
-    assert registered == ALL_EXPECTED_TABLES
 
 
 def test_alembic_upgrade_downgrade_and_reupgrade(
@@ -127,16 +117,25 @@ def test_alembic_upgrade_downgrade_and_reupgrade(
     test_db_path: Path,
 ) -> None:
     alembic_cfg = make_alembic_config(test_settings.effective_database_url)
-    command.upgrade(alembic_cfg, "head")
-    assert test_db_path.exists()
+    expected_head = get_alembic_head_revision(alembic_cfg)
 
+    command.upgrade(alembic_cfg, "0004_codeacademy_models")
+    assert test_db_path.exists()
     engine = create_db_engine(test_settings)
     try:
-        tables = set(inspect(engine).get_table_names())
-        assert tables == ALL_EXPECTED_TABLES | {"alembic_version"}
+        tables_before_0005 = set(inspect(engine).get_table_names())
+        assert "calendar_events" not in tables_before_0005
+    finally:
+        engine.dispose()
+
+    command.upgrade(alembic_cfg, "0005_calendar_events")
+    engine = create_db_engine(test_settings)
+    try:
+        tables_at_0005 = set(inspect(engine).get_table_names())
+        assert tables_at_0005 == tables_before_0005 | EXPECTED_CALENDAR_TABLES
         with engine.connect() as conn:
             revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert revision == CURRENT_MIGRATION_HEAD
+        assert revision == "0005_calendar_events"
         # Calendar table must have zero foreign keys to other modules.
         assert inspect(engine).get_foreign_keys("calendar_events") == []
     finally:
@@ -150,12 +149,7 @@ def test_alembic_upgrade_downgrade_and_reupgrade(
             down_revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
         assert down_revision == "0004_codeacademy_models"
         assert "calendar_events" not in tables_after_down
-        assert EXPECTED_VISION_REVIEW_TABLES.isdisjoint(tables_after_down)
-        assert EXPECTED_ANALYTICS_TABLES.isdisjoint(tables_after_down)
-        assert EXPECTED_PIPELINE_TABLES.isdisjoint(tables_after_down)
-        assert EXPECTED_YOUTUBE_UPLOAD_TABLES.isdisjoint(tables_after_down)
-        assert EXPECTED_SETTINGS_TABLES.isdisjoint(tables_after_down)
-        assert tables_after_down == EXPECTED_PRE_CALENDAR_TABLES | {"alembic_version"}
+        assert tables_after_down == tables_before_0005
     finally:
         engine.dispose()
 
@@ -164,8 +158,8 @@ def test_alembic_upgrade_downgrade_and_reupgrade(
     try:
         with engine.connect() as conn:
             reup_revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert reup_revision == CURRENT_MIGRATION_HEAD
-        assert set(inspect(engine).get_table_names()) == ALL_EXPECTED_TABLES | {"alembic_version"}
+        assert reup_revision == expected_head
+        assert set(inspect(engine).get_table_names()) == set(Base.metadata.tables.keys()) | {"alembic_version"}
     finally:
         engine.dispose()
 

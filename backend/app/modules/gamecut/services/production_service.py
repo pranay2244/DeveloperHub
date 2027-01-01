@@ -317,3 +317,200 @@ def update_job_attempt(
     commit_or_conflict(db, "Update conflicts with production job attempt constraints.")
     db.refresh(attempt)
     return attempt
+
+
+def enqueue_render_job(
+    db: Session,
+    production_id: int,
+    *,
+    profile: str | None = None,
+    analysis_plan_id: int | None = None,
+    vision_review_id: int | None = None,
+    profile_overrides: dict[str, object] | None = None,
+    output_extension: str = ".mp4",
+    cleanup_workspace: bool = True,
+    force_rerender: bool = False,
+    priority: int = 10,
+    max_attempts: int = 2,
+) -> ProductionJob:
+    """Validate approved editing plan and enqueue a real FFmpeg render job for the standalone worker.
+
+    Never executes FFmpeg inside the API request, never marks Production/Deliverable
+    complete on queue, and never triggers YouTube publishing.
+    """
+    import uuid
+    from app.modules.gamecut.models import VisionReview
+    from app.modules.gamecut.worker.handlers.render import (
+        RENDER_PROFILES,
+        _resolve_approved_segments_from_plan,
+        _resolve_approved_segments_from_review,
+        resolve_render_profile,
+    )
+    from app.modules.gamecut.worker.registry import JobHandlerError
+
+    production = get_production(db, production_id)
+
+    active_render = db.execute(
+        select(ProductionJob).where(
+            ProductionJob.production_id == production_id,
+            ProductionJob.job_type == "render",
+            ProductionJob.status.in_(("queued", "running")),
+        )
+    ).scalar_one_or_none()
+    if active_render is not None:
+        raise ConflictError(
+            f"Production #{production_id} already has an active render job (#{active_render.id}, status='{active_render.status}')."
+        )
+
+    eff_review_id = vision_review_id
+    eff_plan_id = analysis_plan_id if analysis_plan_id is not None else production.analysis_plan_id
+
+    if eff_review_id is not None:
+        review = db.get(VisionReview, eff_review_id)
+        if review is None:
+            raise NotFoundError(f"VisionReview {eff_review_id} not found.")
+        try:
+            _resolve_approved_segments_from_review(db, review)
+        except JobHandlerError as exc:
+            raise ValidationError(exc.message) from exc
+    elif eff_plan_id is not None:
+        plan = db.get(AnalysisPlan, eff_plan_id)
+        if plan is None:
+            raise NotFoundError(f"Analysis plan {eff_plan_id} not found.")
+        if plan.project_id is not None and plan.project_id != production.project_id:
+            raise ValidationError(
+                f"Analysis plan {eff_plan_id} does not belong to project {production.project_id}."
+            )
+        try:
+            _resolve_approved_segments_from_plan(plan)
+        except JobHandlerError as exc:
+            raise ValidationError(exc.message) from exc
+        production.analysis_plan_id = plan.id
+    else:
+        raise ValidationError(
+            "An approved analysis_plan_id or vision_review_id is required to start rendering."
+        )
+
+    deliverable = (
+        get_deliverable(db, production.deliverable_id) if production.deliverable_id else None
+    )
+    try:
+        resolved_profile = resolve_render_profile(
+            profile,
+            dict(profile_overrides) if profile_overrides else None,
+            deliverable=deliverable,
+        )
+    except JobHandlerError as exc:
+        raise ValidationError(exc.message) from exc
+
+    if resolved_profile.key not in RENDER_PROFILES:
+        raise ValidationError(f"Unknown render profile '{resolved_profile.key}'.")
+
+    clean_ext = output_extension.strip().lower()
+    if not clean_ext.startswith("."):
+        clean_ext = f".{clean_ext}"
+    if clean_ext not in {".mp4", ".mov", ".mkv"}:
+        raise ValidationError("output_extension must be '.mp4', '.mov', or '.mkv'.")
+
+    existing_max_order = db.execute(
+        select(func.max(ProductionJob.sort_order)).where(
+            ProductionJob.production_id == production_id
+        )
+    ).scalar()
+    sort_order = (int(existing_max_order) if existing_max_order is not None else -1) + 1
+    job_key = f"render-{production_id}-{uuid.uuid4().hex[:10]}"
+
+    payload_json: dict[str, object] = {
+        "profile": resolved_profile.key,
+        "output_extension": clean_ext,
+        "cleanup_workspace": bool(cleanup_workspace),
+        "force_rerender": bool(force_rerender),
+    }
+    if profile_overrides:
+        payload_json["profile_overrides"] = dict(profile_overrides)
+    if eff_review_id is not None:
+        payload_json["vision_review_id"] = eff_review_id
+    if eff_plan_id is not None:
+        payload_json["analysis_plan_id"] = eff_plan_id
+
+    job = ProductionJob(
+        production_id=production_id,
+        job_key=job_key,
+        job_type="render",
+        status="queued",
+        sort_order=sort_order,
+        priority=int(priority),
+        max_attempts=max(1, min(int(max_attempts), 5)),
+        progress_pct=0,
+        payload_json=payload_json,
+    )
+    db.add(job)
+
+    production.status = "queued"
+    production.progress_pct = 0
+    production.error_message = None
+    production.completed_at = None
+
+    if eff_review_id is not None:
+        rev = db.get(VisionReview, eff_review_id)
+        if rev is not None:
+            rev.render_status = "queued"
+            rev.production_id = production.id
+
+    db.commit()
+    return get_production_job(db, job.id)
+
+
+def cancel_production_job(db: Session, job_id: int) -> ProductionJob:
+    """Cooperatively cancel a queued or running production job."""
+    from datetime import datetime, timezone
+
+    job = get_production_job(db, job_id)
+    if job.status not in {"queued", "running"}:
+        raise ConflictError(
+            f"Job #{job_id} cannot be cancelled from status '{job.status}'."
+        )
+    now = datetime.now(timezone.utc)
+    job.status = "cancelled"
+    job.completed_at = now
+    job.last_error = "Cancelled by user."
+
+    if job.job_type == "render":
+        prod = db.get(Production, job.production_id)
+        if prod is not None and prod.status in {"queued", "running", "paused"}:
+            prod.status = "cancelled"
+            prod.completed_at = now
+            prod.error_message = "Render cancelled by user."
+
+    db.commit()
+    return get_production_job(db, job_id)
+
+
+def retry_production_job(db: Session, job_id: int) -> ProductionJob:
+    """Requeue a failed or cancelled production job without duplicating records."""
+    job = get_production_job(db, job_id)
+    if job.status not in {"failed", "cancelled"}:
+        raise ConflictError(
+            f"Job #{job_id} can only be retried from 'failed' or 'cancelled' status (current: '{job.status}')."
+        )
+    attempts_used = len(job.attempts)
+    if attempts_used >= job.max_attempts:
+        job.max_attempts = attempts_used + 1
+
+    job.status = "queued"
+    job.progress_pct = 0
+    job.started_at = None
+    job.completed_at = None
+    job.last_error = None
+
+    if job.job_type == "render":
+        prod = db.get(Production, job.production_id)
+        if prod is not None:
+            prod.status = "queued"
+            prod.progress_pct = 0
+            prod.completed_at = None
+            prod.error_message = None
+
+    db.commit()
+    return get_production_job(db, job_id)
+
