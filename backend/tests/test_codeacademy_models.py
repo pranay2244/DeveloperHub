@@ -44,6 +44,7 @@ EXPECTED_GAMECUT_TABLES: set[str] = {
     "gamecut_recordings",
     "gamecut_media_metadata",
     "gamecut_recording_file_versions",
+    "gamecut_recording_fingerprint_tasks",
     "gamecut_projects",
     "gamecut_project_recordings",
     "gamecut_deliverables",
@@ -101,7 +102,7 @@ ALL_EXPECTED_TABLES: set[str] = (
     | EXPECTED_YOUTUBE_UPLOAD_TABLES
     | EXPECTED_SETTINGS_TABLES
 )
-CURRENT_MIGRATION_HEAD = "0015_recording_source_referencing_and_fingerprint"
+CURRENT_MIGRATION_HEAD = "0016_recording_fingerprint_tasks"
 
 
 def test_all_codeacademy_tables_registered_on_shared_base() -> None:
@@ -136,7 +137,11 @@ def test_alembic_downgrade_to_phase4_and_reupgrade(
         with engine.connect() as conn:
             down_revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
         assert down_revision == "0003_vision_review_models"
-        assert tables_after_down == EXPECTED_GAMECUT_TABLES | {"alembic_version"}
+        assert "gamecut_recording_fingerprint_tasks" not in tables_after_down
+        assert tables_after_down == (
+            (EXPECTED_GAMECUT_TABLES - {"gamecut_recording_fingerprint_tasks"})
+            | {"alembic_version"}
+        )
         assert EXPECTED_CODEACADEMY_TABLES.isdisjoint(tables_after_down)
         assert EXPECTED_CALENDAR_TABLES.isdisjoint(tables_after_down)
         assert EXPECTED_VISION_REVIEW_TABLES.isdisjoint(tables_after_down)

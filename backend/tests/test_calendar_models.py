@@ -26,6 +26,7 @@ EXPECTED_GAMECUT_TABLES: set[str] = {
     "gamecut_recordings",
     "gamecut_media_metadata",
     "gamecut_recording_file_versions",
+    "gamecut_recording_fingerprint_tasks",
     "gamecut_projects",
     "gamecut_project_recordings",
     "gamecut_deliverables",
@@ -84,9 +85,13 @@ EXPECTED_SETTINGS_TABLES: set[str] = {
     "settings_sessions",
 }
 
-EXPECTED_PRE_CALENDAR_TABLES: set[str] = EXPECTED_GAMECUT_TABLES | EXPECTED_CODEACADEMY_TABLES
+EXPECTED_LATER_GAMECUT_TABLES: set[str] = {"gamecut_recording_fingerprint_tasks"}
+EXPECTED_PRE_CALENDAR_TABLES: set[str] = (
+    (EXPECTED_GAMECUT_TABLES - EXPECTED_LATER_GAMECUT_TABLES) | EXPECTED_CODEACADEMY_TABLES
+)
 ALL_EXPECTED_TABLES: set[str] = (
     EXPECTED_PRE_CALENDAR_TABLES
+    | EXPECTED_LATER_GAMECUT_TABLES
     | {"calendar_events"}
     | EXPECTED_VISION_REVIEW_TABLES
     | EXPECTED_ANALYTICS_TABLES
@@ -94,7 +99,7 @@ ALL_EXPECTED_TABLES: set[str] = (
     | EXPECTED_YOUTUBE_UPLOAD_TABLES
     | EXPECTED_SETTINGS_TABLES
 )
-CURRENT_MIGRATION_HEAD = "0015_recording_source_referencing_and_fingerprint"
+CURRENT_MIGRATION_HEAD = "0016_recording_fingerprint_tasks"
 
 
 def _base_event_kwargs(**overrides: object) -> dict[str, object]:
@@ -155,6 +160,7 @@ def test_alembic_upgrade_downgrade_and_reupgrade(
         assert EXPECTED_PIPELINE_TABLES.isdisjoint(tables_after_down)
         assert EXPECTED_YOUTUBE_UPLOAD_TABLES.isdisjoint(tables_after_down)
         assert EXPECTED_SETTINGS_TABLES.isdisjoint(tables_after_down)
+        assert EXPECTED_LATER_GAMECUT_TABLES.isdisjoint(tables_after_down)
         assert tables_after_down == EXPECTED_PRE_CALENDAR_TABLES | {"alembic_version"}
     finally:
         engine.dispose()

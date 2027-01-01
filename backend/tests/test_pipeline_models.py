@@ -17,7 +17,7 @@ from tests.conftest import make_alembic_config
 
 EXPECTED_PIPELINE_TABLES: set[str] = {"pipeline_links"}
 PREVIOUS_MIGRATION_HEAD = "0007_youtube_analytics"
-CURRENT_MIGRATION_HEAD = "0015_recording_source_referencing_and_fingerprint"
+CURRENT_MIGRATION_HEAD = "0016_recording_fingerprint_tasks"
 
 
 def test_pipeline_link_registered_on_shared_base_without_cross_module_fks(
@@ -269,7 +269,8 @@ def test_alembic_upgrade_downgrade_and_reupgrade_pipeline_links(
         assert down_revision == PREVIOUS_MIGRATION_HEAD
         assert "pipeline_links" not in tables_after_down
         assert "gamecut_youtube_uploads" not in tables_after_down
-        # Existing tables must remain intact after downgrading past 0008, 0009, 0010, and 0011.
+        assert "gamecut_recording_fingerprint_tasks" not in tables_after_down
+        # Existing tables must remain intact after downgrading past 0008, 0009, 0010, 0011, and 0016.
         assert tables_after_down == tables_at_head - {
             "pipeline_links",
             "gamecut_youtube_uploads",
@@ -284,6 +285,7 @@ def test_alembic_upgrade_downgrade_and_reupgrade_pipeline_links(
             "settings_ai_task_routes",
             "settings_auth_config",
             "settings_sessions",
+            "gamecut_recording_fingerprint_tasks",
         }
     finally:
         engine.dispose()

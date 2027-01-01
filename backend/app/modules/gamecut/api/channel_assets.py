@@ -1,8 +1,12 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.modules.gamecut.schemas.channel_assets import (
     ChannelAssetCreate,
@@ -17,6 +21,8 @@ from app.modules.gamecut.schemas.common import (
     SortDirection,
 )
 from app.modules.gamecut.services import channel_asset_service
+from app.modules.gamecut.services.exceptions import NotFoundError, ValidationError
+from app.modules.gamecut.services.media_service import _resolve_against_approved_roots
 
 router = APIRouter(prefix="/channel-assets", tags=["gamecut-channel-assets"])
 
@@ -115,3 +121,38 @@ def update_channel_asset(
 def delete_channel_asset(asset_id: int, db: Session = Depends(get_db)) -> Response:
     channel_asset_service.delete_channel_asset(db, asset_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/{asset_id}/media",
+    summary="Stream or download a channel asset file from approved media storage",
+)
+def get_channel_asset_media(
+    asset_id: int,
+    request: Request,
+    download: bool = Query(default=False),
+    db: Session = Depends(get_db),
+) -> FileResponse:
+    asset = channel_asset_service.get_channel_asset(db, asset_id)
+    if not asset.file_path:
+        raise NotFoundError(f"Channel asset {asset_id} does not have a local file path.")
+    settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
+    resolved = _resolve_against_approved_roots(
+        asset.file_path,
+        settings.effective_vision_review_media_roots,
+    )
+    if not resolved.exists() or not resolved.is_file():
+        raise NotFoundError(f"Media file for channel asset {asset_id} is unavailable.")
+    if resolved.is_symlink():
+        raise ValidationError("Symlink media paths are not permitted.")
+    safe_name = Path(asset.filename or resolved.name).name
+    headers = {}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{safe_name}"'
+    return FileResponse(
+        path=resolved,
+        media_type=asset.mime_type or "video/mp4",
+        filename=safe_name if download else None,
+        headers=headers,
+    )
+

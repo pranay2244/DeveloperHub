@@ -1324,8 +1324,54 @@ export interface ScanFolderResponse {
   total_count: number
   registered_count: number
   new_count: number
+  page_size?: number
+  offset?: number
+  returned_count?: number
+  has_more?: boolean
+  next_cursor?: string | null
   truncated: boolean
   items: ScannedVideoItem[]
+}
+
+export interface RenderProfileInfo {
+  key: string
+  label: string
+  description: string
+  width: number
+  height: number
+  aspect_ratio: string
+  fps: number
+  video_codec: string
+  audio_codec: string
+  audio_bitrate: string
+  crf: number
+  preset: string
+  prefer_hdr: boolean
+  is_vertical: boolean
+  fit_mode: 'pad' | 'crop' | string
+  available: boolean
+  hdr_capable: boolean
+}
+
+export interface RenderProfilesResponse {
+  ffmpeg_available: boolean
+  ffprobe_available: boolean
+  has_libx264: boolean
+  has_libx265: boolean
+  supports_hdr_hevc: boolean
+  profiles: RenderProfileInfo[]
+}
+
+export interface RenderStartRequest {
+  profile?: string | null
+  analysis_plan_id?: number | null
+  vision_review_id?: number | null
+  profile_overrides?: Record<string, unknown> | null
+  output_extension?: string
+  cleanup_workspace?: boolean
+  force_rerender?: boolean
+  priority?: number
+  max_attempts?: number
 }
 
 export interface RecordingReplaceSourcePreview {

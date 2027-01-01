@@ -402,6 +402,18 @@ code {
   background: var(--surface-hover);
 }
 
+.btn-ghost {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--text-secondary);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
 .btn-danger {
   background: var(--danger-bg);
   border-color: var(--danger-border);

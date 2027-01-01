@@ -71,24 +71,88 @@ function formatDurationCompact(seconds?: number | null): string | null {
   return `${mins}:${String(secs).padStart(2, '0')}`
 }
 
-function VideoIconPlaceholder() {
+function LazyVideoThumbnail({
+  token,
+  filename,
+}: {
+  token?: string | null
+  filename: string
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const [visible, setVisible] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    setLoaded(false)
+    setFailed(false)
+  }, [token])
+
+  useEffect(() => {
+    if (!token || visible) return
+    const node = containerRef.current
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setVisible(true)
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true)
+          observer.disconnect()
+        }
+      },
+      { rootMargin: '120px' },
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [token, visible])
+
+  const showImage = Boolean(token && visible && !failed)
+  const thumbUrl = showImage && token ? gameCutApi.getPreviewThumbnailUrl(token) : null
+
   return (
     <div
-      className="ingest-video-thumb ingest-video-thumb-fallback"
+      ref={containerRef}
+      className={`ingest-video-thumb${loaded ? '' : ' ingest-video-thumb-fallback'}`}
       aria-hidden="true"
       style={{
-        width: 40,
-        height: 28,
+        width: 48,
+        height: 30,
         borderRadius: 6,
         display: 'inline-flex',
         alignItems: 'center',
         justifyContent: 'center',
         background: 'rgba(255,255,255,0.06)',
         color: 'var(--text-muted)',
+        overflow: 'hidden',
+        position: 'relative',
         flexShrink: 0,
       }}
     >
-      <Film size={15} />
+      {!loaded && <Film size={15} />}
+      {thumbUrl && (
+        <img
+          src={thumbUrl}
+          alt={filename}
+          loading="lazy"
+          decoding="async"
+          onLoad={() => setLoaded(true)}
+          onError={() => {
+            setLoaded(false)
+            setFailed(true)
+          }}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            opacity: loaded ? 1 : 0,
+            transition: 'opacity 140ms ease',
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -112,8 +176,9 @@ export function RecordingIngestModal({
     text: string
   } | null>(null)
 
-  // Scanned folder results & checkbox selection
+  // Scanned folder results & checkbox selection (preserved across paginated pages)
   const [scanResult, setScanResult] = useState<ScanFolderResponse | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set())
 
   // Registration & background SHA-256 fingerprint tracking
@@ -186,6 +251,7 @@ export function RecordingIngestModal({
         folder_path: folderPath,
         recursive: true,
         probe_metadata: false,
+        page_size: 200,
       })
       setScanResult(result)
       if (result.status === 'permission_denied') {
@@ -204,7 +270,7 @@ export function RecordingIngestModal({
         })
         setSelectedPaths(new Set())
       } else if (result.status === 'ok') {
-        // Default-select eligible new videos so the common case is one click to register.
+        // Default-select eligible new videos on the initial page.
         const defaults = new Set(
           result.items.filter((item) => !item.already_registered).map((item) => item.relative_path),
         )
@@ -220,6 +286,50 @@ export function RecordingIngestModal({
       setScanningFolder(false)
     }
   }, [])
+
+  const handleLoadMore = useCallback(async () => {
+    if (!scanResult || !scanResult.has_more || !scanResult.next_cursor || loadingMore) return
+    setLoadingMore(true)
+    setPickerNotice(null)
+    try {
+      const nextPage = await gameCutApi.scanSourceFolder({
+        folder_path: scanResult.folder_path,
+        recursive: true,
+        probe_metadata: false,
+        cursor: scanResult.next_cursor,
+        page_size: scanResult.page_size || 200,
+      })
+      if (nextPage.status !== 'ok') {
+        setPickerNotice({
+          tone: 'error',
+          text: nextPage.approval_reason || 'Could not load the next page. Please re-scan the folder.',
+        })
+        return
+      }
+      setScanResult((prev) => {
+        if (!prev) return nextPage
+        const seen = new Set(prev.items.map((item) => item.relative_path))
+        const appended = nextPage.items.filter((item) => !seen.has(item.relative_path))
+        return {
+          ...nextPage,
+          items: [...prev.items, ...appended],
+        }
+      })
+      setSelectedPaths((prev) => {
+        const next = new Set(prev)
+        nextPage.items.forEach((item) => {
+          if (!item.already_registered) {
+            next.add(item.relative_path)
+          }
+        })
+        return next
+      })
+    } catch (err) {
+      setPickerNotice({ tone: 'error', text: formatErrorMessage(err) })
+    } finally {
+      setLoadingMore(false)
+    }
+  }, [loadingMore, scanResult])
 
   const handleChooseFolder = async () => {
     setPickingFolder(true)
@@ -692,7 +802,7 @@ export function RecordingIngestModal({
                         onChange={() => togglePath(item.relative_path)}
                         style={{ flexShrink: 0 }}
                       />
-                      <VideoIconPlaceholder />
+                      <LazyVideoThumbnail token={item.thumbnail_token} filename={item.filename} />
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div
                           style={{
@@ -758,9 +868,32 @@ export function RecordingIngestModal({
                 })
               )}
             </div>
-            {scanResult.truncated && (
-              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                Showing the first {scanResult.items.length} discovered videos in this folder.
+            {(scanResult.has_more || scanResult.items.length < scanResult.total_count) && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  fontSize: 12,
+                  color: 'var(--text-muted)',
+                  paddingTop: 4,
+                }}
+              >
+                <span>
+                  Loaded {scanResult.items.length} of {scanResult.total_count} discovered videos
+                  {scanResult.new_count > 0 ? ` (${scanResult.new_count} new total)` : ''}.
+                </span>
+                {scanResult.has_more && scanResult.next_cursor && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={loadingMore || busy}
+                    onClick={() => void handleLoadMore()}
+                  >
+                    {loadingMore ? 'Loading...' : 'Load more'}
+                  </button>
+                )}
               </div>
             )}
           </div>

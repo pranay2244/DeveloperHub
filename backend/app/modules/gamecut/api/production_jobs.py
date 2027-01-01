@@ -92,3 +92,32 @@ def update_job_attempt(
     return ProductionJobAttemptResponse.model_validate(
         production_service.update_job_attempt(db, job_id, attempt_id, payload)
     )
+
+
+@router.post(
+    "/{job_id}/cancel",
+    response_model=ProductionJobResponse,
+    summary="Cancel a queued or running production job",
+)
+def cancel_production_job(
+    job_id: int,
+    db: Session = Depends(get_db),
+) -> ProductionJobResponse:
+    return ProductionJobResponse.model_validate(
+        production_service.cancel_production_job(db, job_id)
+    )
+
+
+@router.post(
+    "/{job_id}/retry",
+    response_model=ProductionJobResponse,
+    summary="Retry a failed or cancelled production job",
+)
+def retry_production_job(
+    job_id: int,
+    db: Session = Depends(get_db),
+) -> ProductionJobResponse:
+    return ProductionJobResponse.model_validate(
+        production_service.retry_production_job(db, job_id)
+    )
+

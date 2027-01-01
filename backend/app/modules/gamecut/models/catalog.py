@@ -10,11 +10,13 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     JSON,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -232,6 +234,11 @@ class Recording(TimestampMixin, Base):
         back_populates="recording",
         cascade="all, delete-orphan",
     )
+    fingerprint_tasks: Mapped[list[RecordingFingerprintTask]] = relationship(
+        "RecordingFingerprintTask",
+        back_populates="recording",
+        cascade="all, delete-orphan",
+    )
 
 
 class MediaMetadata(TimestampMixin, Base):
@@ -332,3 +339,85 @@ class RecordingFileVersion(TimestampMixin, Base):
         "StorageVolume",
         back_populates="file_versions",
     )
+
+
+FINGERPRINT_TASK_STATUSES: tuple[str, ...] = (
+    "queued",
+    "running",
+    "completed",
+    "failed",
+    "cancelled",
+)
+
+FINGERPRINT_TASK_ACTIVE_STATUSES: tuple[str, ...] = ("queued", "running")
+
+
+class RecordingFingerprintTask(TimestampMixin, Base):
+    """Durable, recording-scoped background task for source SHA-256 fingerprinting.
+
+    Executed by the standalone GameCut worker with lease-based ownership, heartbeats,
+    stale-task recovery, and retry limits. Intentionally decoupled from Production so
+    no fake Production rows are created for recording ingestion/fingerprint work.
+    """
+
+    __tablename__ = "gamecut_recording_fingerprint_tasks"
+    __table_args__ = (
+        Index(
+            "uq_gamecut_rec_fp_tasks_active_recording",
+            "recording_id",
+            unique=True,
+            sqlite_where=text("status IN ('queued', 'running')"),
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+        Index(
+            "ix_gamecut_rec_fp_tasks_status_available",
+            "status",
+            "available_at",
+            "priority",
+        ),
+        Index(
+            "ix_gamecut_rec_fp_tasks_status_lease",
+            "status",
+            "lease_expires_at",
+        ),
+        CheckConstraint(
+            "status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
+            name="status_valid",
+        ),
+        CheckConstraint("attempt_count >= 0", name="attempt_count_non_negative"),
+        CheckConstraint("max_attempts >= 1", name="max_attempts_positive"),
+        CheckConstraint(
+            "progress_pct IS NULL OR (progress_pct >= 0 AND progress_pct <= 100)",
+            name="progress_pct_range",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    recording_id: Mapped[int] = mapped_column(
+        ForeignKey("gamecut_recordings.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(
+        String(32),
+        default="queued",
+        server_default="queued",
+        index=True,
+        nullable=False,
+    )
+    priority: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, server_default="3", nullable=False)
+    progress_pct: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    lease_owner: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_path_snapshot: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+
+    recording: Mapped[Recording] = relationship("Recording", back_populates="fingerprint_tasks")
+

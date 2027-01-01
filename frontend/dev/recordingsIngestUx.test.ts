@@ -312,7 +312,11 @@ test('Add Videos modal uses native folder picker, removes custom browser/dropdow
   assert.ok(source.includes('buildGameSelectOptions'))
   assert.ok(source.includes('ingest-dark-input'))
   assert.ok(source.includes('className="form-field"'))
-  assert.equal(source.includes('getPreviewThumbnailUrl'), false)
+  assert.ok(source.includes('getPreviewThumbnailUrl'))
+  assert.ok(source.includes('IntersectionObserver'))
+  assert.ok(source.includes('loading="lazy"'))
+  assert.ok(source.includes('Load more'))
+  assert.ok(source.includes('next_cursor'))
   assert.ok(source.includes('probe_metadata: false'))
 
   // Custom browser, individual-file workflow, dropdown, copy/upload UI, and browser file inputs must be absent.

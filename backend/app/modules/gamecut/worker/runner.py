@@ -72,6 +72,11 @@ class WorkerPassSummary:
     succeeded_jobs: int = 0
     retried_jobs: int = 0
     failed_jobs: int = 0
+    recovered_fingerprint_tasks: int = 0
+    claimed_fingerprint_tasks: int = 0
+    completed_fingerprint_tasks: int = 0
+    retried_fingerprint_tasks: int = 0
+    failed_fingerprint_tasks: int = 0
 
 
 def _parse_iso_utc(raw: object) -> datetime | None:
@@ -268,6 +273,18 @@ def recover_stale_jobs(
                         upload_row.last_error_retryable = False
                         if upload_row.youtube_video_id is None:
                             upload_row.status = "failed"
+
+                if job.job_type == "render":
+                    prod = db.get(Production, job.production_id)
+                    if prod is not None and prod.status != "cancelled":
+                        if new_status == "queued":
+                            prod.status = "queued"
+                            prod.progress_pct = 0
+                            prod.error_message = new_error
+                        else:
+                            prod.status = "failed"
+                            prod.completed_at = current_time
+                            prod.error_message = new_error
 
                 db.commit()
                 recovered_ids.append(job_id)
@@ -480,6 +497,16 @@ def execute_claimed_job(
             db.rollback()
             return "failed"
 
+        db.refresh(refreshed_job)
+        if refreshed_job.status == "cancelled":
+            refreshed_attempt.status = "cancelled"
+            refreshed_attempt.error_code = "cancelled_by_user"
+            refreshed_attempt.error_message = refreshed_job.last_error or "Job was cancelled."
+            refreshed_attempt.finished_at = finished_at
+            refreshed_attempt.duration_ms = int((time.monotonic() - started_mono) * 1000)
+            db.commit()
+            return "cancelled"
+
         db.refresh(refreshed_attempt)
         existing_metrics = (
             dict(refreshed_attempt.metrics_json)
@@ -639,6 +666,26 @@ def _persist_failure(
         attempt.duration_ms = int(metrics.get("duration_ms", elapsed))
         attempt.metrics_json = metrics
 
+        if job.status == "cancelled" or error_code == "render_cancelled":
+            attempt.status = "cancelled"
+            attempt.error_code = "render_cancelled"
+            attempt.error_message = safe_message
+            attempt.exit_code = exit_code
+            attempt.finished_at = finished_at
+            attempt.duration_ms = int(metrics.get("duration_ms", elapsed))
+            attempt.metrics_json = metrics
+            job.status = "cancelled"
+            job.completed_at = finished_at
+            job.last_error = safe_message
+            if job.job_type == "render":
+                prod = db.get(Production, job.production_id)
+                if prod is not None:
+                    prod.status = "cancelled"
+                    prod.completed_at = finished_at
+                    prod.error_message = safe_message
+            db.commit()
+            return "cancelled"
+
         should_retry = retryable and attempt.attempt_number < job.max_attempts
         if should_retry:
             job.status = "queued"
@@ -653,6 +700,18 @@ def _persist_failure(
             job.completed_at = finished_at
             job.last_error = safe_message
             outcome = "failed"
+
+        if job.job_type == "render":
+            prod = db.get(Production, job.production_id)
+            if prod is not None and prod.status != "cancelled":
+                if should_retry:
+                    prod.status = "queued"
+                    prod.progress_pct = 0
+                    prod.error_message = safe_message
+                else:
+                    prod.status = "failed"
+                    prod.completed_at = finished_at
+                    prod.error_message = safe_message
 
         if job.job_type == "upload":
             upload_row = db.execute(
@@ -786,8 +845,22 @@ class GameCutWorker:
                 succeeded += 1
             elif outcome == "retried":
                 retried += 1
+            elif outcome == "cancelled":
+                pass
             else:
                 failed += 1
+
+        # Durable recording-scoped fingerprint tasks share the worker process without fake Productions.
+        from app.modules.gamecut.services import fingerprint_task_service
+
+        fp_summary = fingerprint_task_service.run_fingerprint_pass(
+            self.session_factory,
+            self.settings,
+            worker_id=self.worker_id,
+            batch_size=self.batch_size,
+            stale_timeout_seconds=self.stale_job_timeout_seconds,
+            stop_event=self._stop_event,
+        )
 
         return WorkerPassSummary(
             recovered_jobs=len(recovered),
@@ -795,6 +868,11 @@ class GameCutWorker:
             succeeded_jobs=succeeded,
             retried_jobs=retried,
             failed_jobs=failed,
+            recovered_fingerprint_tasks=fp_summary.recovered_tasks,
+            claimed_fingerprint_tasks=fp_summary.claimed_tasks,
+            completed_fingerprint_tasks=fp_summary.completed_tasks,
+            retried_fingerprint_tasks=fp_summary.retried_tasks,
+            failed_fingerprint_tasks=fp_summary.failed_tasks,
         )
 
     def run_forever(self, *, max_iterations: int | None = None) -> WorkerPassSummary:
@@ -819,6 +897,21 @@ class GameCutWorker:
                 succeeded_jobs=totals.succeeded_jobs + summary.succeeded_jobs,
                 retried_jobs=totals.retried_jobs + summary.retried_jobs,
                 failed_jobs=totals.failed_jobs + summary.failed_jobs,
+                recovered_fingerprint_tasks=(
+                    totals.recovered_fingerprint_tasks + summary.recovered_fingerprint_tasks
+                ),
+                claimed_fingerprint_tasks=(
+                    totals.claimed_fingerprint_tasks + summary.claimed_fingerprint_tasks
+                ),
+                completed_fingerprint_tasks=(
+                    totals.completed_fingerprint_tasks + summary.completed_fingerprint_tasks
+                ),
+                retried_fingerprint_tasks=(
+                    totals.retried_fingerprint_tasks + summary.retried_fingerprint_tasks
+                ),
+                failed_fingerprint_tasks=(
+                    totals.failed_fingerprint_tasks + summary.failed_fingerprint_tasks
+                ),
             )
             iterations += 1
             if max_iterations is not None and iterations >= max_iterations:

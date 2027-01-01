@@ -83,6 +83,7 @@ def build_default_registry() -> HandlerRegistry:
     from app.modules.gamecut.worker.handlers import (
         plan_handler,
         probe_handler,
+        render_handler,
         thumbnail_handler,
         upload_handler,
     )
@@ -90,6 +91,7 @@ def build_default_registry() -> HandlerRegistry:
     registry = HandlerRegistry()
     registry.register("plan", plan_handler)
     registry.register("probe", probe_handler)
+    registry.register("render", render_handler)
     registry.register("thumbnail", thumbnail_handler)
     registry.register("upload", upload_handler)
     return registry

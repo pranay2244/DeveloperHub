@@ -156,3 +156,48 @@ class ProductionResponse(OrmSchema):
     jobs: list[ProductionJobResponse] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
+
+
+# --- Video Rendering ---
+
+
+class RenderProfileInfo(OrmSchema):
+    key: str
+    label: str
+    description: str
+    width: int
+    height: int
+    aspect_ratio: str
+    fps: float
+    video_codec: str
+    audio_codec: str
+    audio_bitrate: str
+    crf: int
+    preset: str
+    prefer_hdr: bool = False
+    is_vertical: bool = False
+    fit_mode: str = "pad"
+    available: bool = False
+    hdr_capable: bool = False
+
+
+class RenderProfilesResponse(OrmSchema):
+    ffmpeg_available: bool
+    ffprobe_available: bool
+    has_libx264: bool
+    has_libx265: bool
+    supports_hdr_hevc: bool
+    profiles: list[RenderProfileInfo] = Field(default_factory=list)
+
+
+class RenderStartRequest(OrmSchema):
+    profile: str | None = Field(default=None, max_length=80)
+    analysis_plan_id: int | None = Field(default=None, ge=1)
+    vision_review_id: int | None = Field(default=None, ge=1)
+    profile_overrides: dict[str, Any] | None = None
+    output_extension: str = Field(default=".mp4", max_length=12)
+    cleanup_workspace: bool = True
+    force_rerender: bool = False
+    priority: int = 10
+    max_attempts: int = Field(default=2, ge=1, le=5)
+

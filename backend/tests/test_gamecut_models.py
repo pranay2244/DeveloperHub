@@ -38,6 +38,7 @@ EXPECTED_GAMECUT_TABLES: set[str] = {
     "gamecut_recordings",
     "gamecut_media_metadata",
     "gamecut_recording_file_versions",
+    "gamecut_recording_fingerprint_tasks",
     "gamecut_projects",
     "gamecut_project_recordings",
     "gamecut_deliverables",
@@ -89,7 +90,7 @@ EXPECTED_OTHER_MODULE_TABLES: set[str] = {
 }
 
 ALL_EXPECTED_TABLES: set[str] = EXPECTED_GAMECUT_TABLES | EXPECTED_OTHER_MODULE_TABLES
-CURRENT_MIGRATION_HEAD = "0015_recording_source_referencing_and_fingerprint"
+CURRENT_MIGRATION_HEAD = "0016_recording_fingerprint_tasks"
 
 
 def test_all_gamecut_tables_registered_on_shared_base() -> None:

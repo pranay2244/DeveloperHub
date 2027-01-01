@@ -46,7 +46,7 @@ from app.modules.shared.settings.vault.types import (
 from tests.conftest import make_alembic_config
 
 PREVIOUS_MIGRATION_HEAD = "0010_youtube_video_analytics"
-CURRENT_MIGRATION_HEAD = "0015_recording_source_referencing_and_fingerprint"
+CURRENT_MIGRATION_HEAD = "0016_recording_fingerprint_tasks"
 
 EXPECTED_SETTINGS_TABLES: set[str] = {
     "settings_app_settings",
@@ -688,7 +688,9 @@ def test_alembic_0011_upgrade_downgrade_and_reupgrade_preserves_existing_data(
     engine = create_db_engine(test_settings)
     try:
         tables_at_head = set(inspect(engine).get_table_names())
-        assert tables_at_head == tables_before | EXPECTED_SETTINGS_TABLES
+        assert tables_at_head == (
+            tables_before | EXPECTED_SETTINGS_TABLES | {"gamecut_recording_fingerprint_tasks"}
+        )
         with engine.connect() as conn:
             rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
             assert rev == CURRENT_MIGRATION_HEAD
