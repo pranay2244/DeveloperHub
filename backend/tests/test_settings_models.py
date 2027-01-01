@@ -43,10 +43,10 @@ from app.modules.shared.settings.vault.types import (
     ENVELOPE_VERSION,
     b64url_encode,
 )
-from tests.conftest import make_alembic_config
+from tests.conftest import get_alembic_head_revision, make_alembic_config
 
 PREVIOUS_MIGRATION_HEAD = "0010_youtube_video_analytics"
-CURRENT_MIGRATION_HEAD = "0016_recording_fingerprint_tasks"
+SETTINGS_MIGRATION_REVISION = "0011_settings_and_credential_vault"
 
 EXPECTED_SETTINGS_TABLES: set[str] = {
     "settings_app_settings",
@@ -652,6 +652,7 @@ def test_alembic_0011_upgrade_downgrade_and_reupgrade_preserves_existing_data(
     test_db_path: Path,
 ) -> None:
     alembic_cfg = make_alembic_config(test_settings.effective_database_url)
+    expected_head = get_alembic_head_revision(alembic_cfg)
     command.upgrade(alembic_cfg, PREVIOUS_MIGRATION_HEAD)
     assert test_db_path.exists()
 
@@ -684,16 +685,14 @@ def test_alembic_0011_upgrade_downgrade_and_reupgrade_preserves_existing_data(
         engine.dispose()
 
     # Upgrade 0010 -> 0011: existing channel & child analytics cache rows MUST survive!
-    command.upgrade(alembic_cfg, "head")
+    command.upgrade(alembic_cfg, SETTINGS_MIGRATION_REVISION)
     engine = create_db_engine(test_settings)
     try:
-        tables_at_head = set(inspect(engine).get_table_names())
-        assert tables_at_head == (
-            tables_before | EXPECTED_SETTINGS_TABLES | {"gamecut_recording_fingerprint_tasks"}
-        )
+        tables_at_0011 = set(inspect(engine).get_table_names())
+        assert tables_at_0011 == tables_before | EXPECTED_SETTINGS_TABLES
         with engine.connect() as conn:
             rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-            assert rev == CURRENT_MIGRATION_HEAD
+            assert rev == SETTINGS_MIGRATION_REVISION
             cache_count = conn.execute(
                 text("SELECT count(*) FROM analytics_youtube_cache")
             ).scalar_one()
@@ -735,15 +734,16 @@ def test_alembic_0011_upgrade_downgrade_and_reupgrade_preserves_existing_data(
     finally:
         engine.dispose()
 
-    # Re-upgrade 0010 -> 0011 cleanly.
+    # Re-upgrade 0010 -> head cleanly.
     command.upgrade(alembic_cfg, "head")
     engine = create_db_engine(test_settings)
     try:
         tables_after_reup = set(inspect(engine).get_table_names())
-        assert tables_after_reup == tables_at_head
+        assert tables_after_reup == set(Base.metadata.tables.keys()) | {"alembic_version"}
+        assert EXPECTED_SETTINGS_TABLES.issubset(tables_after_reup)
         with engine.connect() as conn:
             reup_rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-            assert reup_rev == CURRENT_MIGRATION_HEAD
+            assert reup_rev == expected_head
             rows_after = conn.execute(
                 text("SELECT count(*) FROM analytics_youtube_cache")
             ).scalar_one()

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -21,6 +22,14 @@ def make_alembic_config(database_url: str) -> Config:
     cfg.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
     cfg.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
     return cfg
+
+
+def get_alembic_head_revision(alembic_cfg: Config) -> str:
+    """Return the sole Alembic head revision, failing if migrations have branched."""
+    script = ScriptDirectory.from_config(alembic_cfg)
+    heads = script.get_heads()
+    assert len(heads) == 1, f"Expected a single Alembic head revision, found {len(heads)}: {heads}"
+    return heads[0]
 
 
 @pytest.fixture()

@@ -23,7 +23,7 @@ from app.models import (
     WorkflowStageInstanceDependency,
     WorkflowTemplate,
 )
-from tests.conftest import make_alembic_config
+from tests.conftest import get_alembic_head_revision, make_alembic_config
 
 EXPECTED_CODEACADEMY_TABLES: set[str] = {
     "topics",
@@ -92,34 +92,26 @@ EXPECTED_SETTINGS_TABLES: set[str] = {
     "settings_sessions",
 }
 
-ALL_EXPECTED_TABLES: set[str] = (
-    EXPECTED_GAMECUT_TABLES
-    | EXPECTED_CODEACADEMY_TABLES
-    | EXPECTED_CALENDAR_TABLES
-    | EXPECTED_VISION_REVIEW_TABLES
-    | EXPECTED_ANALYTICS_TABLES
-    | EXPECTED_PIPELINE_TABLES
-    | EXPECTED_YOUTUBE_UPLOAD_TABLES
-    | EXPECTED_SETTINGS_TABLES
-)
-CURRENT_MIGRATION_HEAD = "0016_recording_fingerprint_tasks"
-
-
 def test_all_codeacademy_tables_registered_on_shared_base() -> None:
     registered_tables = set(Base.metadata.tables.keys())
     assert EXPECTED_CODEACADEMY_TABLES.issubset(registered_tables)
     assert EXPECTED_GAMECUT_TABLES.issubset(registered_tables)
-    assert registered_tables == ALL_EXPECTED_TABLES
 
 
-def test_alembic_upgrades_and_reaches_codeacademy_head(migrated_engine: Engine) -> None:
+def test_alembic_upgrades_and_reaches_codeacademy_head(
+    test_settings: Settings,
+    migrated_engine: Engine,
+) -> None:
+    alembic_cfg = make_alembic_config(test_settings.effective_database_url)
+    expected_head = get_alembic_head_revision(alembic_cfg)
     inspector = inspect(migrated_engine)
     db_tables = set(inspector.get_table_names())
-    assert db_tables == ALL_EXPECTED_TABLES | {"alembic_version"}
+    assert EXPECTED_CODEACADEMY_TABLES.issubset(db_tables)
+    assert db_tables == set(Base.metadata.tables.keys()) | {"alembic_version"}
 
     with migrated_engine.connect() as conn:
         revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-    assert revision == CURRENT_MIGRATION_HEAD
+    assert revision == expected_head
 
 
 def test_alembic_downgrade_to_phase4_and_reupgrade(
@@ -127,8 +119,24 @@ def test_alembic_downgrade_to_phase4_and_reupgrade(
     test_db_path: Path,
 ) -> None:
     alembic_cfg = make_alembic_config(test_settings.effective_database_url)
-    command.upgrade(alembic_cfg, "head")
+    expected_head = get_alembic_head_revision(alembic_cfg)
+
+    command.upgrade(alembic_cfg, "0003_vision_review_models")
     assert test_db_path.exists()
+    engine = create_db_engine(test_settings)
+    try:
+        tables_before_0004 = set(inspect(engine).get_table_names())
+        assert EXPECTED_CODEACADEMY_TABLES.isdisjoint(tables_before_0004)
+    finally:
+        engine.dispose()
+
+    command.upgrade(alembic_cfg, "0004_codeacademy_models")
+    engine = create_db_engine(test_settings)
+    try:
+        tables_at_0004 = set(inspect(engine).get_table_names())
+        assert tables_at_0004 == tables_before_0004 | EXPECTED_CODEACADEMY_TABLES
+    finally:
+        engine.dispose()
 
     command.downgrade(alembic_cfg, "0003_vision_review_models")
     engine = create_db_engine(test_settings)
@@ -137,18 +145,8 @@ def test_alembic_downgrade_to_phase4_and_reupgrade(
         with engine.connect() as conn:
             down_revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
         assert down_revision == "0003_vision_review_models"
-        assert "gamecut_recording_fingerprint_tasks" not in tables_after_down
-        assert tables_after_down == (
-            (EXPECTED_GAMECUT_TABLES - {"gamecut_recording_fingerprint_tasks"})
-            | {"alembic_version"}
-        )
+        assert tables_after_down == tables_before_0004
         assert EXPECTED_CODEACADEMY_TABLES.isdisjoint(tables_after_down)
-        assert EXPECTED_CALENDAR_TABLES.isdisjoint(tables_after_down)
-        assert EXPECTED_VISION_REVIEW_TABLES.isdisjoint(tables_after_down)
-        assert EXPECTED_ANALYTICS_TABLES.isdisjoint(tables_after_down)
-        assert EXPECTED_PIPELINE_TABLES.isdisjoint(tables_after_down)
-        assert EXPECTED_YOUTUBE_UPLOAD_TABLES.isdisjoint(tables_after_down)
-        assert EXPECTED_SETTINGS_TABLES.isdisjoint(tables_after_down)
     finally:
         engine.dispose()
 
@@ -158,8 +156,8 @@ def test_alembic_downgrade_to_phase4_and_reupgrade(
         tables_after_up = set(inspect(engine).get_table_names())
         with engine.connect() as conn:
             reup_revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert reup_revision == CURRENT_MIGRATION_HEAD
-        assert tables_after_up == ALL_EXPECTED_TABLES | {"alembic_version"}
+        assert reup_revision == expected_head
+        assert tables_after_up == set(Base.metadata.tables.keys()) | {"alembic_version"}
     finally:
         engine.dispose()
 

@@ -30,7 +30,7 @@ from app.models import (
     Transcription,
     VisualSampling,
 )
-from tests.conftest import make_alembic_config
+from tests.conftest import get_alembic_head_revision, make_alembic_config
 
 EXPECTED_GAMECUT_TABLES: set[str] = {
     "gamecut_games",
@@ -89,27 +89,25 @@ EXPECTED_OTHER_MODULE_TABLES: set[str] = {
     "settings_sessions",
 }
 
-ALL_EXPECTED_TABLES: set[str] = EXPECTED_GAMECUT_TABLES | EXPECTED_OTHER_MODULE_TABLES
-CURRENT_MIGRATION_HEAD = "0016_recording_fingerprint_tasks"
-
-
 def test_all_gamecut_tables_registered_on_shared_base() -> None:
     registered_tables = set(Base.metadata.tables.keys())
     assert EXPECTED_GAMECUT_TABLES.issubset(registered_tables)
-    assert registered_tables == ALL_EXPECTED_TABLES
 
 
 def test_alembic_upgrades_fresh_db_with_all_gamecut_tables(
+    test_settings: Settings,
     migrated_engine: Engine,
 ) -> None:
+    alembic_cfg = make_alembic_config(test_settings.effective_database_url)
+    expected_head = get_alembic_head_revision(alembic_cfg)
     inspector = inspect(migrated_engine)
     db_tables = set(inspector.get_table_names())
     assert EXPECTED_GAMECUT_TABLES.issubset(db_tables)
-    assert db_tables == ALL_EXPECTED_TABLES | {"alembic_version"}
+    assert db_tables == set(Base.metadata.tables.keys()) | {"alembic_version"}
 
     with migrated_engine.connect() as conn:
         revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-    assert revision == CURRENT_MIGRATION_HEAD
+    assert revision == expected_head
 
 
 def test_alembic_downgrade_to_phase1_and_reupgrade(
@@ -117,6 +115,7 @@ def test_alembic_downgrade_to_phase1_and_reupgrade(
     test_db_path: Path,
 ) -> None:
     alembic_cfg = make_alembic_config(test_settings.effective_database_url)
+    expected_head = get_alembic_head_revision(alembic_cfg)
     command.upgrade(alembic_cfg, "head")
     assert test_db_path.exists()
 
@@ -135,8 +134,8 @@ def test_alembic_downgrade_to_phase1_and_reupgrade(
     try:
         with engine.connect() as conn:
             reup_revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert reup_revision == CURRENT_MIGRATION_HEAD
-        assert set(inspect(engine).get_table_names()) == ALL_EXPECTED_TABLES | {"alembic_version"}
+        assert reup_revision == expected_head
+        assert set(inspect(engine).get_table_names()) == set(Base.metadata.tables.keys()) | {"alembic_version"}
     finally:
         engine.dispose()
 
