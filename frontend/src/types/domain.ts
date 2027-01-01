@@ -440,6 +440,7 @@ export interface BackendMediaMetadata {
   video_profile: string | null
   width: number | null
   height: number | null
+  resolution_label?: string | null
   fps: number | null
   frame_count: number | null
   bit_rate_bps: number | null
@@ -671,6 +672,7 @@ export interface Recording {
   video?: {
     width?: number
     height?: number
+    resolution_label?: string
     codec?: string
   }
   hdr?: {

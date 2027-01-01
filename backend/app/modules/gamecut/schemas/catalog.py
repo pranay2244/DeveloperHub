@@ -272,11 +272,41 @@ class MediaMetadataPayload(OrmSchema):
     probed_at: datetime | None = None
 
 
+_STANDARD_RESOLUTION_LABELS: dict[tuple[int, int], str] = {
+    (7680, 4320): "8K",
+    (4096, 2160): "4K DCI",
+    (3840, 2160): "4K",
+    (2560, 1440): "1440p",
+    (1920, 1080): "1080p",
+    (1280, 720): "720p",
+    (854, 480): "480p",
+    (640, 480): "480p",
+    (640, 360): "360p",
+}
+
+
+def format_resolution_label(width: int | None, height: int | None) -> str | None:
+    """Return a concise label for standard resolutions while falling back to exact W × H."""
+    if not width or not height:
+        return None
+    label = _STANDARD_RESOLUTION_LABELS.get((int(width), int(height)))
+    if label:
+        return label
+    return f"{int(width)} × {int(height)}"
+
+
 class MediaMetadataResponse(MediaMetadataPayload):
     id: int
     recording_id: int
+    resolution_label: str | None = None
     created_at: datetime
     updated_at: datetime
+
+    @model_validator(mode="after")
+    def _populate_resolution_label(self) -> "MediaMetadataResponse":
+        if self.resolution_label is None:
+            self.resolution_label = format_resolution_label(self.width, self.height)
+        return self
 
 
 class RecordingFileVersionCreate(OrmSchema):

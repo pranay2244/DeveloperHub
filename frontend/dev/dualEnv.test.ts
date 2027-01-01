@@ -2085,7 +2085,17 @@ test('gameCutAdapter maps media metadata, avoids fabricating game_title, sorts c
   }
 
   const adaptedHdr = adaptRecording(baseRec)
-  assert.deepEqual(adaptedHdr.video, { width: 3840, height: 2160, codec: 'hevc' })
+  assert.deepEqual(adaptedHdr.video, {
+    width: 3840,
+    height: 2160,
+    resolution_label: '3840 × 2160',
+    codec: 'hevc',
+  })
+  const adaptedLabeled = adaptRecording({
+    ...baseRec,
+    media_metadata: { ...baseRec.media_metadata!, resolution_label: '4K' },
+  })
+  assert.equal(adaptedLabeled.video?.resolution_label, '4K')
   assert.deepEqual(adaptedHdr.hdr, { type: 'HDR10' })
   assert.deepEqual(
     adaptedHdr.file_versions?.map((v) => v.version_number),

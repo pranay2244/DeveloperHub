@@ -387,7 +387,6 @@ test('Add Videos modal uses native folder picker, removes custom browser/dropdow
     path.resolve(import.meta.dirname, '../src/pages/GameCutPage.tsx'),
     'utf8',
   )
-  assert.ok(pageSource.includes('Availability'))
   assert.ok(pageSource.includes('SourceLocationsPanel'))
   assert.ok(pageSource.includes('RecordingRelinkReplaceModal'))
   assert.ok(pageSource.includes("'unverified'"))
@@ -408,6 +407,9 @@ test('Add Videos modal uses native folder picker, removes custom browser/dropdow
   assert.equal(recordingsTableSource.includes('<th>Actions</th>'), false)
   assert.equal(recordingsTableSource.includes('<th>Projects</th>'), false)
   assert.equal(recordingsTableSource.includes('<th>Source volume</th>'), false)
+  assert.equal(recordingsTableSource.includes("renderSortHeader('modified', 'Modified')"), false)
+  assert.equal(recordingsTableSource.includes("renderSortHeader('availability', 'Availability')"), false)
+  assert.ok(recordingsTableSource.includes('resolution_label'))
   assert.equal(recordingsTableSource.includes('<th>Workflow</th>'), false)
   assert.ok(pageSource.includes('Selected recording actions'))
   assert.ok(pageSource.includes('Delete recording'))

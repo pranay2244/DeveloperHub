@@ -32,6 +32,8 @@ import {
   PROJECT_STATUS_LABELS,
   PROJECT_STATUS_OPTIONS,
   formatAvailabilityMeta,
+  formatRecordingDuration,
+  formatRecordingSize,
   getCoreLifecycleTone,
   getProductionStatusTone,
   slugifyProjectName,
@@ -57,17 +59,8 @@ import type {
   RecordingVerifyResponse,
 } from '../../types/domain'
 
-function formatDuration(seconds?: number | null): string {
-  if (!seconds) return '—'
-  if (seconds < 60) return `${Math.round(seconds)}s`
-  return `${Math.round(seconds / 60)} min`
-}
-
-function formatSize(bytes?: number | null): string {
-  if (!bytes) return '—'
-  if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toFixed(2)} GB`
-  return `${Math.round(bytes / 1_048_576)} MB`
-}
+const formatDuration = formatRecordingDuration
+const formatSize = formatRecordingSize
 
 function formatDateTime(iso?: string | null): string {
   if (!iso) return '—'
@@ -598,7 +591,11 @@ export function RecordingDetailModal({
                     <div>
                       <span className="vr-subtle-label">Video</span>
                       <p className="tabular">
-                        {meta.width && meta.height ? `${meta.width} × ${meta.height}` : '—'}
+                        {meta.width && meta.height
+                          ? meta.resolution_label && meta.resolution_label !== `${meta.width} × ${meta.height}`
+                            ? `${meta.resolution_label} (${meta.width} × ${meta.height})`
+                            : `${meta.width} × ${meta.height}`
+                          : meta.resolution_label || '—'}
                         {meta.fps ? ` · ${meta.fps} fps` : ''}
                       </p>
                     </div>

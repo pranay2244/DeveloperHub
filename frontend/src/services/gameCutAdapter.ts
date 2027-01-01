@@ -375,6 +375,32 @@ export function normalizeProgressPct(value: number): number {
   return value
 }
 
+export function formatRecordingDuration(seconds?: number | null): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return '—'
+  const totalSeconds = Math.round(seconds)
+  if (totalSeconds < 60) return `${totalSeconds}s`
+  const hours = Math.floor(totalSeconds / 3600)
+  const mins = Math.floor((totalSeconds % 3600) / 60)
+  const secs = totalSeconds % 60
+  if (hours > 0) {
+    return `${hours}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`
+  }
+  return `${mins}m ${String(secs).padStart(2, '0')}s`
+}
+
+export function formatRecordingSize(bytes?: number | null): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes <= 0) return '—'
+  const KB = 1024
+  const MB = KB * 1024
+  const GB = MB * 1024
+  const TB = GB * 1024
+  if (bytes < KB) return `${Math.round(bytes)} B`
+  if (bytes < MB) return `${(bytes / KB).toFixed(bytes < 10 * KB ? 1 : 0)} KB`
+  if (bytes < GB) return `${(bytes / MB).toFixed(bytes < 100 * MB ? 1 : 0)} MB`
+  if (bytes < TB) return `${(bytes / GB).toFixed(bytes < 10 * GB ? 2 : 1)} GB`
+  return `${(bytes / TB).toFixed(2)} TB`
+}
+
 export function adaptRecording(backend: BackendRecording): Recording {
   const meta = backend.media_metadata
   const hasVideo =
@@ -382,6 +408,9 @@ export function adaptRecording(backend: BackendRecording): Recording {
     (meta.width !== null || meta.height !== null || (typeof meta.video_codec === 'string' && meta.video_codec.length > 0))
   const hdrType = meta
     ? meta.hdr_format || (meta.is_hdr ? 'HDR' : undefined)
+    : undefined
+  const resolutionLabel = meta
+    ? meta.resolution_label || (meta.width && meta.height ? `${meta.width} × ${meta.height}` : undefined)
     : undefined
 
   return {
@@ -394,6 +423,7 @@ export function adaptRecording(backend: BackendRecording): Recording {
       ? {
           width: meta.width ?? undefined,
           height: meta.height ?? undefined,
+          resolution_label: resolutionLabel,
           codec: meta.video_codec ?? undefined,
         }
       : undefined,

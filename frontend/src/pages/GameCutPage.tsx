@@ -26,7 +26,11 @@ import { buildGameSelectOptions } from '../components/ui/selectUtils'
 import { EmptyState, MetricCard, Modal, Panel } from '../components/ui/UiPrimitives'
 import { ApiError } from '../services/apiClient'
 import type { CreateCalendarEventInput } from '../services/calendarRepository'
-import { PROJECT_STATUS_LABELS } from '../services/gameCutAdapter'
+import {
+  PROJECT_STATUS_LABELS,
+  formatRecordingDuration,
+  formatRecordingSize,
+} from '../services/gameCutAdapter'
 import { gameCutApi } from '../services/gameCutApi'
 import { LIFECYCLE_LABELS, getProjectProgress, productionApi } from '../services/productionApi'
 import { shouldLoadGameCutProductionData } from '../utils/routeDataRequirements'
@@ -67,15 +71,8 @@ import { RendersExportsView } from './vision-review/RendersExportsView'
 import { ReviewHistoryView } from './vision-review/ReviewHistoryView'
 import { VisionReviewWorkspace } from './vision-review/VisionReviewWorkspace'
 
-function formatDuration(seconds?: number): string {
-  if (!seconds) return '—'
-  return `${Math.round(seconds / 60)} min`
-}
-
-function formatSize(bytes?: number): string {
-  if (!bytes) return '—'
-  return `${(bytes / 1_073_741_824).toFixed(1)} GB`
-}
+const formatDuration = formatRecordingDuration
+const formatSize = formatRecordingSize
 
 export function GameCutPage({
   view,
@@ -277,7 +274,7 @@ export function GameCutPage({
     | 'changed'
   >('all_active')
   const [recordingSort, setRecordingSort] = useState<{
-    key: 'filename' | 'game' | 'duration' | 'resolution' | 'codec' | 'size' | 'modified' | 'availability'
+    key: 'filename' | 'game' | 'duration' | 'resolution' | 'codec' | 'size'
     dir: 'asc' | 'desc'
   } | null>(null)
   const [recordingGameFilter, setRecordingGameFilter] = useState<string>('')
@@ -613,17 +610,6 @@ export function GameCutPage({
             case 'size':
               cmp = (a.file_size_bytes ?? 0) - (b.file_size_bytes ?? 0)
               break
-            case 'modified': {
-              const aTime = Date.parse(a.source_modified_at ?? a.updated_at ?? a.created_at ?? '') || 0
-              const bTime = Date.parse(b.source_modified_at ?? b.updated_at ?? b.created_at ?? '') || 0
-              cmp = aTime - bTime
-              break
-            }
-            case 'availability':
-              cmp = (a.availability ?? '').localeCompare(b.availability ?? '', undefined, {
-                sensitivity: 'base',
-              })
-              break
           }
           if (cmp !== 0) return cmp * mul
         }
@@ -632,19 +618,17 @@ export function GameCutPage({
         return bCreated - aCreated || b.id - a.id
       })
     const toggleRecordingSort = (
-      key: 'filename' | 'game' | 'duration' | 'resolution' | 'codec' | 'size' | 'modified' | 'availability',
+      key: 'filename' | 'game' | 'duration' | 'resolution' | 'codec' | 'size',
     ) => {
       const defaultDir: 'asc' | 'desc' =
-        key === 'duration' || key === 'resolution' || key === 'size' || key === 'modified'
-          ? 'desc'
-          : 'asc'
+        key === 'duration' || key === 'resolution' || key === 'size' ? 'desc' : 'asc'
       setRecordingSort((prev) => {
         if (!prev || prev.key !== key) return { key, dir: defaultDir }
         return { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
       })
     }
     const renderSortHeader = (
-      key: 'filename' | 'game' | 'duration' | 'resolution' | 'codec' | 'size' | 'modified' | 'availability',
+      key: 'filename' | 'game' | 'duration' | 'resolution' | 'codec' | 'size',
       label: string,
       alignRight = false,
     ) => {
@@ -716,27 +700,6 @@ export function GameCutPage({
       { value: '', label: 'All games' },
       ...buildGameSelectOptions(games),
     ]
-
-    const formatTechStatus = (availability?: string): { label: string; className: string } => {
-      switch (availability) {
-        case 'available':
-          return { label: 'Available', className: 'is-ready' }
-        case 'unverified':
-          return { label: 'Unverified', className: 'is-neutral' }
-        case 'pending_ingest':
-          return { label: 'Processing', className: 'is-warn' }
-        case 'disconnected':
-          return { label: 'Disconnected', className: 'is-warn' }
-        case 'offline':
-          return { label: 'Offline', className: 'is-warn' }
-        case 'changed':
-          return { label: 'Changed', className: 'is-error' }
-        case 'missing':
-          return { label: 'Missing', className: 'is-error' }
-        default:
-          return { label: availability || 'Unknown', className: 'is-neutral' }
-      }
-    }
 
     const selectedVisibleRecordings = visibleRecordings.filter((rec) =>
       selectedRecordingIds.has(rec.id),
@@ -892,17 +855,6 @@ export function GameCutPage({
       } finally {
         setDeletingRecording(false)
       }
-    }
-
-    const formatFileModified = (iso?: string | null): string => {
-      if (!iso) return '—'
-      const parsed = new Date(iso)
-      if (!Number.isFinite(parsed.getTime())) return '—'
-      return new Intl.DateTimeFormat(undefined, {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-      }).format(parsed)
     }
 
     return (
@@ -1168,18 +1120,20 @@ export function GameCutPage({
                     {renderSortHeader('resolution', 'Resolution')}
                     {renderSortHeader('codec', 'Codec')}
                     {renderSortHeader('size', 'Size', true)}
-                    {renderSortHeader('modified', 'Modified')}
-                    {renderSortHeader('availability', 'Availability')}
                   </tr>
                 </thead>
                 <tbody>
                   {visibleRecordings.map((rec) => {
-                    const tech = formatTechStatus(rec.availability)
                     const isSelected = selectedRecordingIds.has(rec.id)
                     const gameLabel =
                       rec.game_id != null
                         ? gameTitleById.get(rec.game_id) ?? rec.game_title ?? '—'
                         : rec.game_title ?? '—'
+                    const resolutionText =
+                      rec.video?.resolution_label ||
+                      (rec.video?.width && rec.video?.height
+                        ? `${rec.video.width} × ${rec.video.height}`
+                        : '—')
                     return (
                       <tr
                         key={rec.id}
@@ -1219,10 +1173,15 @@ export function GameCutPage({
                         </td>
                         <td className="muted-cell">{gameLabel}</td>
                         <td className="num tabular">{formatDuration(rec.duration_seconds)}</td>
-                        <td className="tabular">
-                          {rec.video?.width && rec.video?.height
-                            ? `${rec.video.width} × ${rec.video.height}`
-                            : '—'}
+                        <td
+                          className="tabular"
+                          title={
+                            rec.video?.width && rec.video?.height
+                              ? `${rec.video.width} × ${rec.video.height}`
+                              : undefined
+                          }
+                        >
+                          {resolutionText}
                         </td>
                         <td>
                           {rec.video?.codec ||
@@ -1233,12 +1192,6 @@ export function GameCutPage({
                               : '—')}
                         </td>
                         <td className="num tabular">{formatSize(rec.file_size_bytes)}</td>
-                        <td className="muted-cell tabular">
-                          {formatFileModified(rec.source_modified_at)}
-                        </td>
-                        <td>
-                          <span className={`ingest-access-badge ${tech.className}`}>{tech.label}</span>
-                        </td>
                       </tr>
                     )
                   })}
@@ -2068,7 +2021,11 @@ export function GameCutPage({
                   <div className="list-row-main">
                     <span className="list-row-title">{rec.filename}</span>
                     <span className="list-row-meta tabular">
-                      {rec.video?.width || '—'} × {rec.video?.height || '—'} ·{' '}
+                      {rec.video?.resolution_label ||
+                        (rec.video?.width && rec.video?.height
+                          ? `${rec.video.width} × ${rec.video.height}`
+                          : '—')}{' '}
+                      ·{' '}
                       {rec.video?.codec ||
                         (rec.availability === 'unverified' ||
                         rec.fingerprint_status === 'pending' ||
