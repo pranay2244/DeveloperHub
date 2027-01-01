@@ -138,8 +138,8 @@ export function ReviewWorkspaceView({
     onReviewChanged?.()
   }, [reviewId, onReviewChanged])
 
-  // Keep the open workspace in sync while the embedded GameCut worker processes source videos.
-  // Fetch only the review detail here so polling never overwrites unsaved instruction drafts.
+  // Long-running AI work can take many minutes; refreshing once per minute is sufficient.
+  // Fetch only the review detail so polling never overwrites unsaved instruction drafts.
   useEffect(() => {
     if (!review || (review.ai_analysis_status !== 'queued' && review.ai_analysis_status !== 'running')) {
       return
@@ -163,7 +163,7 @@ export function ReviewWorkspaceView({
         // Transient polling failures should not interrupt the review workspace.
       }
     }
-    const intervalId = window.setInterval(() => void pollReview(), 3000)
+    const intervalId = window.setInterval(() => void pollReview(), 60_000)
     return () => {
       cancelled = true
       window.clearInterval(intervalId)
