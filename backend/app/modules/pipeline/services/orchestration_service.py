@@ -868,6 +868,8 @@ def create_vision_review_for_run(
             deliverable_id=deliverable_id,
             scheduled_upload_at=payload.scheduled_upload_at,
         ),
+        # This legacy orchestration path owns its AI plan via the ProductionJob pipeline endpoint.
+        enqueue_ai_jobs=False,
     )
 
     primary_link.vision_review_id = review.id

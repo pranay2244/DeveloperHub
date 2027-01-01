@@ -128,7 +128,12 @@ def serialize_review_detail(review: VisionReview) -> dict[str, Any]:
     return data
 
 
-def create_review(db: Session, payload: VisionReviewCreate) -> VisionReview:
+def create_review(
+    db: Session,
+    payload: VisionReviewCreate,
+    *,
+    enqueue_ai_jobs: bool = True,
+) -> VisionReview:
     name = payload.name.strip()
     if not name:
         raise ValidationError("Review name is required.")
@@ -162,7 +167,7 @@ def create_review(db: Session, payload: VisionReviewCreate) -> VisionReview:
             )
         )
 
-    if ai_enabled:
+    if ai_enabled and enqueue_ai_jobs:
         _enqueue_review_ai_jobs(db, review, recording_ids=[rec.id for rec in recordings])
 
     commit_or_conflict(db, "Failed to create review due to a constraint violation.")
