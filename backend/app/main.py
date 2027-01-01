@@ -59,8 +59,8 @@ async def _lifespan(application: FastAPI) -> AsyncIterator[None]:
             logger.info(
                 "Started embedded GameCut worker in API process "
                 "(poll_interval=%.2fs, batch_size=%s).",
-                worker.poll_interval_seconds,
-                worker.batch_size,
+                settings.worker_poll_interval_seconds,
+                settings.worker_batch_size,
             )
         yield
     finally:
