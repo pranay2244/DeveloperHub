@@ -570,6 +570,8 @@ def _sync_vision_review_ai_state(db: Session, review_id: int) -> None:
         db.commit()
         return
 
+    from app.modules.gamecut.services import review_service
+
     jobs = list(
         db.execute(
             select(ProductionJob).where(ProductionJob.vision_review_id == review_id)
@@ -587,24 +589,28 @@ def _sync_vision_review_ai_state(db: Session, review_id: int) -> None:
 
     active_jobs = [job for job in current_jobs if job.status in {"queued", "running"}]
     if active_jobs:
-        review.ai_analysis_status = (
+        next_status = (
             "running" if any(job.status == "running" for job in active_jobs) else "queued"
         )
-        review.ai_analysis_error = None
-    else:
-        failed_jobs = [job for job in current_jobs if job.status == "failed"]
-        if failed_jobs:
-            review.ai_analysis_status = "failed"
-            errors = [
-                f"Recording job #{job.id}: {job.last_error}"
-                for job in failed_jobs
-                if job.last_error
-            ]
-            review.ai_analysis_error = "\n".join(errors)[:2000] or "One or more recording analyses failed."
-        else:
-            review.ai_analysis_status = "completed"
-            review.ai_analysis_error = None
-    db.commit()
+        review_service.set_ai_analysis_state(db, review_id, status=next_status)
+        return
+
+    failed_jobs = [job for job in current_jobs if job.status == "failed"]
+    if failed_jobs:
+        errors = [
+            f"Recording job #{job.id}: {job.last_error}"
+            for job in failed_jobs
+            if job.last_error
+        ]
+        review_service.set_ai_analysis_state(
+            db,
+            review_id,
+            status="failed",
+            error="\n".join(errors)[:2000] or "One or more recording analyses failed.",
+        )
+        return
+
+    review_service.set_ai_analysis_state(db, review_id, status="completed")
 
 
 def _sync_ai_plan_failure_state(

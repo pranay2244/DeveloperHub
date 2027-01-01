@@ -103,7 +103,10 @@ class Settings(BaseSettings):
             )
         return value
 
-    # Standalone GameCut background worker settings (never started inside FastAPI).
+    # Embedded GameCut queue worker. When enabled, one managed thread runs inside
+    # this FastAPI process and shares its database engine; no second server is started.
+    # Leave disabled when deploying a separate worker service or multiple API replicas.
+    gamecut_worker_enabled: bool = False
     worker_id: str = ""
     worker_poll_interval_seconds: float = Field(default=2.0, ge=0.1, le=300.0)
     worker_batch_size: int = Field(default=5, ge=1, le=100)

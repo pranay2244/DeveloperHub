@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.modules.gamecut.models import ProductionJob
+from app.modules.gamecut.services import review_service
 
 from app.core.config import Settings
 from app.db.session import get_db
@@ -591,3 +592,35 @@ def test_review_persistence_survives_app_restart(
         next(gen2)
     except StopIteration:
         pass
+
+
+
+def test_failed_ai_analysis_returns_queued_review_to_manual_review(
+    client: TestClient,
+    db_session_factory: sessionmaker[Session],
+) -> None:
+    recording = _create_recording(client, filename="ai-failure-recovery.mp4")
+    created = client.post(
+        "/api/gamecut/vision-review/reviews",
+        json={
+            "name": "AI failure recovery",
+            "recording_ids": [recording["id"]],
+            "ai_review_enabled": True,
+        },
+    )
+    assert created.status_code == 201, created.text
+    review_id = created.json()["id"]
+
+    with db_session_factory() as db:
+        review_service.set_ai_analysis_state(
+            db,
+            review_id,
+            status="failed",
+            error="AI assistance is disabled (AI_ENABLED=false).",
+        )
+
+    detail = client.get(f"/api/gamecut/vision-review/reviews/{review_id}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["ai_analysis_status"] == "failed"
+    assert detail.json()["ai_analysis_error"] == "AI assistance is disabled (AI_ENABLED=false)."
+    assert detail.json()["lifecycle_status"] == "manual_review"

@@ -924,10 +924,16 @@ def set_ai_analysis_state(
     if status not in _VALID_AI_ANALYSIS_STATUSES:
         raise ValidationError(f"Invalid AI analysis status '{status}'.")
     review = _get_review_for_write(db, review_id)
+    previous_lifecycle = review.lifecycle_status
     review.ai_analysis_status = status
     if status == "failed":
         cleaned = (error or "").strip()[:2000]
         review.ai_analysis_error = cleaned or "AI analysis failed."
+        # A failed AI run must not leave the Review appearing permanently queued.
+        # Return it to manual review so the user can retry or continue editing.
+        if review.lifecycle_status == "queued_for_ai":
+            review.lifecycle_status = "manual_review"
+            _sync_recordings_for_review_lifecycle(db, review, previous_lifecycle)
     else:
         review.ai_analysis_error = None
     if production_id is not None and review.production_id is None:

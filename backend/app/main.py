@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import logging
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -9,10 +12,11 @@ from fastapi.middleware.cors import CORSMiddleware
 import app.models  # noqa: F401 - register all SQLAlchemy mappers before configuring relationships
 from app.api.router import api_router
 from app.core.config import Settings, get_settings
-from app.db.session import engine
+from app.db.session import SessionLocal, engine
 from app.modules.calendar.api import register_calendar_exception_handlers
 from app.modules.codeacademy.api import register_codeacademy_exception_handlers
 from app.modules.gamecut.api import register_gamecut_exception_handlers
+from app.modules.gamecut.worker import GameCutWorker
 from app.modules.pipeline.api import register_pipeline_exception_handlers
 from app.modules.shared.settings.api import register_settings_exception_handlers
 from app.modules.shared.settings.security import (
@@ -21,14 +25,54 @@ from app.modules.shared.settings.security import (
 )
 
 
-@asynccontextmanager
-async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Dispose the shared SQLAlchemy engine cleanly on application shutdown.
+logger = logging.getLogger(__name__)
 
-    Note: Schema creation is strictly handled by Alembic migrations, never create_all().
+
+@asynccontextmanager
+async def _lifespan(application: FastAPI) -> AsyncIterator[None]:
+    """Run the optional GameCut queue worker inside this API process.
+
+    The worker is a managed thread, not another Python server or listening process.
+    It shares the API's SQLAlchemy session factory and durable database-backed queue.
+    Deployments with multiple API replicas can disable this embedded worker and use
+    a separately managed worker service instead.
     """
-    yield
-    engine.dispose()
+    settings: Settings = getattr(application.state, "settings", None) or get_settings()
+    worker: GameCutWorker | None = None
+    worker_thread: threading.Thread | None = None
+
+    try:
+        if settings.gamecut_worker_enabled:
+            worker = GameCutWorker(
+                SessionLocal,
+                settings=settings,
+                worker_id=settings.worker_id or None,
+            )
+            worker_thread = threading.Thread(
+                target=worker.run_forever,
+                name="gamecut-background-worker",
+                daemon=False,
+            )
+            application.state.gamecut_worker = worker
+            application.state.gamecut_worker_thread = worker_thread
+            worker_thread.start()
+            logger.info(
+                "Started embedded GameCut worker in API process "
+                "(poll_interval=%.2fs, batch_size=%s).",
+                worker.poll_interval_seconds,
+                worker.batch_size,
+            )
+        yield
+    finally:
+        if worker is not None:
+            worker.request_stop()
+        if worker_thread is not None and worker_thread.ident is not None:
+            # Let the current durable job finish before disposing the shared DB engine.
+            await asyncio.to_thread(worker_thread.join)
+            logger.info("Embedded GameCut worker stopped.")
+        application.state.gamecut_worker = None
+        application.state.gamecut_worker_thread = None
+        engine.dispose()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -43,6 +87,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=_lifespan,
     )
     application.state.settings = cfg
+    application.state.gamecut_worker = None
+    application.state.gamecut_worker_thread = None
 
     # Starlette runs middleware LIFO; register SettingsSecurityMiddleware before
     # CORSMiddleware so CORS preflight OPTIONS and error headers work cleanly.

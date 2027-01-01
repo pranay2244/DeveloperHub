@@ -138,7 +138,7 @@ export function ReviewWorkspaceView({
     onReviewChanged?.()
   }, [reviewId, onReviewChanged])
 
-  // Keep the open workspace in sync while the standalone worker processes source videos.
+  // Keep the open workspace in sync while the embedded GameCut worker processes source videos.
   // Fetch only the review detail here so polling never overwrites unsaved instruction drafts.
   useEffect(() => {
     if (!review || (review.ai_analysis_status !== 'queued' && review.ai_analysis_status !== 'running')) {
@@ -154,6 +154,8 @@ export function ReviewWorkspaceView({
             latest.ai_analysis_status !== 'queued' &&
             latest.ai_analysis_status !== 'running'
           ) {
+            // The persisted terminal state replaces any stale "queued successfully" toast.
+            setFeedback(null)
             onReviewChanged?.()
           }
         }
@@ -349,7 +351,7 @@ export function ReviewWorkspaceView({
       await refreshDetailAndRevisions()
       setFeedback({
         kind: 'success',
-        text: 'AI analysis jobs are queued for the source videos. Start the local GameCut worker to process them; generated suggestions will remain pending approval.',
+        text: 'AI analysis jobs are queued for the source videos. The GameCut background worker will process them automatically; suggestions remain pending approval.',
       })
     } catch (err) {
       setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
@@ -512,8 +514,8 @@ export function ReviewWorkspaceView({
         <div className="inline-notice" role="status">
           <Sparkles size={14} />
           <span>
-            AI analysis is queued for this Review. The local GameCut worker will analyse each source
-            video and add suggestions as pending edits. Nothing is approved automatically.
+            AI analysis is queued for this Review. The embedded GameCut worker will analyse each
+            source video and add suggestions as pending edits. Nothing is approved automatically.
           </span>
           <button
             type="button"
@@ -874,7 +876,7 @@ export function ReviewWorkspaceView({
                 </div>
                 <p className="vr-note">
                   {review.ai_analysis_status === 'queued'
-                    ? 'One background AI planning job is queued for each source video. Start the local GameCut worker to process them. Suggestions are always pending until you approve them.'
+                    ? 'One background AI planning job is queued for each source video. The GameCut worker will process them automatically while this API is running. Suggestions are always pending until you approve them.'
                     : review.ai_analysis_status === 'running'
                       ? 'The local GameCut worker is analysing the source videos. You can continue reviewing footage; suggestions will appear when processing finishes.'
                       : review.ai_analysis_status === 'disabled'
