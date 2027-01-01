@@ -155,6 +155,7 @@ def recover_stale_jobs(
     current_time = _as_utc(now) or _utcnow()
     cutoff = current_time - timedelta(seconds=stale_timeout_seconds)
     recovered_ids: list[int] = []
+    recovered_review_ids: set[int] = set()
 
     with session_factory() as db:
         candidate_ids = list(
@@ -289,6 +290,8 @@ def recover_stale_jobs(
 
                 db.commit()
                 recovered_ids.append(job_id)
+                if job.vision_review_id is not None:
+                    recovered_review_ids.add(job.vision_review_id)
                 logger.warning(
                     "Recovered stale job_id=%s attempts_used=%s/%s new_status=%s",
                     job_id,
@@ -300,6 +303,9 @@ def recover_stale_jobs(
                 db.rollback()
                 if not _is_sqlite_lock_error(exc):
                     raise
+    for review_id in recovered_review_ids:
+        with session_factory() as db:
+            _sync_vision_review_ai_state(db, review_id)
     return recovered_ids
 
 
