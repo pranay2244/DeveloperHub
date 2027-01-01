@@ -138,6 +138,36 @@ export function ReviewWorkspaceView({
     onReviewChanged?.()
   }, [reviewId, onReviewChanged])
 
+  // Keep the open workspace in sync while the standalone worker processes source videos.
+  // Fetch only the review detail here so polling never overwrites unsaved instruction drafts.
+  useEffect(() => {
+    if (!review || (review.ai_analysis_status !== 'queued' && review.ai_analysis_status !== 'running')) {
+      return
+    }
+    let cancelled = false
+    const pollReview = async () => {
+      try {
+        const latest = await visionReviewApi.getReview(reviewId)
+        if (!cancelled) {
+          setReview(latest)
+          if (
+            latest.ai_analysis_status !== 'queued' &&
+            latest.ai_analysis_status !== 'running'
+          ) {
+            onReviewChanged?.()
+          }
+        }
+      } catch {
+        // Transient polling failures should not interrupt the review workspace.
+      }
+    }
+    const intervalId = window.setInterval(() => void pollReview(), 3000)
+    return () => {
+      cancelled = true
+      window.clearInterval(intervalId)
+    }
+  }, [review?.ai_analysis_status, reviewId, onReviewChanged])
+
   const recordingById = useMemo(() => {
     const map = new Map<number, VisionReviewDetail['recordings'][number]['recording']>()
     for (const link of review?.recordings ?? []) {
