@@ -87,6 +87,16 @@ class ProductionJob(TimestampMixin, Base):
     __tablename__ = "gamecut_production_jobs"
     __table_args__ = (
         UniqueConstraint("production_id", "job_key", name="uq_gamecut_production_jobs_prod_key"),
+        UniqueConstraint("vision_review_id", "job_key", name="uq_gamecut_production_jobs_review_key"),
+        CheckConstraint(
+            "((production_id IS NOT NULL AND vision_review_id IS NULL) OR "
+            "(production_id IS NULL AND vision_review_id IS NOT NULL))",
+            name="parent_owner_valid",
+        ),
+        CheckConstraint(
+            "vision_review_id IS NULL OR job_type = 'plan'",
+            name="review_job_type_valid",
+        ),
         CheckConstraint(
             "job_type IN ('probe', 'transcribe', 'visual_sample', 'analyze', 'plan', "
             "'render', 'encode', 'thumbnail', 'export', 'upload', 'custom')",
@@ -102,10 +112,15 @@ class ProductionJob(TimestampMixin, Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    production_id: Mapped[int] = mapped_column(
+    production_id: Mapped[int | None] = mapped_column(
         ForeignKey("gamecut_productions.id", ondelete="CASCADE"),
         index=True,
-        nullable=False,
+        nullable=True,
+    )
+    vision_review_id: Mapped[int | None] = mapped_column(
+        ForeignKey("gamecut_vision_reviews.id", ondelete="CASCADE"),
+        index=True,
+        nullable=True,
     )
     job_key: Mapped[str] = mapped_column(String(120), nullable=False)
     job_type: Mapped[str] = mapped_column(String(64), index=True, nullable=False)

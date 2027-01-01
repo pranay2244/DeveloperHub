@@ -91,7 +91,8 @@ class ProductionJobUpdate(OrmSchema):
 
 class ProductionJobResponse(OrmSchema):
     id: int
-    production_id: int
+    production_id: int | None
+    vision_review_id: int | None
     job_key: str
     job_type: JobType
     status: JobStatus

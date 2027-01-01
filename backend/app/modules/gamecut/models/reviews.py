@@ -60,6 +60,12 @@ class VisionReview(TimestampMixin, Base):
         nullable=False,
     )
     ai_analysis_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_analysis_generation: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
+        nullable=False,
+    )
     lifecycle_status: Mapped[str] = mapped_column(
         String(32),
         default="manual_review",

@@ -37,6 +37,20 @@ def create_review(
     return VisionReviewDetailResponse(**review_service.serialize_review_detail(review))
 
 
+@router.post(
+    "/{review_id}/analyze",
+    response_model=VisionReviewDetailResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Queue or resume local AI analysis for a Vision Review",
+)
+def enqueue_review_ai_analysis(
+    review_id: int,
+    db: Session = Depends(get_db),
+) -> VisionReviewDetailResponse:
+    review = review_service.enqueue_review_ai_analysis(db, review_id)
+    return VisionReviewDetailResponse(**review_service.serialize_review_detail(review))
+
+
 @router.get(
     "",
     response_model=PaginatedResponse[VisionReviewSummaryResponse],

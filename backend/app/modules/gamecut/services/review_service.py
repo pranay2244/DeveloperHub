@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.modules.gamecut.models import (
     Deliverable,
+    ProductionJob,
     Project,
     Recording,
     VisionReview,
@@ -139,8 +140,6 @@ def create_review(db: Session, payload: VisionReviewCreate) -> VisionReview:
     )
 
     ai_enabled = bool(payload.ai_review_enabled)
-    # No fake AI analysis: when enabled, the Review honestly enters the queued state
-    # awaiting a future local AI analysis worker.
     review = VisionReview(
         name=name,
         instructions=payload.instructions.strip() if payload.instructions and payload.instructions.strip() else None,
@@ -163,8 +162,78 @@ def create_review(db: Session, payload: VisionReviewCreate) -> VisionReview:
             )
         )
 
+    if ai_enabled:
+        _enqueue_review_ai_jobs(db, review, recording_ids=[rec.id for rec in recordings])
+
     commit_or_conflict(db, "Failed to create review due to a constraint violation.")
     return get_review(db, review.id)
+
+
+def _enqueue_review_ai_jobs(
+    db: Session,
+    review: VisionReview,
+    *,
+    recording_ids: list[int] | None = None,
+) -> int:
+    """Queue one durable AI planning job for each recording attached to a Vision Review."""
+    if not review.ai_review_enabled:
+        raise ValidationError("Enable AI Review before queueing local AI analysis.")
+    if review.lifecycle_status in _PROTECTED_EDIT_LIFECYCLES:
+        raise ValidationError(
+            f"Cannot queue AI analysis while Review is '{review.lifecycle_status}'."
+        )
+
+    active_job = db.execute(
+        select(ProductionJob.id)
+        .where(
+            ProductionJob.vision_review_id == review.id,
+            ProductionJob.status.in_(("queued", "running")),
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    if active_job is not None:
+        return 0
+
+    attached_ids = recording_ids or [
+        link.recording_id
+        for link in sorted(review.recording_links, key=lambda item: (item.sort_order, item.id))
+    ]
+    if not attached_ids:
+        raise ValidationError("A Review must include at least one source recording.")
+
+    generation = int(review.ai_analysis_generation or 0) + 1
+    review.ai_analysis_generation = generation
+    review.ai_analysis_status = "queued"
+    review.ai_analysis_error = None
+
+    for sort_order, recording_id in enumerate(attached_ids):
+        db.add(
+            ProductionJob(
+                production_id=None,
+                vision_review_id=review.id,
+                job_key=f"vision-review-{review.id}-g{generation}-recording-{recording_id}",
+                job_type="plan",
+                status="queued",
+                sort_order=sort_order,
+                priority=20,
+                max_attempts=3,
+                payload_json={
+                    "vision_review_id": review.id,
+                    "recording_id": recording_id,
+                    "instructions": review.instructions,
+                    "analysis_generation": generation,
+                },
+            )
+        )
+    return len(attached_ids)
+
+
+def enqueue_review_ai_analysis(db: Session, review_id: int) -> VisionReview:
+    """Queue or resume local AI analysis for a review, idempotently while jobs are active."""
+    review = _get_review_for_write(db, review_id)
+    _enqueue_review_ai_jobs(db, review)
+    commit_or_conflict(db, f"Failed to queue AI analysis for Review {review_id}.")
+    return get_review(db, review_id)
 
 
 def list_reviews(
@@ -550,6 +619,9 @@ def update_review(
                 "new_lifecycle_status": review.lifecycle_status,
             },
         )
+
+    if review.ai_review_enabled and not previous_ai_enabled:
+        _enqueue_review_ai_jobs(db, review)
 
     commit_or_conflict(db, "Failed to update review due to a constraint violation.")
     return get_review(db, review.id)
@@ -981,8 +1053,12 @@ def add_ai_proposed_edits_batch(
                 review.lifecycle_status = "manual_review"
                 next_lc = "manual_review"
 
-        review.ai_analysis_status = "completed"
-        review.ai_analysis_error = None
+        # Standalone Vision Review jobs aggregate their status in the worker after
+        # every recording-specific job finishes. Legacy Production-backed plan jobs
+        # retain their existing single-job completion behaviour.
+        if production_id is not None:
+            review.ai_analysis_status = "completed"
+            review.ai_analysis_error = None
 
         note = summary_note or (
             f"Added {len(inserted)} AI-proposed edit(s) pending human approval."
