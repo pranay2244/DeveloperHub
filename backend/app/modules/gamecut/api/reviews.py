@@ -44,6 +44,7 @@ def create_review(
 )
 def list_reviews(
     lifecycle_status: ReviewLifecycleStatus | None = Query(default=None),
+    completed_only: bool = Query(default=False),
     ai_analysis_status: ReviewAiAnalysisStatus | None = Query(default=None),
     project_id: int | None = Query(default=None, ge=1),
     search: str | None = Query(default=None),
@@ -54,6 +55,7 @@ def list_reviews(
     items, total = review_service.list_reviews(
         db,
         lifecycle_status=lifecycle_status,
+        completed_only=completed_only,
         ai_analysis_status=ai_analysis_status,
         project_id=project_id,
         search=search,

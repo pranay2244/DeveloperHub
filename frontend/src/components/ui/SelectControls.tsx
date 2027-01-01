@@ -356,7 +356,7 @@ export function SearchableSelect({
   const activeOptionId =
     open && activeIndex >= 0 ? `${listboxId}-opt-${activeIndex}` : undefined
 
-  const showClearButton = allowClear && Boolean(selected) && !disabled
+  const showClearButton = allowClear && Boolean(selected && selected.value !== '') && !disabled
   const resolvedEmptyMessage =
     options.length === 0 && !query.trim() ? (noOptionsMessage ?? emptyMessage) : emptyMessage
 

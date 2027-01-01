@@ -63,17 +63,17 @@ jobs:
           alembic upgrade head
           CURRENT="$(alembic current)"
           echo "$CURRENT"
-          echo "$CURRENT" | grep -q "0013_project_completed_at_and_on_hold"
+          echo "$CURRENT" | grep -q "0015_recording_source_referencing_and_fingerprint"
 
           alembic downgrade -1
           PREVIOUS="$(alembic current)"
           echo "$PREVIOUS"
-          echo "$PREVIOUS" | grep -q "0012_game_catalogue_images"
+          echo "$PREVIOUS" | grep -q "0014_recording_workflow_status_and_completed_at"
 
           alembic upgrade head
           REAPPLIED="$(alembic current)"
           echo "$REAPPLIED"
-          echo "$REAPPLIED" | grep -q "0013_project_completed_at_and_on_hold"
+          echo "$REAPPLIED" | grep -q "0015_recording_source_referencing_and_fingerprint"
 
           python -c '
           import os, sqlite3, sys

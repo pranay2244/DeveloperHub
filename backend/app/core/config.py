@@ -52,6 +52,12 @@ class Settings(BaseSettings):
     # Optional persistent directory for managed game cover images.
     # Leave blank to default dynamically to <primary_media_root>/game_images (backend/data/media/game_images).
     game_images_storage_dir: str = ""
+    # Dedicated workspace for on-demand editing staging (never populated during recording registration).
+    # Leave blank to default dynamically to backend/data/editing_workspace.
+    editing_workspace_dir: str = ""
+    # Dedicated cache for lazily generated recording preview thumbnails.
+    # Never shares storage with game_images, media, or editing_workspace.
+    thumbnails_cache_dir: str = ""
     # Optimised catalogue rendition maximum width/height in pixels (aspect ratio preserved).
     game_image_max_dimension: int = Field(default=800, ge=64, le=4096)
     # WebP encoding quality for optimised game images.
@@ -240,6 +246,22 @@ class Settings(BaseSettings):
         roots = self.effective_vision_review_media_roots
         primary_root = roots[0] if roots else (BACKEND_DIR / "data" / "media").resolve()
         return (primary_root / "game_images").resolve(strict=False)
+
+    @property
+    def effective_editing_workspace_dir(self) -> Path:
+        raw = self.editing_workspace_dir.strip()
+        path = Path(raw) if raw else BACKEND_DIR / "data" / "editing_workspace"
+        if not path.is_absolute():
+            path = BACKEND_DIR / path
+        return path.resolve(strict=False)
+
+    @property
+    def effective_thumbnails_cache_dir(self) -> Path:
+        raw = self.thumbnails_cache_dir.strip()
+        path = Path(raw) if raw else BACKEND_DIR / "data" / "thumbnails"
+        if not path.is_absolute():
+            path = BACKEND_DIR / path
+        return path.resolve(strict=False)
 
     @property
     def youtube_credentials_configured(self) -> bool:

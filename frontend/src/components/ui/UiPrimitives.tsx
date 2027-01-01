@@ -88,14 +88,28 @@ export function EmptyState({
 export function Modal({
   title,
   subtitle,
+  size = 'md',
+  className,
+  footer,
   onClose,
   children,
 }: {
   title: string
   subtitle?: string
+  size?: 'md' | 'lg'
+  className?: string
+  footer?: ReactNode
   onClose: () => void
   children: ReactNode
 }) {
+  const surfaceClasses = [
+    'modal-surface',
+    size === 'lg' ? 'modal-surface-lg' : '',
+    className ?? '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+
   return (
     <div
       className="modal-backdrop"
@@ -106,7 +120,7 @@ export function Modal({
         if (event.target === event.currentTarget) onClose()
       }}
     >
-      <div className="modal-surface">
+      <div className={surfaceClasses}>
         <header className="modal-header">
           <div>
             <h2>{title}</h2>
@@ -117,6 +131,7 @@ export function Modal({
           </button>
         </header>
         <div className="modal-body">{children}</div>
+        {footer ? <footer className="modal-footer">{footer}</footer> : null}
       </div>
     </div>
   )

@@ -88,6 +88,7 @@ export function VisionReviewWorkspace({
   isMockMode,
   onAddDeliverable,
   onSelectTarget,
+  onRecordingsChanged,
 }: {
   selectedReviewId?: string
   selectedCandidateId?: string
@@ -102,6 +103,7 @@ export function VisionReviewWorkspace({
   onAddDeliverable: (projectId: string, input: CreateDeliverableInput) => Promise<void>
   onToggleDeliverableDone: (projectId: string, deliverable: ReviewDeliverable) => Promise<void>
   onPrepareUpload: (project: ReviewProject, deliverable: ReviewDeliverable) => void
+  onRecordingsChanged?: () => void
   onSelectTarget: (target: {
     reviewId?: string
     candidateId?: string
@@ -916,6 +918,7 @@ export function VisionReviewWorkspace({
             .listReviews({ limit: 200 })
             .then((resp) => setReviews(resp.items))
             .catch(() => {})
+          onRecordingsChanged?.()
         }}
       />
     )

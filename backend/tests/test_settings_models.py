@@ -46,7 +46,7 @@ from app.modules.shared.settings.vault.types import (
 from tests.conftest import make_alembic_config
 
 PREVIOUS_MIGRATION_HEAD = "0010_youtube_video_analytics"
-CURRENT_MIGRATION_HEAD = "0013_project_completed_at_and_on_hold"
+CURRENT_MIGRATION_HEAD = "0015_recording_source_referencing_and_fingerprint"
 
 EXPECTED_SETTINGS_TABLES: set[str] = {
     "settings_app_settings",

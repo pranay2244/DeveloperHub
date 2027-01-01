@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.modules.gamecut.models import Recording, StorageVolume, VisionReviewCandidate
+from app.modules.gamecut.services import volume_discovery_service
 from app.modules.gamecut.services.exceptions import (
     NotFoundError,
     RangeNotSatisfiableError,
@@ -72,24 +73,29 @@ def _resolve_against_approved_roots(
                 f"Storage volume '{preferred_volume.name}' is marked offline."
             )
         volume_root = Path(preferred_volume.mount_path).resolve()
-        if not _is_within_any_root(volume_root, approved_roots) and volume_root not in [
-            r.resolve() for r in approved_roots
-        ]:
+        is_approved_root = (
+            _is_within_any_root(volume_root, approved_roots)
+            or volume_root in [r.resolve() for r in approved_roots]
+            or volume_discovery_service.is_eligible_external_mount_path(volume_root)
+        )
+        if not is_approved_root:
             raise ValidationError(
                 f"Storage volume '{preferred_volume.name}' is outside approved media roots."
             )
-        try:
-            if not volume_root.exists() or not volume_root.is_dir():
-                raise VolumeUnavailableError(
-                    f"Storage volume '{preferred_volume.name}' mount path is inaccessible."
-                )
-        except OSError as exc:
+        probe = volume_discovery_service.probe_volume_access(volume_root)
+        if probe.access_mode == "permission_denied":
+            guidance = probe.permission_guidance or volume_discovery_service.build_macos_permission_guidance()
             raise VolumeUnavailableError(
-                f"Storage volume '{preferred_volume.name}' is currently inaccessible."
-            ) from exc
+                f"Permission denied accessing '{preferred_volume.name}'. {guidance}"
+            )
+        if probe.access_mode == "unavailable":
+            raise VolumeUnavailableError(
+                probe.unavailable_reason
+                or f"Storage volume '{preferred_volume.name}' is disconnected or inaccessible."
+            )
 
         resolved = (volume_root / safe_rel).resolve(strict=False)
-        if not resolved.is_relative_to(volume_root) or not _is_within_any_root(resolved, approved_roots):
+        if not resolved.is_relative_to(volume_root) or resolved == volume_root:
             raise ValidationError("Resolved media path escapes approved media roots.")
         if not resolved.exists() or not resolved.is_file():
             raise NotFoundError("Media file not found on storage volume.")
@@ -138,9 +144,49 @@ def resolve_recording_media(
     if recording is None or recording.is_deleted:
         raise NotFoundError(f"Recording {recording_id} not found.")
     volume = db.get(StorageVolume, recording.storage_volume_id) if recording.storage_volume_id else None
+    approved_roots = settings.effective_vision_review_media_roots
+    if recording.source_path:
+        if volume is not None:
+            if not volume.is_online:
+                raise VolumeUnavailableError(f"Storage volume '{volume.name}' is marked offline.")
+            volume_root = Path(volume.mount_path).resolve()
+            is_approved_root = (
+                _is_within_any_root(volume_root, approved_roots)
+                or volume_root in [r.resolve() for r in approved_roots]
+                or volume_discovery_service.is_eligible_external_mount_path(volume_root)
+            )
+            if not is_approved_root:
+                raise ValidationError(
+                    f"Storage volume '{volume.name}' is outside approved media roots."
+                )
+            probe = volume_discovery_service.probe_volume_access(volume_root)
+            if probe.access_mode == "permission_denied":
+                guidance = (
+                    probe.permission_guidance
+                    or volume_discovery_service.build_macos_permission_guidance()
+                )
+                raise VolumeUnavailableError(
+                    f"Permission denied accessing '{volume.name}'. {guidance}"
+                )
+            if probe.access_mode == "unavailable":
+                raise VolumeUnavailableError(
+                    probe.unavailable_reason
+                    or f"Storage volume '{volume.name}' is disconnected or inaccessible."
+                )
+            resolved_src = Path(recording.source_path).resolve(strict=False)
+            if not resolved_src.is_relative_to(volume_root) or resolved_src == volume_root:
+                raise ValidationError("Recording source_path escapes its registered storage volume.")
+            if not resolved_src.exists() or not resolved_src.is_file():
+                raise NotFoundError("Media file not found at its registered source path.")
+            return _build_media_info(resolved_src)
+        resolved_src = Path(recording.source_path).resolve(strict=False)
+        if not _is_within_any_root(resolved_src, approved_roots):
+            raise ValidationError("Recording source_path is outside approved media roots.")
+        if resolved_src.exists() and resolved_src.is_file():
+            return _build_media_info(resolved_src)
     resolved = _resolve_against_approved_roots(
         recording.relative_path,
-        settings.effective_vision_review_media_roots,
+        approved_roots,
         preferred_volume=volume,
     )
     return _build_media_info(resolved)

@@ -3,11 +3,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.modules.gamecut.models import (
     Deliverable,
+    Game,
     Project,
     ProjectRecording,
     VisionReview,
@@ -96,13 +97,20 @@ def list_projects(
         stmt = stmt.where(Project.status == status)
     if exclude_status:
         stmt = stmt.where(Project.status != exclude_status)
-    if search:
+    if search and search.strip():
         pattern = f"%{escape_like(search.strip())}%"
+        game_match = exists(
+            select(1).where(
+                Game.id == Project.game_id,
+                Game.title.ilike(pattern, escape="\\"),
+            )
+        )
         stmt = stmt.where(
             or_(
                 Project.name.ilike(pattern, escape="\\"),
                 Project.slug.ilike(pattern, escape="\\"),
                 Project.description.ilike(pattern, escape="\\"),
+                game_match,
             )
         )
 

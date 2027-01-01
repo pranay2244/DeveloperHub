@@ -101,12 +101,25 @@ class Recording(TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("storage_volume_id", "relative_path", name="uq_gamecut_recordings_volume_path"),
         CheckConstraint(
-            "availability IN ('available', 'missing', 'offline', 'archived', 'pending_ingest')",
+            "availability IN ('available', 'missing', 'offline', 'disconnected', "
+            "'changed', 'unverified', 'archived', 'pending_ingest')",
             name="availability_valid",
         ),
         CheckConstraint(
             "review_status IN ('unreviewed', 'in_review', 'reviewed', 'flagged', 'archived')",
             name="review_status_valid",
+        ),
+        CheckConstraint(
+            "workflow_status IN ('active', 'completed')",
+            name="workflow_status_valid",
+        ),
+        CheckConstraint(
+            "fingerprint_status IN ('pending', 'in_progress', 'ready', 'failed')",
+            name="fingerprint_status_valid",
+        ),
+        CheckConstraint(
+            "fingerprint_progress_pct IS NULL OR (fingerprint_progress_pct >= 0 AND fingerprint_progress_pct <= 100)",
+            name="fingerprint_progress_range",
         ),
         CheckConstraint("file_size_bytes IS NULL OR file_size_bytes >= 0", name="file_size_non_negative"),
         CheckConstraint("duration_seconds IS NULL OR duration_seconds >= 0", name="duration_non_negative"),
@@ -126,11 +139,41 @@ class Recording(TimestampMixin, Base):
     filename: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
     original_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     relative_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    source_path: Mapped[str | None] = mapped_column(String(2048), index=True, nullable=True)
+    volume_identity: Mapped[str | None] = mapped_column(String(255), index=True, nullable=True)
+    file_extension: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    media_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    source_mtime_ns: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    source_modified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    source_device_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_inode: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    fingerprint_status: Mapped[str] = mapped_column(
+        String(32),
+        default="pending",
+        server_default="pending",
+        index=True,
+        nullable=False,
+    )
+    fingerprint_progress_pct: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    fingerprint_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     sha256: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
     file_size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     availability: Mapped[str] = mapped_column(String(32), default="available", index=True, nullable=False)
     review_status: Mapped[str] = mapped_column(String(32), default="unreviewed", index=True, nullable=False)
+    workflow_status: Mapped[str] = mapped_column(
+        String(32),
+        default="active",
+        server_default="active",
+        index=True,
+        nullable=False,
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        index=True,
+        nullable=True,
+    )
     recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ingested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

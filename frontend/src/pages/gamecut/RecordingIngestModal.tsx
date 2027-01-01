@@ -2,44 +2,58 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
+  Film,
   FolderOpen,
-  HardDrive,
-  RefreshCw,
-  Upload,
+  Loader2,
+  Search,
+  ShieldCheck,
   X,
 } from 'lucide-react'
-import { CustomSelect } from '../../components/ui/SelectControls'
+import { SearchableSelect } from '../../components/ui/SelectControls'
+import { buildGameSelectOptions } from '../../components/ui/selectUtils'
 import { Modal } from '../../components/ui/UiPrimitives'
 import { ApiError } from '../../services/apiClient'
-import {
-  ALLOWED_VIDEO_EXTENSIONS,
-  VIDEO_ACCEPT_ATTRIBUTE,
-  formatFileSizeBytes,
-  validateVideoFile,
-} from '../../services/gameCutAdapter'
+import { chunkItems, formatFileSizeBytes } from '../../services/gameCutAdapter'
 import { gameCutApi } from '../../services/gameCutApi'
 import type {
   BackendGame,
-  BackendStorageVolume,
-  Recording,
-  RecordingImportResponse,
-  StorageMediaFile,
-  UploadProgressInfo,
+  NativePickerCapabilities,
+  RecordingFingerprintStatusResponse,
+  RecordingRegisterItemResult,
+  ScanFolderResponse,
+  ScannedVideoItem,
 } from '../../types/domain'
 
-export type RecordingIngestTab = 'upload' | 'import'
+export type RecordingIngestSource = 'device' | 'storage'
+
+/** @deprecated Kept only for legacy prop callers. */
+export type RecordingIngestTab = 'upload' | 'import' | RecordingIngestSource
 
 interface RecordingIngestModalProps {
-  initialTab: RecordingIngestTab
+  initialSource?: RecordingIngestSource
+  initialTab?: RecordingIngestTab
   games: BackendGame[]
-  onSuccess: () => Promise<void> | void
+  onSuccess: (pendingFingerprintIds?: number[]) => Promise<void> | void
   onClose: () => void
 }
+
+interface BatchRegisterSummary {
+  total: number
+  processed: number
+  registered_count: number
+  updated_count: number
+  skipped_count: number
+  error_count: number
+  fingerprints_queued: number
+  results: RecordingRegisterItemResult[]
+}
+
+const REGISTER_CHUNK_SIZE = 200
+const FINGERPRINT_POLL_INTERVAL_MS = 1200
 
 function formatErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 409) return `Duplicate recording: ${err.message}`
-    if (err.status === 413) return `File too large: ${err.message}`
     if (err.status === 415) return `Unsupported format: ${err.message}`
     return err.message
   }
@@ -47,645 +61,835 @@ function formatErrorMessage(err: unknown): string {
   return String(err)
 }
 
+function formatDurationCompact(seconds?: number | null): string | null {
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return null
+  const total = Math.round(seconds)
+  const hrs = Math.floor(total / 3600)
+  const mins = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+  if (hrs > 0) return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+  return `${mins}:${String(secs).padStart(2, '0')}`
+}
+
+function VideoIconPlaceholder() {
+  return (
+    <div
+      className="ingest-video-thumb ingest-video-thumb-fallback"
+      aria-hidden="true"
+      style={{
+        width: 40,
+        height: 28,
+        borderRadius: 6,
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: 'rgba(255,255,255,0.06)',
+        color: 'var(--text-muted)',
+        flexShrink: 0,
+      }}
+    >
+      <Film size={15} />
+    </div>
+  )
+}
+
 export function RecordingIngestModal({
-  initialTab,
   games,
   onSuccess,
   onClose,
 }: RecordingIngestModalProps) {
-  const [activeTab, setActiveTab] = useState<RecordingIngestTab>(initialTab)
-  const [volumes, setVolumes] = useState<BackendStorageVolume[]>([])
-  const [volumesLoaded, setVolumesLoaded] = useState(false)
-  const [volumesError, setVolumesError] = useState('')
-  const [selectedVolumeId, setSelectedVolumeId] = useState<string>('')
   const [selectedGameId, setSelectedGameId] = useState<string>('')
   const [notes, setNotes] = useState('')
-  const [probeMetadata, setProbeMetadata] = useState(true)
+  const [searchQuery, setSearchQuery] = useState('')
 
-  // Upload state
-  const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const uploadAbortRef = useRef<AbortController | null>(null)
-  const [selectedFile, setSelectedFile] = useState<File | null>(null)
-  const [dragActive, setDragActive] = useState(false)
-  const [uploadSubdir, setUploadSubdir] = useState('')
-  const [uploading, setUploading] = useState(false)
-  const [uploadProgress, setUploadProgress] = useState<UploadProgressInfo | null>(null)
-  const [uploadError, setUploadError] = useState('')
-  const [uploadedRecording, setUploadedRecording] = useState<Recording | null>(null)
+  // Native picker capabilities & state
+  const [pickerCaps, setPickerCaps] = useState<NativePickerCapabilities | null>(null)
+  const [pickingFolder, setPickingFolder] = useState(false)
+  const [scanningFolder, setScanningFolder] = useState(false)
+  const [approvingFolder, setApprovingFolder] = useState(false)
+  const [pickerNotice, setPickerNotice] = useState<{
+    tone: 'info' | 'warning' | 'error'
+    text: string
+  } | null>(null)
 
-  // Import state
-  const [importSubpath, setImportSubpath] = useState('')
-  const [storageFiles, setStorageFiles] = useState<StorageMediaFile[]>([])
-  const [storageVolumeName, setStorageVolumeName] = useState('Default media storage')
-  const [storageTruncated, setStorageTruncated] = useState(false)
-  const [loadingFiles, setLoadingFiles] = useState(false)
-  const [filesError, setFilesError] = useState('')
+  // Scanned folder results & checkbox selection
+  const [scanResult, setScanResult] = useState<ScanFolderResponse | null>(null)
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set())
-  const [importing, setImporting] = useState(false)
-  const [importError, setImportError] = useState('')
-  const [importResult, setImportResult] = useState<RecordingImportResponse | null>(null)
+
+  // Registration & background SHA-256 fingerprint tracking
+  const [registering, setRegistering] = useState(false)
+  const [registerError, setRegisterError] = useState('')
+  const [registerSummary, setRegisterSummary] = useState<BatchRegisterSummary | null>(null)
+  const [fingerprintStatuses, setFingerprintStatuses] = useState<
+    Map<number, RecordingFingerprintStatusResponse>
+  >(() => new Map())
+  const pollTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     let active = true
     gameCutApi
-      .listAllStorageVolumes()
-      .then((items) => {
-        if (!active) return
-        setVolumes(items)
-        const defaultOnline = items.find((vol) => vol.is_default && vol.is_online)
-        if (defaultOnline) {
-          setSelectedVolumeId(String(defaultOnline.id))
-        }
+      .getPickerCapabilities()
+      .then((caps) => {
+        if (active) setPickerCaps(caps)
       })
-      .catch((err) => {
-        if (!active) return
-        setVolumesError(formatErrorMessage(err))
-      })
-      .finally(() => {
-        if (active) setVolumesLoaded(true)
+      .catch(() => {
+        if (active) setPickerCaps(null)
       })
     return () => {
       active = false
-      uploadAbortRef.current?.abort()
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current)
+        pollTimerRef.current = null
+      }
     }
   }, [])
 
-  const parsedVolumeId = selectedVolumeId ? Number(selectedVolumeId) : null
-  const parsedGameId = selectedGameId ? Number(selectedGameId) : null
-
-  const onlineVolumeOptions = useMemo(() => {
-    const base = [{ value: '', label: 'Default media storage' }]
-    for (const vol of volumes) {
-      base.push({
-        value: String(vol.id),
-        label: vol.is_online ? vol.name : `${vol.name} (offline)`,
-      })
-    }
-    return base
-  }, [volumes])
-
-  const gameOptions = useMemo(
-    () => [
-      { value: '', label: 'Unassigned' },
-      ...games.map((game) => ({ value: String(game.id), label: game.title })),
-    ],
-    [games],
-  )
-
-  const loadStorageFiles = useCallback(async () => {
-    setLoadingFiles(true)
-    setFilesError('')
-    try {
-      const response = await gameCutApi.listStorageFiles({
-        storageVolumeId: parsedVolumeId,
-        subpath: importSubpath.trim() || undefined,
-      })
-      setStorageFiles(response.items)
-      setStorageVolumeName(response.volume_name)
-      setStorageTruncated(response.truncated)
-      setSelectedPaths((prev) => {
-        const next = new Set<string>()
-        for (const item of response.items) {
-          if (!item.already_imported && prev.has(item.relative_path)) {
-            next.add(item.relative_path)
+  const pollPendingFingerprints = useCallback(async (ids: number[]) => {
+    if (!ids.length) return
+    const nextPending: number[] = []
+    const updates = new Map<number, RecordingFingerprintStatusResponse>()
+    await Promise.all(
+      ids.map(async (id) => {
+        try {
+          const status = await gameCutApi.getRecordingFingerprintStatus(id)
+          updates.set(id, status)
+          if (status.fingerprint_status === 'pending' || status.fingerprint_status === 'in_progress') {
+            nextPending.push(id)
           }
+        } catch {
+          // Stop polling failing rows.
         }
-        return next
+      }),
+    )
+    if (updates.size > 0) {
+      setFingerprintStatuses((prev) => {
+        const merged = new Map(prev)
+        updates.forEach((value, key) => merged.set(key, value))
+        return merged
       })
-    } catch (err) {
-      setStorageFiles([])
-      setStorageTruncated(false)
-      setFilesError(formatErrorMessage(err))
-    } finally {
-      setLoadingFiles(false)
     }
-  }, [parsedVolumeId, importSubpath])
-
-  useEffect(() => {
-    if (activeTab === 'import' && volumesLoaded) {
-      void loadStorageFiles()
+    if (nextPending.length > 0) {
+      pollTimerRef.current = window.setTimeout(() => {
+        void pollPendingFingerprints(nextPending)
+      }, FINGERPRINT_POLL_INTERVAL_MS)
+    } else {
+      pollTimerRef.current = null
     }
-  }, [activeTab, volumesLoaded, loadStorageFiles])
+  }, [])
 
-  const unimportedFiles = useMemo(
-    () => storageFiles.filter((file) => !file.already_imported),
-    [storageFiles],
-  )
-
-  const handleChooseFile = (file: File | null) => {
-    setUploadedRecording(null)
-    setUploadProgress(null)
-    if (!file) {
-      setSelectedFile(null)
-      setUploadError('')
-      return
-    }
-    const validationError = validateVideoFile(file)
-    if (validationError) {
-      setSelectedFile(null)
-      setUploadError(validationError)
-      return
-    }
-    setUploadError('')
-    setSelectedFile(file)
-  }
-
-  const handleStartUpload = async () => {
-    if (!selectedFile || uploading) return
-    const validationError = validateVideoFile(selectedFile)
-    if (validationError) {
-      setUploadError(validationError)
-      return
-    }
-
-    const controller = new AbortController()
-    uploadAbortRef.current = controller
-    setUploading(true)
-    setUploadError('')
-    setUploadedRecording(null)
-    setUploadProgress({ loaded: 0, total: selectedFile.size, percent: 0 })
-
+  const runScan = useCallback(async (folderPath: string) => {
+    setScanningFolder(true)
+    setPickerNotice(null)
+    setRegisterError('')
     try {
-      const created = await gameCutApi.uploadRecording({
-        file: selectedFile,
-        storage_volume_id: parsedVolumeId,
-        game_id: parsedGameId,
-        subdir: uploadSubdir.trim() || null,
-        notes: notes.trim() || null,
-        probe_metadata: probeMetadata,
-        signal: controller.signal,
-        onProgress: (info) => setUploadProgress(info),
+      const result = await gameCutApi.scanSourceFolder({
+        folder_path: folderPath,
+        recursive: true,
+        probe_metadata: false,
       })
-      setUploadedRecording(created)
-      setSelectedFile(null)
-      if (fileInputRef.current) fileInputRef.current.value = ''
-      await onSuccess()
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        setUploadError('Upload cancelled before completion. No recording was created.')
+      setScanResult(result)
+      if (result.status === 'permission_denied') {
+        setPickerNotice({
+          tone: 'error',
+          text:
+            result.permission_guidance ||
+            result.approval_reason ||
+            'Permission denied accessing this folder.',
+        })
+        setSelectedPaths(new Set())
+      } else if (result.status === 'unavailable') {
+        setPickerNotice({
+          tone: 'error',
+          text: result.approval_reason || 'Selected folder is unavailable or cannot be read.',
+        })
+        setSelectedPaths(new Set())
+      } else if (result.status === 'ok') {
+        // Default-select eligible new videos so the common case is one click to register.
+        const defaults = new Set(
+          result.items.filter((item) => !item.already_registered).map((item) => item.relative_path),
+        )
+        setSelectedPaths(defaults)
       } else {
-        setUploadError(formatErrorMessage(err))
+        setSelectedPaths(new Set())
       }
-      setUploadProgress(null)
+    } catch (err) {
+      setPickerNotice({ tone: 'error', text: formatErrorMessage(err) })
+      setScanResult(null)
+      setSelectedPaths(new Set())
     } finally {
-      uploadAbortRef.current = null
-      setUploading(false)
+      setScanningFolder(false)
+    }
+  }, [])
+
+  const handleChooseFolder = async () => {
+    setPickingFolder(true)
+    setPickerNotice(null)
+    setRegisterError('')
+    setRegisterSummary(null)
+    try {
+      const result = await gameCutApi.pickFolderNative(
+        'Select a folder containing game recordings',
+      )
+      if (result.status === 'cancelled') {
+        setPickerNotice({ tone: 'info', text: 'Folder selection cancelled.' })
+        return
+      }
+      if (result.status === 'permission_denied') {
+        setPickerNotice({
+          tone: 'error',
+          text:
+            result.reason ||
+            'Permission denied when opening the native folder picker. Check OS privacy settings.',
+        })
+        return
+      }
+      if (result.status === 'unavailable' || !result.selected_path) {
+        setPickerNotice({
+          tone: 'warning',
+          text:
+            result.reason ||
+            'Native folder selection requires StudioDeck running locally on a macOS or Windows desktop.',
+        })
+        return
+      }
+      await runScan(result.selected_path)
+    } catch (err) {
+      setPickerNotice({ tone: 'error', text: formatErrorMessage(err) })
+    } finally {
+      setPickingFolder(false)
     }
   }
 
-  const handleCancelUpload = () => {
-    uploadAbortRef.current?.abort()
+  const handleApproveFolder = async () => {
+    if (!scanResult?.folder_path) return
+    setApprovingFolder(true)
+    setPickerNotice(null)
+    try {
+      await gameCutApi.approveSourceFolder({
+        folder_path: scanResult.folder_path,
+        name: scanResult.folder_name,
+      })
+      await runScan(scanResult.folder_path)
+    } catch (err) {
+      setPickerNotice({ tone: 'error', text: formatErrorMessage(err) })
+    } finally {
+      setApprovingFolder(false)
+    }
   }
 
-  const toggleFileSelection = (relativePath: string) => {
+  const gameOptions = useMemo(() => buildGameSelectOptions(games), [games])
+
+  const discoveredItems: ScannedVideoItem[] = scanResult?.items ?? []
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return discoveredItems
+    return discoveredItems.filter(
+      (item) =>
+        item.filename.toLowerCase().includes(q) ||
+        item.relative_folder.toLowerCase().includes(q),
+    )
+  }, [discoveredItems, searchQuery])
+
+  const selectedCount = selectedPaths.size
+  const busy = pickingFolder || scanningFolder || approvingFolder || registering
+
+  const togglePath = (relPath: string) => {
     setSelectedPaths((prev) => {
       const next = new Set(prev)
-      if (next.has(relativePath)) {
-        next.delete(relativePath)
-      } else {
-        next.add(relativePath)
+      if (next.has(relPath)) next.delete(relPath)
+      else next.add(relPath)
+      return next
+    })
+  }
+
+  const handleSelectAllFiltered = () => {
+    setSelectedPaths((prev) => {
+      const next = new Set(prev)
+      for (const item of filteredItems) {
+        next.add(item.relative_path)
       }
       return next
     })
   }
 
-  const handleSelectAllUnimported = () => {
-    setSelectedPaths(new Set(unimportedFiles.map((item) => item.relative_path)))
+  const handleDeselectAllFiltered = () => {
+    setSelectedPaths((prev) => {
+      const next = new Set(prev)
+      for (const item of filteredItems) {
+        next.delete(item.relative_path)
+      }
+      return next
+    })
   }
 
   const handleClearSelection = () => {
     setSelectedPaths(new Set())
   }
 
-  const handleImportSelected = async () => {
+  const handleSubmit = async () => {
+    if (!scanResult || scanResult.status !== 'ok' || selectedPaths.size === 0) return
+    setRegistering(true)
+    setRegisterError('')
     const paths = Array.from(selectedPaths)
-    if (!paths.length || importing) return
-    setImporting(true)
-    setImportError('')
-    setImportResult(null)
+    const chunks = chunkItems(paths, REGISTER_CHUNK_SIZE)
+    const parsedGameId = selectedGameId ? Number(selectedGameId) : null
+    const summary: BatchRegisterSummary = {
+      total: paths.length,
+      processed: 0,
+      registered_count: 0,
+      updated_count: 0,
+      skipped_count: 0,
+      error_count: 0,
+      fingerprints_queued: 0,
+      results: [],
+    }
+    const pendingFingerprintIds: number[] = []
     try {
-      const result = await gameCutApi.importRecordings({
-        storage_volume_id: parsedVolumeId,
-        game_id: parsedGameId,
-        relative_paths: paths,
-        notes: notes.trim() || null,
-        probe_metadata: probeMetadata,
-      })
-      setImportResult(result)
-      setSelectedPaths(new Set())
-      await loadStorageFiles()
-      if (result.imported_count > 0) {
-        await onSuccess()
+      for (const batch of chunks) {
+        const resp = await gameCutApi.registerRecordings({
+          storage_volume_id: scanResult.storage_volume_id ?? null,
+          relative_paths: batch,
+          folder_subpath: null,
+          recursive: true,
+          game_id: Number.isFinite(parsedGameId) ? parsedGameId : null,
+          notes: notes.trim() || null,
+          probe_metadata: false,
+          wait_for_fingerprint: false,
+        })
+        summary.processed += batch.length
+        summary.registered_count += resp.registered_count
+        summary.updated_count += resp.updated_count ?? 0
+        summary.skipped_count += resp.skipped_count
+        summary.error_count += resp.error_count
+        summary.fingerprints_queued += resp.fingerprints_queued
+        summary.results.push(...resp.results)
+        for (const item of resp.results) {
+          if (
+            (item.status === 'registered' || item.status === 'updated') &&
+            item.recording_id &&
+            (item.recording?.fingerprint_status === 'pending' ||
+              item.recording?.fingerprint_status === 'in_progress')
+          ) {
+            pendingFingerprintIds.push(item.recording_id)
+          }
+        }
+        setRegisterSummary({ ...summary, results: [...summary.results] })
+      }
+      await onSuccess(pendingFingerprintIds)
+      if (summary.error_count === 0) {
+        onClose()
+      } else if (pendingFingerprintIds.length > 0) {
+        void pollPendingFingerprints(pendingFingerprintIds)
       }
     } catch (err) {
-      setImportError(formatErrorMessage(err))
+      setRegisterError(formatErrorMessage(err))
     } finally {
-      setImporting(false)
+      setRegistering(false)
     }
-  }
-
-  const handleSafeClose = () => {
-    if (uploading) {
-      uploadAbortRef.current?.abort()
-    }
-    onClose()
   }
 
   return (
     <Modal
-      title={activeTab === 'upload' ? 'Upload recording' : 'Import recordings from storage'}
-      subtitle="GameCut media ingest · files are stored in configured media storage"
-      onClose={handleSafeClose}
+      title="Add Videos"
+      subtitle="Select a folder. GameCut will find videos recursively and register their original locations without copying them."
+      onClose={onClose}
+      className="ingest-modal"
     >
-      <div className="gc-modal-stack">
-        <div className="segmented" role="tablist" aria-label="Recording ingest mode">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'upload'}
-            className={`segmented-btn${activeTab === 'upload' ? ' active' : ''}`}
-            disabled={uploading || importing}
-            onClick={() => setActiveTab('upload')}
-          >
-            <Upload size={13} /> Upload video
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'import'}
-            className={`segmented-btn${activeTab === 'import' ? ' active' : ''}`}
-            disabled={uploading || importing}
-            onClick={() => setActiveTab('import')}
-          >
-            <FolderOpen size={13} /> Import from storage
-          </button>
-        </div>
-
-        {volumesError ? (
-          <div className="inline-notice notice-error" role="alert">
-            <AlertCircle size={14} />
-            <span>Could not load storage volumes: {volumesError}</span>
-          </div>
-        ) : null}
-
-        <div className="form-grid">
-          <label className="form-field">
-            <span>Storage volume</span>
-            <CustomSelect
-              value={selectedVolumeId}
-              options={onlineVolumeOptions}
-              disabled={uploading || importing}
-              onChange={(value) => {
-                setSelectedVolumeId(value)
-                setImportResult(null)
-              }}
-            />
-          </label>
-          <label className="form-field">
-            <span>Game (optional)</span>
-            <CustomSelect
-              value={selectedGameId}
-              options={gameOptions}
-              disabled={uploading || importing}
-              onChange={setSelectedGameId}
-            />
-          </label>
-        </div>
-
-        {activeTab === 'upload' ? (
-          <>
-            <div
-              className={`gc-dropzone${dragActive ? ' is-dragging' : ''}${selectedFile ? ' has-file' : ''}`}
-              onDragOver={(e) => {
-                e.preventDefault()
-                if (!uploading) setDragActive(true)
-              }}
-              onDragLeave={() => setDragActive(false)}
-              onDrop={(e) => {
-                e.preventDefault()
-                setDragActive(false)
-                if (uploading) return
-                const dropped = e.dataTransfer.files?.[0] ?? null
-                handleChooseFile(dropped)
-              }}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept={VIDEO_ACCEPT_ATTRIBUTE}
-                disabled={uploading}
-                className="gc-file-input-hidden"
-                aria-label="Choose video file"
-                onChange={(e) => handleChooseFile(e.target.files?.[0] ?? null)}
-              />
-              {selectedFile ? (
-                <div className="gc-dropzone-selected">
-                  <div className="gc-dropzone-file-info">
-                    <strong>{selectedFile.name}</strong>
-                    <span className="vr-note tabular">
-                      {formatFileSizeBytes(selectedFile.size)}
-                      {selectedFile.type ? ` · ${selectedFile.type}` : ''}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    disabled={uploading}
-                    onClick={() => {
-                      handleChooseFile(null)
-                      if (fileInputRef.current) fileInputRef.current.value = ''
-                    }}
-                  >
-                    <X size={13} /> Clear
-                  </button>
-                </div>
-              ) : (
-                <div className="gc-dropzone-empty">
-                  <Upload size={18} />
-                  <span>Drop a video file here or choose from disk</span>
-                  <span className="vr-note">
-                    Supported: {ALLOWED_VIDEO_EXTENSIONS.join(', ')}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    disabled={uploading}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    Select video file
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="form-grid">
-              <label className="form-field">
-                <span>Subfolder (optional)</span>
-                <input
-                  type="text"
-                  placeholder="e.g. captures/2026"
-                  value={uploadSubdir}
-                  disabled={uploading}
-                  onChange={(e) => setUploadSubdir(e.target.value)}
-                />
-              </label>
-              <label className="form-field">
-                <span>Notes (optional)</span>
-                <input
-                  type="text"
-                  placeholder="Session notes or source info"
-                  value={notes}
-                  disabled={uploading}
-                  onChange={(e) => setNotes(e.target.value)}
-                />
-              </label>
-            </div>
-
-            <label className="gc-checkbox-line">
-              <input
-                type="checkbox"
-                checked={probeMetadata}
-                disabled={uploading}
-                onChange={(e) => setProbeMetadata(e.target.checked)}
-              />
-              <span>Inspect video codec, resolution, and duration after upload</span>
-            </label>
-
-            {uploading && uploadProgress ? (
-              <div className="gc-upload-progress" role="status" aria-live="polite">
-                <div className="gc-upload-progress-head">
-                  <span>Uploading {selectedFile?.name ?? 'recording'}...</span>
-                  <span className="tabular">
-                    {uploadProgress.percent}% ({formatFileSizeBytes(uploadProgress.loaded)} /{' '}
-                    {formatFileSizeBytes(uploadProgress.total)})
-                  </span>
+      <div
+        className="ingest-modal-body"
+        style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
+      >
+        {/* Primary native folder picker action */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+            padding: '14px 16px',
+            borderRadius: 10,
+            border: '1px solid var(--border-strong)',
+            background: 'var(--bg-elevated, rgba(255,255,255,0.03))',
+          }}
+        >
+          <div style={{ minWidth: 0, flex: 1 }}>
+            {scanResult ? (
+              <>
+                <div
+                  style={{
+                    fontWeight: 600,
+                    fontSize: 14,
+                    color: 'var(--text)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                  title={scanResult.folder_path}
+                >
+                  {scanResult.folder_name}
                 </div>
                 <div
-                  className="gc-upload-track"
-                  role="progressbar"
-                  aria-valuenow={uploadProgress.percent}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
+                  style={{
+                    fontSize: 12,
+                    color: 'var(--text-muted)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                  title={scanResult.folder_path}
                 >
-                  <div
-                    className="gc-upload-bar"
-                    style={{ width: `${uploadProgress.percent}%` }}
-                  />
+                  {scanResult.friendly_path}
                 </div>
+              </>
+            ) : (
+              <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                {pickerCaps && !pickerCaps.supported
+                  ? pickerCaps.reason ||
+                    'Native folder picker requires a local macOS or Windows desktop backend.'
+                  : 'Choose a folder from this computer, an internal drive, an external drive, or a mounted network share.'}
               </div>
-            ) : null}
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={handleChooseFolder}
+            disabled={busy}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}
+          >
+            {pickingFolder || scanningFolder ? (
+              <Loader2 size={15} className="spin" />
+            ) : (
+              <FolderOpen size={15} />
+            )}
+            {pickingFolder
+              ? 'Opening picker…'
+              : scanningFolder
+                ? 'Scanning…'
+                : scanResult
+                  ? 'Change folder'
+                  : 'Choose folder'}
+          </button>
+        </div>
 
-            {uploadError ? (
-              <div className="inline-notice notice-error" role="alert">
-                <AlertCircle size={14} />
-                <span>{uploadError}</span>
-              </div>
-            ) : null}
+        {/* Notices: cancel, permission denied, unsupported env, errors */}
+        {pickerNotice && (
+          <div
+            role="status"
+            style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: 10,
+              padding: '10px 12px',
+              borderRadius: 8,
+              border:
+                pickerNotice.tone === 'error'
+                  ? '1px solid rgba(239, 68, 68, 0.45)'
+                  : pickerNotice.tone === 'warning'
+                    ? '1px solid rgba(245, 158, 11, 0.45)'
+                    : '1px solid var(--border-strong)',
+              background:
+                pickerNotice.tone === 'error'
+                  ? 'rgba(239, 68, 68, 0.1)'
+                  : pickerNotice.tone === 'warning'
+                    ? 'rgba(245, 158, 11, 0.1)'
+                    : 'rgba(255, 255, 255, 0.04)',
+              color: 'var(--text)',
+              fontSize: 13,
+            }}
+          >
+            <AlertCircle size={16} style={{ marginTop: 2, flexShrink: 0 }} />
+            <span style={{ lineHeight: 1.45 }}>{pickerNotice.text}</span>
+          </div>
+        )}
 
-            {uploadedRecording ? (
-              <div className="inline-notice gc-notice-ok" role="status">
-                <CheckCircle2 size={14} />
-                <span>
-                  Uploaded <strong>{uploadedRecording.filename}</strong> (#
-                  {uploadedRecording.id}) · {formatFileSizeBytes(uploadedRecording.file_size_bytes)}{' '}
-                  · stored at <code>{uploadedRecording.relative_path}</code>.
-                </span>
-              </div>
-            ) : null}
-          </>
-        ) : (
-          <>
-            <div className="gc-storage-toolbar">
-              <input
-                type="text"
-                placeholder="Subfolder filter (optional, e.g. 2026)"
-                value={importSubpath}
-                disabled={importing}
-                onChange={(e) => setImportSubpath(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void loadStorageFiles()
-                }}
-              />
+        {/* Approval prompt when folder is outside registered source locations */}
+        {scanResult?.status === 'needs_approval' && (
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              padding: '14px 16px',
+              borderRadius: 10,
+              border: '1px solid rgba(245, 158, 11, 0.4)',
+              background: 'rgba(245, 158, 11, 0.08)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13 }}>
+              <ShieldCheck size={16} />
+              Approve source folder
+            </div>
+            <div style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.45 }}>
+              {scanResult.approval_reason ||
+                'Approve this folder so GameCut can index videos in place without copying them.'}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
               <button
                 type="button"
-                className="btn btn-secondary btn-sm"
-                disabled={loadingFiles || importing}
-                onClick={() => void loadStorageFiles()}
+                className="btn btn-primary"
+                onClick={handleApproveFolder}
+                disabled={approvingFolder}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}
               >
-                <RefreshCw size={13} /> {loadingFiles ? 'Scanning...' : 'Refresh'}
+                {approvingFolder && <Loader2 size={14} className="spin" />}
+                Approve folder &amp; scan
               </button>
             </div>
+          </div>
+        )}
 
-            <div className="gc-storage-meta-bar">
-              <span className="vr-note">
-                <HardDrive size={12} /> {storageVolumeName} · {storageFiles.length} video{' '}
-                {storageFiles.length === 1 ? 'file' : 'files'}
-                {storageTruncated ? ' (limit reached)' : ''}
-              </span>
-              {unimportedFiles.length > 0 ? (
-                <div className="gc-storage-select-actions">
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    disabled={importing}
-                    onClick={handleSelectAllUnimported}
-                  >
-                    Select unimported ({unimportedFiles.length})
-                  </button>
-                  {selectedPaths.size > 0 ? (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      disabled={importing}
-                      onClick={handleClearSelection}
-                    >
-                      Clear
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
+        {/* Discovered videos summary, toolbar & independently scrolling list */}
+        {scanResult?.status === 'ok' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
+                fontSize: 12,
+                color: 'var(--text-muted)',
+              }}
+            >
+              <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+                <span>
+                  <strong style={{ color: 'var(--text)' }}>{scanResult.total_count}</strong> found
+                </span>
+                <span>
+                  <strong style={{ color: 'var(--text)' }}>{scanResult.new_count}</strong> new
+                </span>
+                <span>
+                  <strong style={{ color: 'var(--text)' }}>{scanResult.registered_count}</strong>{' '}
+                  already registered
+                </span>
+                <span>
+                  <strong style={{ color: 'var(--accent, #60a5fa)' }}>{selectedCount}</strong>{' '}
+                  selected
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  onClick={handleSelectAllFiltered}
+                  disabled={busy || filteredItems.length === 0}
+                >
+                  Select all
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  onClick={handleDeselectAllFiltered}
+                  disabled={busy || filteredItems.length === 0}
+                >
+                  Deselect all
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  onClick={handleClearSelection}
+                  disabled={busy || selectedCount === 0}
+                >
+                  Clear selection
+                </button>
+              </div>
             </div>
 
-            {filesError ? (
-              <div className="inline-notice notice-error" role="alert">
-                <AlertCircle size={14} />
-                <span>{filesError}</span>
+            {discoveredItems.length > 0 && (
+              <div style={{ position: 'relative' }}>
+                <Search
+                  size={14}
+                  style={{
+                    position: 'absolute',
+                    left: 10,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    color: 'var(--text-muted)',
+                    pointerEvents: 'none',
+                  }}
+                />
+                <input
+                  type="text"
+                  className="ingest-dark-input"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filter discovered videos by filename or subfolder…"
+                  aria-label="Filter discovered videos"
+                  style={{ width: '100%', paddingLeft: 32, paddingRight: searchQuery ? 30 : 10 }}
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => setSearchQuery('')}
+                    style={{
+                      position: 'absolute',
+                      right: 8,
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      background: 'transparent',
+                      border: 'none',
+                      color: 'var(--text-muted)',
+                      cursor: 'pointer',
+                      padding: 2,
+                    }}
+                  >
+                    <X size={14} />
+                  </button>
+                )}
               </div>
-            ) : null}
+            )}
 
-            <div className="gc-storage-list" role="region" aria-label="Available storage files">
-              {loadingFiles ? (
-                <p className="vr-note gc-storage-empty">Scanning configured media storage...</p>
-              ) : storageFiles.length === 0 ? (
-                <p className="vr-note gc-storage-empty">
-                  No supported video files were found in this storage directory.
-                </p>
+            <div
+              style={{
+                maxHeight: 280,
+                overflowY: 'auto',
+                border: '1px solid var(--border-strong)',
+                borderRadius: 10,
+                background: 'rgba(0,0,0,0.2)',
+              }}
+            >
+              {filteredItems.length === 0 ? (
+                <div
+                  style={{
+                    padding: 24,
+                    textAlign: 'center',
+                    fontSize: 13,
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  {discoveredItems.length === 0
+                    ? 'No supported video files were found inside this folder.'
+                    : 'No videos match your filter.'}
+                </div>
               ) : (
-                storageFiles.map((file) => {
-                  const checked = selectedPaths.has(file.relative_path)
+                filteredItems.map((item) => {
+                  const checked = selectedPaths.has(item.relative_path)
+                  const durationLabel = formatDurationCompact(item.duration_seconds)
+                  const resLabel =
+                    item.width && item.height ? `${item.width}×${item.height}` : null
                   return (
                     <label
-                      key={file.relative_path}
-                      className={`gc-storage-row${file.already_imported ? ' is-imported' : ''}`}
+                      key={item.relative_path}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 10,
+                        padding: '8px 12px',
+                        borderBottom: '1px solid var(--border, rgba(255,255,255,0.06))',
+                        cursor: busy ? 'not-allowed' : 'pointer',
+                        background: checked ? 'rgba(59, 130, 246, 0.08)' : 'transparent',
+                      }}
                     >
                       <input
                         type="checkbox"
                         checked={checked}
-                        disabled={file.already_imported || importing}
-                        onChange={() => toggleFileSelection(file.relative_path)}
+                        disabled={busy}
+                        onChange={() => togglePath(item.relative_path)}
+                        style={{ flexShrink: 0 }}
                       />
-                      <div className="gc-storage-row-info">
-                        <span className="gc-storage-filename">{file.filename}</span>
-                        <span className="vr-note">{file.relative_path}</span>
+                      <VideoIconPlaceholder />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div
+                          style={{
+                            fontSize: 13,
+                            fontWeight: 500,
+                            color: 'var(--text)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                          title={item.filename}
+                        >
+                          {item.filename}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 11,
+                            color: 'var(--text-muted)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                          title={item.relative_folder || '/'}
+                        >
+                          {item.relative_folder || 'Root folder'}
+                        </div>
                       </div>
-                      <div className="gc-storage-row-meta">
-                        <span className="vr-note tabular">
-                          {formatFileSizeBytes(file.file_size_bytes)}
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'flex-end',
+                          gap: 2,
+                          flexShrink: 0,
+                          fontSize: 11,
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        <span style={{ color: 'var(--text)' }}>
+                          {formatFileSizeBytes(item.file_size_bytes)}
                         </span>
-                        {file.already_imported ? (
-                          <span className="gc-status-tag is-muted">
-                            Imported{file.existing_recording_id ? ` #${file.existing_recording_id}` : ''}
-                          </span>
-                        ) : (
-                          <span className="gc-status-tag is-ready">New</span>
-                        )}
+                        <span>
+                          {[durationLabel, resLabel].filter(Boolean).join(' · ') || item.extension}
+                        </span>
                       </div>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 500,
+                          padding: '2px 8px',
+                          borderRadius: 6,
+                          flexShrink: 0,
+                          background: item.already_registered
+                            ? 'rgba(255,255,255,0.08)'
+                            : 'rgba(34, 197, 94, 0.14)',
+                          color: item.already_registered ? 'var(--text-muted)' : '#86efac',
+                        }}
+                      >
+                        {item.already_registered ? 'Registered · updates' : 'New'}
+                      </span>
                     </label>
                   )
                 })
               )}
             </div>
+            {scanResult.truncated && (
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                Showing the first {scanResult.items.length} discovered videos in this folder.
+              </div>
+            )}
+          </div>
+        )}
 
-            <div className="form-grid">
-              <label className="form-field">
-                <span>Notes (optional)</span>
-                <input
-                  type="text"
-                  placeholder="Batch import notes"
-                  value={notes}
-                  disabled={importing}
-                  onChange={(e) => setNotes(e.target.value)}
-                />
-              </label>
-              <label className="gc-checkbox-line gc-checkbox-align">
-                <input
-                  type="checkbox"
-                  checked={probeMetadata}
-                  disabled={importing}
-                  onChange={(e) => setProbeMetadata(e.target.checked)}
-                />
-                <span>Probe technical metadata</span>
-              </label>
+        {/* Optional Game & Notes metadata */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+            gap: 12,
+          }}
+        >
+          <div className="form-field">
+            <label htmlFor="ingest-game-select">Game (optional)</label>
+            <SearchableSelect
+              id="ingest-game-select"
+              value={selectedGameId}
+              options={gameOptions}
+              onChange={setSelectedGameId}
+              placeholder="Unassigned"
+              disabled={busy}
+            />
+          </div>
+          <div className="form-field">
+            <label htmlFor="ingest-notes-input">Notes (optional)</label>
+            <input
+              id="ingest-notes-input"
+              type="text"
+              className="ingest-dark-input"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Session, patch, or capture notes"
+              disabled={busy}
+              style={{ width: '100%' }}
+            />
+          </div>
+        </div>
+
+        {/* Registration summary & background SHA-256 status */}
+        {registerError && (
+          <div
+            role="alert"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '10px 12px',
+              borderRadius: 8,
+              border: '1px solid rgba(239, 68, 68, 0.45)',
+              background: 'rgba(239, 68, 68, 0.1)',
+              color: 'var(--text)',
+              fontSize: 13,
+            }}
+          >
+            <AlertCircle size={15} />
+            <span>{registerError}</span>
+          </div>
+        )}
+
+        {registerSummary && (
+          <div
+            style={{
+              padding: '10px 12px',
+              borderRadius: 8,
+              border: '1px solid var(--border-strong)',
+              background: 'rgba(255,255,255,0.03)',
+              fontSize: 13,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 500 }}>
+              <CheckCircle2 size={15} style={{ color: '#4ade80' }} />
+              <span>
+                Saved {registerSummary.registered_count + registerSummary.updated_count} of {registerSummary.total}
+                {registerSummary.registered_count > 0
+                  ? ` · ${registerSummary.registered_count} new`
+                  : ''}
+                {registerSummary.updated_count > 0
+                  ? ` · ${registerSummary.updated_count} updated`
+                  : ''}
+                {registerSummary.skipped_count > 0
+                  ? ` · ${registerSummary.skipped_count} skipped`
+                  : ''}
+                {registerSummary.error_count > 0
+                  ? ` · ${registerSummary.error_count} failed`
+                  : ''}
+              </span>
             </div>
-
-            {importError ? (
-              <div className="inline-notice notice-error" role="alert">
-                <AlertCircle size={14} />
-                <span>{importError}</span>
+            {fingerprintStatuses.size > 0 && (
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                Background processing:{' '}
+                {Array.from(fingerprintStatuses.values()).filter((s) => s.fingerprint_status === 'ready').length}{' '}
+                / {fingerprintStatuses.size} verified (metadata, SHA-256 &amp; thumbnails queued in background)
               </div>
-            ) : null}
-
-            {importResult ? (
-              <div
-                className={`inline-notice${importResult.error_count > 0 && importResult.imported_count === 0 ? ' notice-error' : ' gc-notice-ok'}`}
-                role="status"
-              >
-                <div className="gc-import-results">
-                  <strong>
-                    Imported {importResult.imported_count} · Skipped duplicate{' '}
-                    {importResult.skipped_count} · Errors {importResult.error_count}
-                  </strong>
-                  <ul>
-                    {importResult.results.map((item) => (
-                      <li key={`${item.relative_path}:${item.status}`}>
-                        <code>{item.filename}</code> —{' '}
-                        {item.status === 'imported'
-                          ? `Imported as recording #${item.recording_id}`
-                          : item.status === 'skipped_duplicate'
-                            ? `Skipped (${item.reason || 'duplicate'})`
-                            : `Error (${item.reason || 'failed'})`}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              </div>
-            ) : null}
-          </>
+            )}
+          </div>
         )}
-      </div>
 
-      <div className="modal-actions">
-        {uploading ? (
-          <button type="button" className="btn btn-danger" onClick={handleCancelUpload}>
-            Cancel upload
+        {/* Footer */}
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'flex-end',
+            gap: 10,
+            paddingTop: 6,
+            borderTop: '1px solid var(--border, rgba(255,255,255,0.08))',
+          }}
+        >
+          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={registering}>
+            Cancel
           </button>
-        ) : null}
-        <div className="modal-actions-spacer" />
-        <button type="button" className="btn btn-secondary" onClick={handleSafeClose}>
-          Close
-        </button>
-        {activeTab === 'upload' ? (
           <button
             type="button"
             className="btn btn-primary"
-            disabled={!selectedFile || uploading}
-            onClick={() => void handleStartUpload()}
+            onClick={handleSubmit}
+            disabled={busy || scanResult?.status !== 'ok' || selectedCount === 0}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}
           >
-            <Upload size={14} /> {uploading ? 'Uploading...' : 'Upload recording'}
+            {registering && <Loader2 size={14} className="spin" />}
+            {registering
+              ? 'Adding…'
+              : selectedCount > 0
+                ? `Add ${selectedCount} recording${selectedCount === 1 ? '' : 's'}`
+                : 'Add recordings'}
           </button>
-        ) : (
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={selectedPaths.size === 0 || importing}
-            onClick={() => void handleImportSelected()}
-          >
-            <FolderOpen size={14} />{' '}
-            {importing
-              ? 'Importing...'
-              : `Import selected${selectedPaths.size ? ` (${selectedPaths.size})` : ''}`}
-          </button>
-        )}
+        </div>
       </div>
     </Modal>
   )

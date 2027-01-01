@@ -107,7 +107,7 @@ import {
   validateCandidateCreateInput,
   validateCreateReviewInput,
 } from '../src/services/visionReviewAdapter.ts'
-import { formatHashRoute, parseHashRoute } from '../src/utils/routing.ts'
+import { formatRoute, parseRoute } from '../src/utils/routing.ts'
 import { visionReviewApi } from '../src/services/visionReviewApi.ts'
 import { analyticsApi } from '../src/services/analyticsApi.ts'
 import type {
@@ -316,19 +316,32 @@ test('mock API handler serves unified /api/health without legacy module health r
   const health = await invoke(handler, 'GET', '/api/health')
   assert.equal(health.status, 200)
   assert.equal(health.headers['x-developerhub-api-mode'], 'mock')
-  assert.deepEqual(health.body, {
-    status: 'ok',
-    service: 'DeveloperHub API',
-    environment: 'mock',
-    database: {
-      status: 'ok',
-      dialect: 'sqlite',
-      foreign_keys: true,
-      journal_mode: 'wal',
-      busy_timeout_ms: 5000,
+  const healthBody = health.body as Record<string, unknown>
+  assert.deepEqual(
+    {
+      status: healthBody.status,
+      service: healthBody.service,
+      environment: healthBody.environment,
+      database: healthBody.database,
     },
-  })
-  assert.equal('mode' in (health.body as Record<string, unknown>), false)
+    {
+      status: 'ok',
+      service: 'DeveloperHub API',
+      environment: 'mock',
+      database: {
+        status: 'ok',
+        dialect: 'sqlite',
+        foreign_keys: true,
+        journal_mode: 'wal',
+        busy_timeout_ms: 5000,
+      },
+    },
+  )
+  assert.ok(Array.isArray(healthBody.storage))
+  for (const entry of healthBody.storage as Array<Record<string, unknown>>) {
+    assert.equal('mount_path' in entry, false)
+  }
+  assert.equal('mode' in healthBody, false)
 
   const legacyGameCutHealth = await invoke(handler, 'GET', '/api/gamecut/health')
   assert.equal(legacyGameCutHealth.status, 404)
@@ -2830,9 +2843,14 @@ test('mock API supports storage listing, batch import, duplicate skip, and trave
 
   const volumesResp = await invoke(handler, 'GET', '/api/gamecut/storage-volumes')
   assert.equal(volumesResp.status, 200)
-  const volumesBody = volumesResp.body as { items: Array<{ id: number; is_online: boolean }> }
-  assert.equal(volumesBody.items.length, 1)
-  assert.equal(volumesBody.items[0].is_online, true)
+  const volumesBody = volumesResp.body as {
+    items: Array<{ id: number; is_online: boolean; is_default: boolean; access_mode?: string }>
+  }
+  assert.ok(volumesBody.items.length >= 1)
+  const defaultVol = volumesBody.items.find((v) => v.is_default)
+  assert.ok(defaultVol)
+  assert.equal(defaultVol.is_online, true)
+  assert.equal(defaultVol.access_mode, 'read_write')
 
   const filesResp = await invoke(handler, 'GET', '/api/gamecut/recordings/storage-files')
   assert.equal(filesResp.status, 200)
@@ -3689,7 +3707,7 @@ test('visionReviewApi.listRevisions and getRevision target unified endpoints and
 })
 
 test('routing parses and formats Vision Review workspace URLs alongside legacy candidate routes', () => {
-  const reviewRoute = parseHashRoute('#/gamecut/vision-review/reviews/42')
+  const reviewRoute = parseRoute('/gamecut/vision-review/reviews/42')
   assert.deepEqual(reviewRoute, {
     section: 'service',
     service: 'gamecut',
@@ -3699,15 +3717,15 @@ test('routing parses and formats Vision Review workspace URLs alongside legacy c
     projectId: undefined,
     deliverableId: undefined,
   })
-  assert.equal(formatHashRoute(reviewRoute), '#/gamecut/vision-review/reviews/42')
+  assert.equal(formatRoute(reviewRoute), '/gamecut/vision-review/reviews/42')
 
-  const legacyRoute = parseHashRoute('#/gamecut/vision-review/C001')
+  const legacyRoute = parseRoute('/gamecut/vision-review/C001')
   assert.equal(legacyRoute.section, 'service')
   if (legacyRoute.section === 'service' && legacyRoute.service === 'gamecut') {
     assert.equal(legacyRoute.reviewId, undefined)
     assert.equal(legacyRoute.candidateId, 'C001')
   }
-  assert.equal(formatHashRoute(legacyRoute), '#/gamecut/vision-review/C001')
+  assert.equal(formatRoute(legacyRoute), '/gamecut/vision-review/C001')
 })
 
 test('Review adapter validates creation inputs, builds payloads, and computes approval progress', () => {
@@ -5760,23 +5778,23 @@ test('buildOverviewActivity sorts newest-first across all modules and generates 
   )
 
   // Verify deep-link route formatting & parsing round-trip.
-  assert.equal(formatHashRoute(items[0].route), '#/gamecut/vision-review/reviews/7')
+  assert.equal(formatRoute(items[0].route), '/gamecut/vision-review/reviews/7')
   assert.deepEqual(
-    parseHashRoute(formatHashRoute(items[0].route)),
+    parseRoute(formatRoute(items[0].route)),
     { ...items[0].route, candidateId: undefined, deliverableId: undefined, projectId: undefined },
   )
-  assert.equal(formatHashRoute(items[1].route), '#/gamecut/vision-review/boss_kill_01')
+  assert.equal(formatRoute(items[1].route), '/gamecut/vision-review/boss_kill_01')
   assert.deepEqual(
-    parseHashRoute(formatHashRoute(items[1].route)),
+    parseRoute(formatRoute(items[1].route)),
     { ...items[1].route, reviewId: undefined, deliverableId: undefined, projectId: undefined },
   )
-  assert.equal(formatHashRoute(items[2].route), '#/gamecut/projects?project=42')
+  assert.equal(formatRoute(items[2].route), '/gamecut/projects?project=42')
   assert.deepEqual(
-    parseHashRoute(formatHashRoute(items[2].route)),
+    parseRoute(formatRoute(items[2].route)),
     { ...items[2].route, candidateId: undefined, reviewId: undefined, deliverableId: undefined },
   )
-  assert.equal(formatHashRoute(items[3].route), '#/gamecut/recordings')
-  assert.equal(formatHashRoute(items[4].route), '#/codeacademy/content')
+  assert.equal(formatRoute(items[3].route), '/gamecut/recordings')
+  assert.equal(formatRoute(items[4].route), '/codeacademy/content')
 })
 
 test('getLatestTimestamp and formatCalendarScope handle edge cases cleanly', () => {
@@ -5934,18 +5952,18 @@ test('vite config derives allowedHosts strictly from ALLOWED_HOSTS without hardc
   }
 })
 
-test('routing parses and formats #/pipeline and #/pipeline/runs/:runId cleanly', () => {
-  assert.deepEqual(parseHashRoute('#/pipeline'), { section: 'global', page: 'pipeline' })
-  assert.equal(formatHashRoute({ section: 'global', page: 'pipeline' }), '#/pipeline')
+test('routing parses and formats /pipeline and /pipeline/runs/:runId cleanly', () => {
+  assert.deepEqual(parseRoute('/pipeline'), { section: 'global', page: 'pipeline' })
+  assert.equal(formatRoute({ section: 'global', page: 'pipeline' }), '/pipeline')
 
-  assert.deepEqual(parseHashRoute('#/pipeline/runs/42'), {
+  assert.deepEqual(parseRoute('/pipeline/runs/42'), {
     section: 'global',
     page: 'pipeline',
     runId: '42',
   })
   assert.equal(
-    formatHashRoute({ section: 'global', page: 'pipeline', runId: '42' }),
-    '#/pipeline/runs/42',
+    formatRoute({ section: 'global', page: 'pipeline', runId: '42' }),
+    '/pipeline/runs/42',
   )
 })
 

@@ -10,8 +10,19 @@ T = TypeVar("T")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 VolumeType = Literal["local", "external", "nas", "cloud_cache", "archive"]
-RecordingAvailability = Literal["available", "missing", "offline", "archived", "pending_ingest"]
+RecordingAvailability = Literal[
+    "available",
+    "missing",
+    "offline",
+    "disconnected",
+    "changed",
+    "unverified",
+    "archived",
+    "pending_ingest",
+]
+FingerprintStatus = Literal["pending", "in_progress", "ready", "failed"]
 RecordingReviewStatus = Literal["unreviewed", "in_review", "reviewed", "flagged", "archived"]
+RecordingWorkflowStatus = Literal["active", "completed"]
 FileVersionRole = Literal["source", "proxy", "remux", "trimmed", "archive", "backup"]
 ProjectStatus = Literal["draft", "active", "on_hold", "in_review", "completed", "archived"]
 ProjectRecordingRole = Literal["primary", "b_roll", "audio_only", "reference", "supplemental"]

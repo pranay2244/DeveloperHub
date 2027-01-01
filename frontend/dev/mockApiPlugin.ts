@@ -387,11 +387,33 @@ type MockCoreRecording = {
   filename: string
   original_filename: string | null
   relative_path: string
+  source_path?: string | null
+  volume_identity?: string | null
+  file_extension?: string | null
+  media_type?: string | null
   sha256: string | null
   file_size_bytes: number | null
+  source_mtime_ns?: number | null
+  source_modified_at?: string | null
+  source_device_id?: string | null
+  source_inode?: string | null
+  fingerprint_status?: 'pending' | 'in_progress' | 'ready' | 'failed'
+  fingerprint_progress_pct?: number
+  fingerprint_error?: string | null
+  last_verified_at?: string | null
   duration_seconds: number | null
-  availability: 'available' | 'missing' | 'offline' | 'archived' | 'pending_ingest'
+  availability:
+    | 'available'
+    | 'missing'
+    | 'disconnected'
+    | 'changed'
+    | 'unverified'
+    | 'offline'
+    | 'archived'
+    | 'pending_ingest'
   review_status: 'unreviewed' | 'in_review' | 'reviewed' | 'flagged' | 'archived'
+  workflow_status?: 'active' | 'completed'
+  completed_at?: string | null
   recorded_at: string | null
   ingested_at: string | null
   is_deleted: boolean
@@ -534,7 +556,13 @@ type MockStorageVolume = {
   is_online: boolean
   is_default: boolean
   mount_verified: boolean
+  is_approved: boolean
+  is_writable: boolean
+  access_mode: 'read_write' | 'read_only' | 'permission_denied' | 'unavailable'
+  unavailable_reason: string | null
+  permission_guidance?: string | null
   total_bytes: number | null
+  used_bytes: number | null
   free_bytes: number | null
   last_scanned_at: string | null
   notes: string | null
@@ -1940,10 +1968,78 @@ function createInitialMockStore() {
         is_online: true,
         is_default: true,
         mount_verified: true,
+        is_approved: true,
+        is_writable: true,
+        access_mode: 'read_write',
+        unavailable_reason: null,
         total_bytes: 2_000_000_000_000,
+        used_bytes: 760_000_000_000,
         free_bytes: 1_240_000_000_000,
         last_scanned_at: seedTimestamp,
-        notes: 'Mock online media volume for preview mode.',
+        notes: 'Mock online writable media volume for preview mode.',
+        created_at: seedTimestamp,
+        updated_at: seedTimestamp,
+      },
+      {
+        id: 2,
+        name: 'NVMe Scratch Drive (Mock)',
+        volume_key: 'mock-nvme-scratch',
+        mount_path: '/Volumes/NVMeScratch',
+        volume_type: 'external',
+        is_online: true,
+        is_default: false,
+        mount_verified: true,
+        is_approved: true,
+        is_writable: true,
+        access_mode: 'read_write',
+        unavailable_reason: null,
+        total_bytes: 4_000_000_000_000,
+        used_bytes: 1_120_000_000_000,
+        free_bytes: 2_880_000_000_000,
+        last_scanned_at: seedTimestamp,
+        notes: 'Mock external writable capture SSD.',
+        created_at: seedTimestamp,
+        updated_at: seedTimestamp,
+      },
+      {
+        id: 3,
+        name: 'Archive Vault Read-Only (Mock)',
+        volume_key: 'mock-archive-readonly',
+        mount_path: '/Volumes/ArchiveVault',
+        volume_type: 'nas',
+        is_online: true,
+        is_default: false,
+        mount_verified: true,
+        is_approved: true,
+        is_writable: false,
+        access_mode: 'read_only',
+        unavailable_reason: null,
+        total_bytes: 8_000_000_000_000,
+        used_bytes: 5_400_000_000_000,
+        free_bytes: 2_600_000_000_000,
+        last_scanned_at: seedTimestamp,
+        notes: 'Mock read-only NAS archive volume.',
+        created_at: seedTimestamp,
+        updated_at: seedTimestamp,
+      },
+      {
+        id: 4,
+        name: 'Backup Drive Offline (Mock)',
+        volume_key: 'mock-backup-offline',
+        mount_path: '/Volumes/BackupDrive',
+        volume_type: 'external',
+        is_online: false,
+        is_default: false,
+        mount_verified: false,
+        is_approved: true,
+        is_writable: false,
+        access_mode: 'unavailable',
+        unavailable_reason: 'Volume is disconnected or mount path does not exist.',
+        total_bytes: 4_000_000_000_000,
+        used_bytes: 2_100_000_000_000,
+        free_bytes: 1_900_000_000_000,
+        last_scanned_at: seedTimestamp,
+        notes: 'Mock disconnected external drive.',
         created_at: seedTimestamp,
         updated_at: seedTimestamp,
       },
@@ -1984,6 +2080,42 @@ function createInitialMockStore() {
         modified_at: nowIso,
         storage_volume_id: 1,
         sha256: 'mocksha-highlight-clip-004',
+      },
+      {
+        relative_path: '2026/bosses/malenia-phase2.mkv',
+        filename: 'malenia-phase2.mkv',
+        extension: '.mkv',
+        file_size_bytes: 820_400_128,
+        modified_at: nowIso,
+        storage_volume_id: 1,
+        sha256: 'mocksha-malenia-005',
+      },
+      {
+        relative_path: 'raw/2026/hades2-run-12.mov',
+        filename: 'hades2-run-12.mov',
+        extension: '.mov',
+        file_size_bytes: 1_942_000_000,
+        modified_at: nowIso,
+        storage_volume_id: 2,
+        sha256: 'mocksha-nvme-hades2-012',
+      },
+      {
+        relative_path: 'raw/2026/hades2-run-13.mov',
+        filename: 'hades2-run-13.mov',
+        extension: '.mov',
+        file_size_bytes: 1_654_000_000,
+        modified_at: nowIso,
+        storage_volume_id: 2,
+        sha256: 'mocksha-nvme-hades2-013',
+      },
+      {
+        relative_path: 'vault/2025/season-finale-master.mkv',
+        filename: 'season-finale-master.mkv',
+        extension: '.mkv',
+        file_size_bytes: 6_200_000_000,
+        modified_at: seedTimestamp,
+        storage_volume_id: 3,
+        sha256: 'mocksha-vault-finale-2025',
       },
     ] as MockStorageMediaFile[],
     coreProjects,
@@ -2246,6 +2378,65 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
       review.lifecycle_status = 'in_review'
     }
     return { previous, next: review.lifecycle_status }
+  }
+
+  const COMPLETED_REVIEW_LIFECYCLES = new Set<MockReviewLifecycleStatus>([
+    'approved',
+    'rendered',
+    'archived',
+  ])
+
+  const syncMockRecordingsForReviewLifecycle = (
+    review: MockVisionReview,
+    previousLifecycle: MockReviewLifecycleStatus,
+  ): void => {
+    const nextLifecycle = review.lifecycle_status
+    if (previousLifecycle === nextLifecycle) return
+    const now = new Date().toISOString()
+    const linkedRecordingIds = store.visionReviewRecordings
+      .filter((link) => link.review_id === review.id)
+      .map((link) => link.recording_id)
+    if (linkedRecordingIds.length === 0) return
+
+    if (
+      COMPLETED_REVIEW_LIFECYCLES.has(nextLifecycle) &&
+      !COMPLETED_REVIEW_LIFECYCLES.has(previousLifecycle)
+    ) {
+      for (const recId of linkedRecordingIds) {
+        const rec = store.coreRecordings.find((r) => r.id === recId && !r.is_deleted)
+        if (!rec) continue
+        if (rec.workflow_status !== 'completed' || !rec.completed_at) {
+          rec.workflow_status = 'completed'
+          rec.completed_at = now
+        }
+        if ((nextLifecycle === 'approved' || nextLifecycle === 'rendered') && rec.review_status !== 'archived') {
+          rec.review_status = 'reviewed'
+        }
+      }
+    } else if (
+      COMPLETED_REVIEW_LIFECYCLES.has(previousLifecycle) &&
+      !COMPLETED_REVIEW_LIFECYCLES.has(nextLifecycle)
+    ) {
+      for (const recId of linkedRecordingIds) {
+        const rec = store.coreRecordings.find((r) => r.id === recId && !r.is_deleted)
+        if (!rec) continue
+        const hasOtherCompleted = store.visionReviews.some(
+          (other) =>
+            other.id !== review.id &&
+            COMPLETED_REVIEW_LIFECYCLES.has(other.lifecycle_status) &&
+            store.visionReviewRecordings.some(
+              (link) => link.review_id === other.id && link.recording_id === recId,
+            ),
+        )
+        if (!hasOtherCompleted) {
+          rec.workflow_status = 'active'
+          rec.completed_at = null
+          if (rec.review_status === 'reviewed') {
+            rec.review_status = 'in_review'
+          }
+        }
+      }
+    }
   }
 
   const formatMockApprovalNote = ({
@@ -2720,6 +2911,34 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
     const method = (req.method || 'GET').toUpperCase()
 
     if (method === 'GET' && pathname === '/api/health') {
+      const storageSummary = store.coreStorageVolumes.map((vol) => {
+        const status =
+          vol.access_mode === 'read_write'
+            ? 'connected'
+            : vol.access_mode === 'read_only'
+              ? 'read_only'
+              : vol.access_mode === 'permission_denied'
+                ? 'permission_denied'
+                : vol.volume_type === 'external' || vol.volume_type === 'nas'
+                  ? 'disconnected'
+                  : 'unavailable'
+        return {
+          volume_key: vol.volume_key,
+          display_name: vol.name,
+          status,
+          readable: vol.access_mode === 'read_write' || vol.access_mode === 'read_only',
+          writable: vol.access_mode === 'read_write',
+          permission_status:
+            vol.access_mode === 'permission_denied'
+              ? 'denied'
+              : vol.access_mode === 'read_write' || vol.access_mode === 'read_only'
+                ? 'ok'
+                : 'unknown',
+          availability_reason: vol.unavailable_reason ?? null,
+          free_bytes: vol.free_bytes ?? null,
+          total_bytes: vol.total_bytes ?? null,
+        }
+      })
       return sendJson(res, 200, {
         status: 'ok',
         service: 'DeveloperHub API',
@@ -2731,6 +2950,7 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
           journal_mode: 'wal',
           busy_timeout_ms: 5000,
         },
+        storage: storageSummary,
       })
     }
 
@@ -3101,16 +3321,314 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
         return sendJson(res, 200, paginateCore(filtered))
       }
 
+      if (sub === '/storage-volumes/discovered' && method === 'GET') {
+        const candidates = [
+          {
+            name: 'FieldRecorder SSD',
+            mount_path: '/Volumes/FieldRecorder',
+            volume_type: 'external' as const,
+            access_mode: 'read_write' as const,
+            is_writable: true,
+            unavailable_reason: null,
+            permission_guidance: null,
+            host_app_hint: null,
+            total_bytes: 1_000_000_000_000,
+            used_bytes: 280_000_000_000,
+            free_bytes: 720_000_000_000,
+          },
+          {
+            name: 'SamsungT7 Shield',
+            mount_path: '/Volumes/SamsungT7',
+            volume_type: 'external' as const,
+            access_mode: 'permission_denied' as const,
+            is_writable: false,
+            unavailable_reason: 'Permission denied when reading this volume.',
+            permission_guidance:
+              'macOS blocked access to this removable volume. Open System Settings → Privacy & Security → Files & Folders, enable Removable Volumes for Terminal, then refresh volumes. Full Disk Access is not required.',
+            host_app_hint: 'Terminal',
+            total_bytes: null,
+            used_bytes: null,
+            free_bytes: null,
+          },
+        ]
+        const allItems = [
+          ...store.coreStorageVolumes
+            .filter((v) => v.mount_path.startsWith('/Volumes/'))
+            .map((v) => ({
+              name: v.name,
+              mount_path: v.mount_path,
+              volume_type: v.volume_type,
+              access_mode: v.access_mode,
+              is_writable: v.is_writable,
+              unavailable_reason: v.unavailable_reason,
+              permission_guidance: v.permission_guidance ?? null,
+              host_app_hint: v.access_mode === 'permission_denied' ? 'Terminal' : null,
+              total_bytes: v.total_bytes,
+              used_bytes: v.used_bytes,
+              free_bytes: v.free_bytes,
+              already_registered: true,
+              registered_volume_id: v.id,
+            })),
+          ...candidates
+            .filter((c) => !store.coreStorageVolumes.some((v) => v.mount_path === c.mount_path))
+            .map((c) => ({ ...c, already_registered: false, registered_volume_id: null })),
+        ]
+        return sendJson(res, 200, allItems)
+      }
+
+      if (sub === '/storage-volumes/register' && method === 'POST') {
+        const body = await readJson(req)
+        const mountPath = typeof body.mount_path === 'string' ? body.mount_path.trim() : ''
+        if (!mountPath.startsWith('/Volumes/') || mountPath === '/Volumes/') {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail: 'Only eligible mounted external volumes can be registered from discovery.',
+          })
+        }
+        const existing = store.coreStorageVolumes.find((v) => v.mount_path === mountPath)
+        if (existing) {
+          if (typeof body.name === 'string' && body.name.trim()) {
+            existing.name = body.name.trim().slice(0, 120)
+          }
+          existing.updated_at = new Date().toISOString()
+          return sendJson(res, 201, existing)
+        }
+        const isPermissionDenied = mountPath === '/Volumes/SamsungT7'
+        const now = new Date().toISOString()
+        const nextId = Math.max(0, ...store.coreStorageVolumes.map((v) => v.id)) + 1
+        const name =
+          (typeof body.name === 'string' && body.name.trim()) ||
+          mountPath.split('/').pop() ||
+          'External Volume'
+        const newVol: MockStorageVolume = {
+          id: nextId,
+          name: name.slice(0, 120),
+          volume_key: name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `vol-${nextId}`,
+          mount_path: mountPath,
+          volume_type: 'external',
+          is_online: true,
+          is_default: false,
+          mount_verified: !isPermissionDenied,
+          is_approved: true,
+          is_writable: !isPermissionDenied,
+          access_mode: isPermissionDenied ? 'permission_denied' : 'read_write',
+          unavailable_reason: isPermissionDenied ? 'Permission denied when reading this volume.' : null,
+          permission_guidance: isPermissionDenied
+            ? 'macOS blocked access to this removable volume. Open System Settings → Privacy & Security → Files & Folders, enable Removable Volumes for Terminal, then refresh volumes. Full Disk Access is not required.'
+            : null,
+          total_bytes: isPermissionDenied ? null : 1_000_000_000_000,
+          used_bytes: isPermissionDenied ? null : 280_000_000_000,
+          free_bytes: isPermissionDenied ? null : 720_000_000_000,
+          last_scanned_at: now,
+          notes:
+            (typeof body.notes === 'string' && body.notes.trim()) ||
+            'Explicitly registered from mounted volume discovery.',
+          created_at: now,
+          updated_at: now,
+        }
+        store.coreStorageVolumes.push(newVol)
+        return sendJson(res, 201, newVol)
+      }
+
+      if (sub === '/storage-volumes/approve-folder' && method === 'POST') {
+        const body = await readJson(req)
+        const folderPath = typeof body.folder_path === 'string' ? body.folder_path.trim().replace(/\/+$/, '') : ''
+        if (!folderPath || !folderPath.startsWith('/')) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail: 'Folder path must be an absolute path.',
+          })
+        }
+        if (folderPath.startsWith('/System') || folderPath.startsWith('/etc') || folderPath.includes('/game_images')) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail: 'System directories and game_images cannot be approved as recording source folders.',
+          })
+        }
+        const existing = store.coreStorageVolumes.find((v) => v.mount_path === folderPath)
+        if (existing) {
+          existing.is_online = true
+          existing.updated_at = new Date().toISOString()
+          return sendJson(res, 201, existing)
+        }
+        const now = new Date().toISOString()
+        const nextId = Math.max(0, ...store.coreStorageVolumes.map((v) => v.id)) + 1
+        const baseName =
+          (typeof body.name === 'string' && body.name.trim()) ||
+          folderPath.split('/').pop() ||
+          'Source Folder'
+        const newVol: MockStorageVolume = {
+          id: nextId,
+          name: baseName.slice(0, 120),
+          volume_key: `src-folder-${baseName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || nextId}`,
+          mount_path: folderPath,
+          volume_type: folderPath.startsWith('/Volumes/') ? 'external' : 'local',
+          is_online: true,
+          is_default: false,
+          mount_verified: true,
+          is_approved: true,
+          is_writable: true,
+          access_mode: 'read_write',
+          unavailable_reason: null,
+          permission_guidance: null,
+          total_bytes: 500_000_000_000,
+          used_bytes: 180_000_000_000,
+          free_bytes: 320_000_000_000,
+          last_scanned_at: now,
+          notes:
+            (typeof body.notes === 'string' && body.notes.trim()) ||
+            'Explicitly approved source folder for zero-copy recording references.',
+          created_at: now,
+          updated_at: now,
+        }
+        store.coreStorageVolumes.push(newVol)
+        return sendJson(res, 201, newVol)
+      }
+
+      const deleteVolMatch = sub.match(/^\/storage-volumes\/(\d+)$/)
+      if (deleteVolMatch && method === 'DELETE') {
+        const volId = Number(deleteVolMatch[1])
+        const idx = store.coreStorageVolumes.findIndex((v) => v.id === volId)
+        if (idx === -1) {
+          return sendJson(res, 404, { code: 'not_found', detail: 'Storage volume not found.' })
+        }
+        store.coreStorageVolumes.splice(idx, 1)
+        // Preserve recordings when unregistering a volume.
+        for (const rec of store.coreRecordings) {
+          if (rec.storage_volume_id === volId) {
+            rec.storage_volume_id = null
+          }
+        }
+        res.statusCode = 204
+        return res.end()
+      }
+
+      if (sub === '/recordings/picker/capabilities' && method === 'GET') {
+        return sendJson(res, 200, {
+          supported: true,
+          platform: 'mock',
+          supports_folder: true,
+          supports_file: true,
+          reason: null,
+        })
+      }
+
+      if (sub === '/recordings/picker/folder' && method === 'POST') {
+        const defaultVol = store.coreStorageVolumes.find((v) => v.is_online && v.access_mode === 'read_write')
+        const mountPath = defaultVol?.mount_path ?? '/Volumes/StudioDeckMock'
+        return sendJson(res, 200, {
+          status: 'selected',
+          selected_path: mountPath,
+          display_name: defaultVol?.name ?? 'Media',
+          reason: null,
+        })
+      }
+
+      if (sub === '/recordings/picker/file' && method === 'POST') {
+        const firstFile = store.mockStorageFiles[0]
+        const vol = store.coreStorageVolumes.find((v) => v.id === firstFile?.storage_volume_id)
+        const base = (vol?.mount_path ?? '/Volumes/StudioDeckMock').replace(/\/+$/, '')
+        const rel = firstFile?.relative_path ?? 'captures/demo_clip.mp4'
+        return sendJson(res, 200, {
+          status: 'selected',
+          selected_path: `${base}/${rel}`,
+          display_name: rel.split('/').pop() ?? rel,
+          reason: null,
+        })
+      }
+
+      if (sub === '/recordings/scan-folder' && method === 'POST') {
+        const body = await readJson(req)
+        const rawFolder = typeof body.folder_path === 'string' ? body.folder_path.trim().replace(/\/+$/, '') : ''
+        if (!rawFolder || !rawFolder.startsWith('/')) {
+          return sendJson(res, 422, { code: 'validation_error', detail: 'Folder path must be absolute.' })
+        }
+        const matchedVol = store.coreStorageVolumes.find(
+          (v) => rawFolder === v.mount_path || rawFolder.startsWith(`${v.mount_path}/`),
+        )
+        const folderName = rawFolder.split('/').pop() || rawFolder
+        if (!matchedVol) {
+          return sendJson(res, 200, {
+            status: 'needs_approval',
+            folder_path: rawFolder,
+            folder_name: folderName,
+            friendly_path: rawFolder,
+            storage_volume_id: null,
+            storage_volume_name: null,
+            needs_approval: true,
+            approval_reason:
+              'This folder is outside StudioDeck registered source locations. Approve it to index videos in place without copying.',
+            permission_guidance: null,
+            total_count: 0,
+            registered_count: 0,
+            new_count: 0,
+            truncated: false,
+            items: [],
+          })
+        }
+        const files = store.mockStorageFiles.filter((f) => f.storage_volume_id === matchedVol.id)
+        let registeredCount = 0
+        const items = files.map((f) => {
+          const existing = store.coreRecordings.find(
+            (r) => !r.is_deleted && r.storage_volume_id === matchedVol.id && r.relative_path === f.relative_path,
+          )
+          if (existing) registeredCount += 1
+          const slashIdx = f.relative_path.lastIndexOf('/')
+          return {
+            relative_path: f.relative_path,
+            relative_folder: slashIdx >= 0 ? f.relative_path.slice(0, slashIdx) : '',
+            filename: f.filename,
+            extension: f.extension,
+            file_size_bytes: f.file_size_bytes,
+            modified_at: f.modified_at,
+            duration_seconds: 180,
+            width: 1920,
+            height: 1080,
+            already_registered: Boolean(existing),
+            existing_recording_id: existing?.id ?? null,
+            thumbnail_token: null,
+          }
+        })
+        return sendJson(res, 200, {
+          status: 'ok',
+          folder_path: rawFolder,
+          folder_name: folderName,
+          friendly_path: rawFolder,
+          storage_volume_id: matchedVol.id,
+          storage_volume_name: matchedVol.name,
+          needs_approval: false,
+          approval_reason: null,
+          permission_guidance: null,
+          total_count: items.length,
+          registered_count: registeredCount,
+          new_count: items.length - registeredCount,
+          truncated: false,
+          items,
+        })
+      }
+
       if (sub === '/recordings/storage-files' && method === 'GET') {
         const volIdParam = getQueryParam(queryString, 'storage_volume_id')
         const volId = volIdParam ? Number(volIdParam) : null
         const subpathRaw = getQueryParam(queryString, 'subpath') ?? ''
+        const recursiveParam = getQueryParam(queryString, 'recursive')
+        const recursive = recursiveParam === null ? true : recursiveParam.toLowerCase() !== 'false'
         const limitParam = Number(getQueryParam(queryString, 'limit') ?? '200')
         const normalizedSub = validateMockRelativePath(subpathRaw, true)
         if (normalizedSub === null) {
           return sendJson(res, 422, {
             code: 'validation_error',
             detail: 'Absolute paths and parent directory traversal are not allowed.',
+          })
+        }
+        if (
+          normalizedSub.toLowerCase() === 'game_images' ||
+          normalizedSub.toLowerCase().startsWith('game_images/')
+        ) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail:
+              'The game_images directory is reserved for game catalogue artwork and cannot be used for video recordings.',
           })
         }
         const selectedVol =
@@ -3120,6 +3638,14 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
         if (volId !== null && !selectedVol) {
           return sendJson(res, 404, { code: 'not_found', detail: 'Storage volume not found.' })
         }
+        if (selectedVol && selectedVol.access_mode === 'permission_denied') {
+          return sendJson(res, 503, {
+            code: 'volume_unavailable',
+            detail:
+              selectedVol.permission_guidance ??
+              `Permission denied accessing '${selectedVol.name}'.`,
+          })
+        }
         if (selectedVol && !selectedVol.is_online) {
           return sendJson(res, 503, {
             code: 'volume_unavailable',
@@ -3127,10 +3653,48 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
           })
         }
         const effectiveVolId = selectedVol?.id ?? null
-        const items = store.mockStorageFiles
+        const prefix = normalizedSub ? `${normalizedSub}/` : ''
+        const volumeFiles = store.mockStorageFiles.filter(
+          (f) =>
+            (effectiveVolId === null ? true : f.storage_volume_id === effectiveVolId) &&
+            !f.relative_path.toLowerCase().startsWith('game_images/'),
+        )
+        const scopedFiles = volumeFiles.filter((f) => (prefix ? f.relative_path.startsWith(prefix) : true))
+
+        const dirStats = new Map<
+          string,
+          { name: string; relative_path: string; video_count: number; direct_video_count: number; has_subdirectories: boolean }
+        >()
+        for (const f of scopedFiles) {
+          const rest = prefix ? f.relative_path.slice(prefix.length) : f.relative_path
+          const slashIdx = rest.indexOf('/')
+          if (slashIdx < 0) continue
+          const childName = rest.slice(0, slashIdx)
+          const childPath = normalizedSub ? `${normalizedSub}/${childName}` : childName
+          const tail = rest.slice(slashIdx + 1)
+          const isNested = tail.includes('/')
+          const current = dirStats.get(childName) ?? {
+            name: childName,
+            relative_path: childPath,
+            video_count: 0,
+            direct_video_count: 0,
+            has_subdirectories: false,
+          }
+          current.video_count += 1
+          if (isNested) {
+            current.has_subdirectories = true
+          } else {
+            current.direct_video_count += 1
+          }
+          dirStats.set(childName, current)
+        }
+        const directories = Array.from(dirStats.values()).sort((a, b) => a.name.localeCompare(b.name))
+
+        const items = scopedFiles
           .filter((f) => {
-            if (normalizedSub && !f.relative_path.startsWith(`${normalizedSub}/`)) return false
-            return true
+            if (recursive) return true
+            const rest = prefix ? f.relative_path.slice(prefix.length) : f.relative_path
+            return !rest.includes('/')
           })
           .slice(0, Math.max(1, Math.min(Number.isFinite(limitParam) ? limitParam : 200, 500)))
           .map((f) => {
@@ -3144,6 +3708,14 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
               relative_path: f.relative_path,
               filename: f.filename,
               extension: f.extension,
+              media_type:
+                f.extension === '.mkv'
+                  ? 'video/x-matroska'
+                  : f.extension === '.mov'
+                    ? 'video/quicktime'
+                    : f.extension === '.webm'
+                      ? 'video/webm'
+                      : 'video/mp4',
               file_size_bytes: f.file_size_bytes,
               modified_at: f.modified_at,
               storage_volume_id: effectiveVolId,
@@ -3151,10 +3723,18 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
               existing_recording_id: existing?.id ?? null,
             }
           })
+        const subParts = normalizedSub ? normalizedSub.split('/').filter(Boolean) : []
+        const parentSubpath =
+          subParts.length === 0 ? null : subParts.length === 1 ? '' : subParts.slice(0, -1).join('/')
+
         return sendJson(res, 200, {
           storage_volume_id: effectiveVolId,
           volume_name: selectedVol?.name ?? 'Default media storage',
           subpath: normalizedSub || null,
+          parent_subpath: parentSubpath,
+          recursive,
+          is_writable: selectedVol ? selectedVol.is_writable : true,
+          directories,
           items,
           total: items.length,
           truncated: false,
@@ -3212,6 +3792,22 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
             })
             continue
           }
+          if (
+            normalized.toLowerCase() === 'game_images' ||
+            normalized.toLowerCase().startsWith('game_images/')
+          ) {
+            errorCount += 1
+            results.push({
+              relative_path: raw,
+              filename: fallbackName,
+              status: 'error',
+              recording_id: null,
+              recording: null,
+              reason:
+                'The game_images directory is reserved for game catalogue artwork and cannot be used for video recordings.',
+            })
+            continue
+          }
           if (seen.has(normalized)) {
             skippedCount += 1
             results.push({
@@ -3225,7 +3821,11 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
             continue
           }
           seen.add(normalized)
-          const storageItem = store.mockStorageFiles.find((f) => f.relative_path === normalized)
+          const storageItem = store.mockStorageFiles.find(
+            (f) =>
+              f.relative_path === normalized &&
+              (selectedVol ? f.storage_volume_id === selectedVol.id : true),
+          )
           if (!storageItem) {
             errorCount += 1
             results.push({
@@ -3387,6 +3987,16 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
             detail: 'Upload destination folder escapes approved media storage.',
           })
         }
+        if (
+          subdirNorm.toLowerCase() === 'game_images' ||
+          subdirNorm.toLowerCase().startsWith('game_images/')
+        ) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail:
+              'The game_images directory is reserved for game catalogue artwork and cannot be used for video recordings.',
+          })
+        }
         const gameId = parsed.fields.game_id ? Number(parsed.fields.game_id) : null
         if (gameId !== null && !store.coreGames.some((g) => g.id === gameId)) {
           return sendJson(res, 404, { code: 'not_found', detail: `Game ${gameId} not found.` })
@@ -3399,9 +4009,38 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
             detail: `This recording is already stored as recording #${existingDup.id} (${existingDup.filename}).`,
           })
         }
-        const volId = parsed.fields.storage_volume_id
+        const requestedVolId = parsed.fields.storage_volume_id
           ? Number(parsed.fields.storage_volume_id)
-          : store.coreStorageVolumes.find((v) => v.is_default && v.is_online)?.id ?? null
+          : null
+        const targetVol =
+          requestedVolId !== null
+            ? store.coreStorageVolumes.find((v) => v.id === requestedVolId)
+            : store.coreStorageVolumes.find((v) => v.is_default && v.is_online)
+        if (requestedVolId !== null && !targetVol) {
+          return sendJson(res, 404, { code: 'not_found', detail: 'Storage volume not found.' })
+        }
+        if (targetVol && targetVol.access_mode === 'permission_denied') {
+          return sendJson(res, 503, {
+            code: 'volume_unavailable',
+            detail:
+              targetVol.permission_guidance ||
+              targetVol.unavailable_reason ||
+              `Permission denied accessing '${targetVol.name}'. Allow Removable Volumes in macOS Privacy & Security → Files & Folders.`,
+          })
+        }
+        if (targetVol && !targetVol.is_online) {
+          return sendJson(res, 503, {
+            code: 'volume_unavailable',
+            detail: `Storage volume '${targetVol.name}' is offline or disconnected.`,
+          })
+        }
+        if (targetVol && !targetVol.is_writable) {
+          return sendJson(res, 503, {
+            code: 'volume_unavailable',
+            detail: `Storage volume '${targetVol.name}' is read-only and cannot accept uploads.`,
+          })
+        }
+        const volId = targetVol?.id ?? null
         const relPath = subdirNorm ? `${subdirNorm}/${safeFilename}` : safeFilename
         const ext = safeFilename.slice(safeFilename.lastIndexOf('.') + 1).toLowerCase()
         const now = new Date().toISOString()
@@ -3488,27 +4127,836 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
         return sendJson(res, 201, created)
       }
 
+      const serializeMockRecording = (rec: MockCoreRecording) => {
+        const game = rec.game_id !== null ? store.coreGames.find((g) => g.id === rec.game_id) : null
+        const vol =
+          rec.storage_volume_id !== null
+            ? store.coreStorageVolumes.find((v) => v.id === rec.storage_volume_id)
+            : null
+        const projectNames = store.coreProjectRecordingLinks
+          .filter((link) => link.recording_id === rec.id)
+          .map((link) => store.coreProjects.find((p) => p.id === link.project_id)?.name)
+          .filter((name): name is string => Boolean(name))
+        const defaultMount = vol?.mount_path ?? '/Volumes/StudioDeckMock'
+        const fallbackSourcePath = `${defaultMount.replace(/\/+$/, '')}/${rec.relative_path}`
+        return {
+          ...rec,
+          source_path: rec.source_path ?? fallbackSourcePath,
+          volume_identity: rec.volume_identity ?? (vol ? `vol:${vol.volume_key}` : 'local:default'),
+          file_extension:
+            rec.file_extension ??
+            (rec.filename.includes('.') ? rec.filename.slice(rec.filename.lastIndexOf('.')).toLowerCase() : '.mp4'),
+          media_type: rec.media_type ?? 'video/mp4',
+          source_mtime_ns: rec.source_mtime_ns ?? Date.parse(rec.updated_at) * 1_000_000,
+          source_modified_at: rec.source_modified_at ?? rec.updated_at,
+          source_device_id: rec.source_device_id ?? '16777220',
+          source_inode: rec.source_inode ?? String(100000 + rec.id),
+          fingerprint_status: rec.fingerprint_status ?? (rec.sha256 ? 'ready' : 'pending'),
+          fingerprint_progress_pct: rec.fingerprint_progress_pct ?? (rec.sha256 ? 100 : 0),
+          fingerprint_error: rec.fingerprint_error ?? null,
+          last_verified_at: rec.last_verified_at ?? (rec.availability === 'available' ? rec.updated_at : null),
+          workflow_status: rec.workflow_status ?? 'active',
+          completed_at: rec.completed_at ?? null,
+          game_title: game?.title ?? null,
+          storage_volume_name: vol?.name ?? null,
+          associated_project_names: Array.from(new Set(projectNames)),
+        }
+      }
+
+      const relinkFileMatch = sub.match(/^\/recordings\/(\d+)\/relink-file$/)
+      if (relinkFileMatch && method === 'POST') {
+        const recId = Number(relinkFileMatch[1])
+        const rec = store.coreRecordings.find((r) => r.id === recId && !r.is_deleted)
+        if (!rec) return sendJson(res, 404, { code: 'not_found', detail: 'Recording not found.' })
+        const body = await readJson(req)
+        const candPath = typeof body.candidate_path === 'string' ? body.candidate_path.trim() : ''
+        if (!candPath) {
+          return sendJson(res, 422, { code: 'validation_error', detail: 'Candidate path is required.' })
+        }
+        const candFile = store.mockStorageFiles.find((f) => candPath.endsWith(`/${f.relative_path}`))
+        const candHash = candFile?.sha256 ?? rec.sha256 ?? computeMockSha256({ candPath })
+        if (rec.sha256 && candHash !== rec.sha256) {
+          return sendJson(res, 200, {
+            status: 'hash_mismatch',
+            matched: false,
+            reason:
+              "The selected file's SHA-256 fingerprint does not match the original recording. Use Replace source video if you want a different file.",
+            stored_sha256: rec.sha256,
+            candidate_sha256: candHash,
+            candidate_source_path: candPath,
+            recording: serializeMockRecording(rec),
+          })
+        }
+        const now = new Date().toISOString()
+        rec.source_path = candPath
+        rec.filename = candPath.split('/').pop() ?? rec.filename
+        rec.availability = 'available'
+        rec.file_verified = true
+        rec.last_verified_at = now
+        rec.updated_at = now
+        rec.file_versions = [
+          ...(rec.file_versions ?? []).map((fv) => ({ ...fv, is_current: false })),
+          {
+            id: Math.max(0, ...(rec.file_versions ?? []).map((fv) => Number(fv.id) || 0)) + 1,
+            recording_id: rec.id,
+            storage_volume_id: rec.storage_volume_id,
+            version_number: (rec.file_versions?.length ?? 0) + 1,
+            role: 'source',
+            relative_path: rec.relative_path,
+            filename: rec.filename,
+            sha256: rec.sha256,
+            file_size_bytes: rec.file_size_bytes,
+            duration_seconds: rec.duration_seconds,
+            is_current: true,
+            is_available: true,
+            file_verified: true,
+            notes: 'Relinked (exact SHA-256 match).',
+            created_at: now,
+            updated_at: now,
+          },
+        ]
+        return sendJson(res, 200, {
+          status: 'relinked',
+          matched: true,
+          reason: 'Relinked successfully after exact SHA-256 match. Recording ID and associations preserved.',
+          stored_sha256: rec.sha256,
+          candidate_sha256: candHash,
+          candidate_source_path: candPath,
+          recording: serializeMockRecording(rec),
+        })
+      }
+
+      const replaceSourceMatch = sub.match(/^\/recordings\/(\d+)\/replace-source$/)
+      if (replaceSourceMatch && method === 'POST') {
+        const recId = Number(replaceSourceMatch[1])
+        const rec = store.coreRecordings.find((r) => r.id === recId && !r.is_deleted)
+        if (!rec) return sendJson(res, 404, { code: 'not_found', detail: 'Recording not found.' })
+        const body = await readJson(req)
+        const candPath = typeof body.candidate_path === 'string' ? body.candidate_path.trim() : ''
+        const confirmed = body.confirmed === true
+        const candFile = store.mockStorageFiles.find((f) => candPath.endsWith(`/${f.relative_path}`))
+        const candName = candPath.split('/').pop() ?? rec.filename
+        const candSize = candFile?.file_size_bytes ?? (rec.file_size_bytes ?? 1024 * 1024) + 4096
+        const candHash = candFile?.sha256 ?? computeMockSha256({ replace: candPath, recId })
+        const hashesMatch = Boolean(rec.sha256 && rec.sha256 === candHash)
+        const preview = {
+          previous_source_path: rec.source_path ?? null,
+          previous_filename: rec.filename,
+          previous_file_size_bytes: rec.file_size_bytes ?? null,
+          previous_sha256: rec.sha256 ?? null,
+          candidate_source_path: candPath,
+          candidate_filename: candName,
+          candidate_file_size_bytes: candSize,
+          candidate_sha256: candHash,
+          hashes_match: hashesMatch,
+          dependent_analysis_plans_count: 1,
+          dependent_reviews_count: 0,
+          dependent_projects_count: 0,
+        }
+        if (!confirmed) {
+          return sendJson(res, 200, {
+            status: hashesMatch ? 'same_file' : 'preview',
+            confirmed: false,
+            reason: 'Review old and new source files before confirming replacement.',
+            stale_analysis_plans_marked: 0,
+            preview,
+            recording: null,
+          })
+        }
+        const now = new Date().toISOString()
+        rec.source_path = candPath
+        rec.filename = candName
+        rec.file_size_bytes = candSize
+        rec.sha256 = candHash
+        rec.availability = 'available'
+        rec.file_verified = true
+        rec.last_verified_at = now
+        rec.updated_at = now
+        rec.file_versions = [
+          ...(rec.file_versions ?? []).map((fv) => ({ ...fv, is_current: false })),
+          {
+            id: Math.max(0, ...(rec.file_versions ?? []).map((fv) => Number(fv.id) || 0)) + 1,
+            recording_id: rec.id,
+            storage_volume_id: rec.storage_volume_id,
+            version_number: (rec.file_versions?.length ?? 0) + 1,
+            role: 'source',
+            relative_path: candName,
+            filename: candName,
+            sha256: candHash,
+            file_size_bytes: candSize,
+            duration_seconds: rec.duration_seconds,
+            is_current: true,
+            is_available: true,
+            file_verified: true,
+            notes: 'Source video intentionally replaced.',
+            created_at: now,
+            updated_at: now,
+          },
+        ]
+        return sendJson(res, 200, {
+          status: 'replaced',
+          confirmed: true,
+          reason: 'Source video replaced and dependent analysis plans marked superseded.',
+          stale_analysis_plans_marked: hashesMatch ? 0 : 1,
+          preview,
+          recording: serializeMockRecording(rec),
+        })
+      }
+
+      if (sub === '/recordings/register' && method === 'POST') {
+        const body = await readJson(req)
+        const rawPaths = Array.isArray(body.relative_paths)
+          ? body.relative_paths.filter((p): p is string => typeof p === 'string')
+          : []
+        const folderSubpath = typeof body.folder_subpath === 'string' ? body.folder_subpath : null
+        const recursive = body.recursive !== false
+        if (!rawPaths.length && folderSubpath === null) {
+          return sendJson(res, 422, {
+            code: 'validation_error',
+            detail: 'Select at least one video file or a folder to register.',
+          })
+        }
+        const gameId = typeof body.game_id === 'number' ? body.game_id : null
+        if (gameId !== null && !store.coreGames.some((g) => g.id === gameId)) {
+          return sendJson(res, 404, { code: 'not_found', detail: `Game ${gameId} not found.` })
+        }
+        const volId = typeof body.storage_volume_id === 'number' ? body.storage_volume_id : null
+        const selectedVol =
+          volId !== null
+            ? store.coreStorageVolumes.find((v) => v.id === volId)
+            : store.coreStorageVolumes.find((v) => v.is_default && v.is_online)
+        if (volId !== null && !selectedVol) {
+          return sendJson(res, 404, { code: 'not_found', detail: 'Storage volume not found.' })
+        }
+        if (selectedVol && (!selectedVol.is_online || selectedVol.access_mode === 'permission_denied')) {
+          return sendJson(res, 503, {
+            code: 'volume_unavailable',
+            detail:
+              selectedVol.permission_guidance ??
+              selectedVol.unavailable_reason ??
+              `Storage volume '${selectedVol.name}' is unavailable.`,
+          })
+        }
+        const effectiveVolId = selectedVol?.id ?? null
+        const mountBase = (selectedVol?.mount_path ?? '/Volumes/StudioDeckMock').replace(/\/+$/, '')
+        const candidateSet = [...rawPaths]
+        if (folderSubpath !== null) {
+          const normalizedFolder = validateMockRelativePath(folderSubpath, true)
+          if (normalizedFolder === null) {
+            return sendJson(res, 422, { code: 'validation_error', detail: 'Invalid folder subpath.' })
+          }
+          const prefix = normalizedFolder ? `${normalizedFolder}/` : ''
+          for (const f of store.mockStorageFiles) {
+            if (effectiveVolId !== null && f.storage_volume_id !== effectiveVolId) continue
+            if (prefix && !f.relative_path.startsWith(prefix)) continue
+            if (!recursive) {
+              const rest = prefix ? f.relative_path.slice(prefix.length) : f.relative_path
+              if (rest.includes('/')) continue
+            }
+            candidateSet.push(f.relative_path)
+          }
+        }
+        const waitForFingerprint = body.wait_for_fingerprint !== false
+        const notes = typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim() : null
+        const results: Array<Record<string, unknown>> = []
+        const seen = new Set<string>()
+        let registeredCount = 0
+        let updatedCount = 0
+        let skippedCount = 0
+        let errorCount = 0
+        const now = new Date().toISOString()
+        for (const raw of candidateSet) {
+          const normalized = validateMockRelativePath(raw, false)
+          if (!normalized) {
+            errorCount += 1
+            results.push({
+              relative_path: raw,
+              source_path: null,
+              filename: raw,
+              status: 'error',
+              recording_id: null,
+              recording: null,
+              reason: 'Invalid relative path.',
+            })
+            continue
+          }
+          if (seen.has(normalized)) {
+            skippedCount += 1
+            results.push({
+              relative_path: normalized,
+              source_path: `${mountBase}/${normalized}`,
+              filename: normalized.split('/').pop() ?? normalized,
+              status: 'skipped_duplicate',
+              recording_id: null,
+              recording: null,
+              reason: 'Duplicate path in registration request.',
+            })
+            continue
+          }
+          seen.add(normalized)
+          const existing = store.coreRecordings.find(
+            (r) =>
+              !r.is_deleted &&
+              r.relative_path === normalized &&
+              (effectiveVolId === null ? r.storage_volume_id === null : r.storage_volume_id === effectiveVolId),
+          )
+          if (existing) {
+            const matchedExistingFile = store.mockStorageFiles.find(
+              (f) => f.relative_path === normalized && (effectiveVolId === null || f.storage_volume_id === effectiveVolId),
+            )
+            existing.storage_volume_id = effectiveVolId
+            existing.relative_path = normalized
+            existing.source_path = `${mountBase}/${normalized}`
+            if (matchedExistingFile?.file_size_bytes) {
+              existing.file_size_bytes = matchedExistingFile.file_size_bytes
+            }
+            if (matchedExistingFile?.modified_at) {
+              existing.source_modified_at = matchedExistingFile.modified_at
+            }
+            if (gameId !== null) existing.game_id = gameId
+            if (notes !== null) existing.notes = notes
+            existing.ingested_at = now
+            existing.updated_at = now
+            updatedCount += 1
+            results.push({
+              relative_path: normalized,
+              source_path: existing.source_path,
+              filename: existing.filename,
+              status: 'updated',
+              recording_id: existing.id,
+              recording: serializeMockRecording(existing),
+              reason: `Updated existing recording #${existing.id} metadata.`,
+            })
+            continue
+          }
+          const matchedFile = store.mockStorageFiles.find(
+            (f) => f.relative_path === normalized && (effectiveVolId === null || f.storage_volume_id === effectiveVolId),
+          )
+          const filename = normalized.split('/').pop() ?? normalized
+          const ext = filename.includes('.') ? filename.slice(filename.lastIndexOf('.')).toLowerCase() : '.mp4'
+          const nextId = Math.max(0, ...store.coreRecordings.map((r) => r.id)) + 1
+          const sha = matchedFile?.sha256 ?? computeMockSha256({ normalized, effectiveVolId })
+          const created: MockCoreRecording = {
+            id: nextId,
+            game_id: gameId,
+            storage_volume_id: effectiveVolId,
+            filename,
+            original_filename: filename,
+            relative_path: normalized,
+            source_path: `${mountBase}/${normalized}`,
+            volume_identity: selectedVol ? `vol:${selectedVol.volume_key}` : 'local:default',
+            file_extension: ext,
+            media_type: ext === '.mkv' ? 'video/x-matroska' : ext === '.mov' ? 'video/quicktime' : 'video/mp4',
+            sha256: sha,
+            file_size_bytes: matchedFile?.file_size_bytes ?? 1024 * 1024,
+            source_mtime_ns: Date.now() * 1_000_000,
+            source_modified_at: matchedFile?.modified_at ?? now,
+            source_device_id: '16777220',
+            source_inode: String(200000 + nextId),
+            fingerprint_status: waitForFingerprint ? 'ready' : 'pending',
+            fingerprint_progress_pct: waitForFingerprint ? 100 : 0,
+            fingerprint_error: null,
+            last_verified_at: waitForFingerprint ? now : null,
+            duration_seconds: waitForFingerprint ? 120 : null,
+            availability: waitForFingerprint ? 'available' : 'unverified',
+            review_status: 'unreviewed',
+            workflow_status: 'active',
+            completed_at: null,
+            recorded_at: now,
+            ingested_at: now,
+            is_deleted: false,
+            file_verified: waitForFingerprint,
+            notes,
+            media_metadata: null,
+            file_versions: [],
+            created_at: now,
+            updated_at: now,
+          }
+          store.coreRecordings.push(created)
+          registeredCount += 1
+          results.push({
+            relative_path: normalized,
+            source_path: created.source_path,
+            filename,
+            status: 'registered',
+            recording_id: created.id,
+            recording: serializeMockRecording(created),
+            reason: null,
+          })
+        }
+        return sendJson(res, 200, {
+          registered_count: registeredCount,
+          updated_count: updatedCount,
+          skipped_count: skippedCount,
+          error_count: errorCount,
+          fingerprints_queued: 0,
+          results,
+        })
+      }
+
+      if (sub === '/recordings/relink-batch' && method === 'POST') {
+        const body = await readJson(req)
+        const volId = typeof body.storage_volume_id === 'number' ? body.storage_volume_id : null
+        const selectedVol =
+          volId !== null
+            ? store.coreStorageVolumes.find((v) => v.id === volId)
+            : store.coreStorageVolumes.find((v) => v.is_default)
+        const mountBase = (selectedVol?.mount_path ?? '/Volumes/StudioDeckMock').replace(/\/+$/, '')
+        const relinked: Array<Record<string, unknown>> = []
+        const unmatchedRecordings: Array<Record<string, unknown>> = []
+        const targetIds = Array.isArray(body.recording_ids) ? new Set(body.recording_ids) : null
+        for (const rec of store.coreRecordings) {
+          if (rec.is_deleted) continue
+          if (targetIds && !targetIds.has(rec.id)) continue
+          if (!targetIds && rec.availability !== 'missing' && rec.availability !== 'changed') continue
+          const matchFile = store.mockStorageFiles.find((f) => rec.sha256 && f.sha256 === rec.sha256)
+          if (matchFile) {
+            const prevSource = rec.source_path ?? null
+            rec.relative_path = matchFile.relative_path
+            rec.source_path = `${mountBase}/${matchFile.relative_path}`
+            rec.availability = 'available'
+            rec.file_verified = true
+            rec.last_verified_at = new Date().toISOString()
+            relinked.push({
+              recording_id: rec.id,
+              filename: rec.filename,
+              previous_source_path: prevSource,
+              new_source_path: rec.source_path,
+              candidate_paths: [],
+              reason: 'Relinked via exact unique SHA-256 match.',
+            })
+          } else {
+            unmatchedRecordings.push({
+              recording_id: rec.id,
+              filename: rec.filename,
+              previous_source_path: rec.source_path ?? null,
+              new_source_path: null,
+              candidate_paths: [],
+              reason: 'No file with a matching SHA-256 hash was found in the selected folder.',
+            })
+          }
+        }
+        return sendJson(res, 200, {
+          relinked,
+          ambiguous: [],
+          unmatched_recordings: unmatchedRecordings,
+          unmatched_files: [],
+        })
+      }
+
+      if (sub === '/recordings/stage' && method === 'POST') {
+        const body = await readJson(req)
+        const jobKey = typeof body.job_key === 'string' && body.job_key.trim() ? body.job_key.trim() : 'job'
+        const ids = Array.isArray(body.recording_ids)
+          ? body.recording_ids.filter((id): id is number => typeof id === 'number')
+          : []
+        const staged = ids
+          .map((id) => store.coreRecordings.find((r) => r.id === id))
+          .filter((r): r is MockCoreRecording => Boolean(r))
+          .map((r) => ({
+            recording_id: r.id,
+            source_path: serializeMockRecording(r).source_path,
+            staged_path: `backend/data/editing_workspace/${jobKey}/rec_${r.id}${r.file_extension ?? '.mp4'}`,
+            file_size_bytes: r.file_size_bytes ?? 0,
+            sha256: r.sha256,
+            reused: false,
+          }))
+        return sendJson(res, 200, {
+          job_key: jobKey,
+          workspace_dir: `backend/data/editing_workspace/${jobKey}`,
+          staged,
+        })
+      }
+
+      const stageCleanupMatch = sub.match(/^\/recordings\/stage\/([^/]+)$/)
+      if (stageCleanupMatch && method === 'DELETE') {
+        return sendJson(res, 204)
+      }
+
+      if (sub === '/recordings/refresh-metadata' && method === 'POST') {
+        const body = await readJson(req)
+        const targetIds = Array.isArray(body.recording_ids)
+          ? new Set(body.recording_ids.map((id: unknown) => Number(id)))
+          : null
+        const force = Boolean(body.force)
+        const queued: number[] = []
+        let skipped = 0
+        const nowIso = new Date().toISOString()
+        for (const rec of store.coreRecordings) {
+          if (rec.is_deleted) continue
+          if (targetIds && !targetIds.has(rec.id)) continue
+          const meta = rec.media_metadata
+          const hasAll = Boolean(
+            meta?.video_codec && meta.width && meta.height && rec.duration_seconds,
+          )
+          if (!force && hasAll) {
+            skipped += 1
+            continue
+          }
+          if (!rec.duration_seconds) rec.duration_seconds = 120
+          rec.media_metadata = meta
+            ? {
+                ...meta,
+                video_codec: meta.video_codec || 'h264',
+                width: meta.width || 1920,
+                height: meta.height || 1080,
+                probed_at: nowIso,
+                updated_at: nowIso,
+              }
+            : {
+                id: rec.id,
+                recording_id: rec.id,
+                container_format: 'mp4',
+                video_codec: 'h264',
+                video_profile: null,
+                width: 1920,
+                height: 1080,
+                fps: 60,
+                frame_count: null,
+                bit_rate_bps: null,
+                pixel_format: 'yuv420p',
+                color_space: null,
+                color_transfer: null,
+                color_primaries: null,
+                is_hdr: false,
+                hdr_format: null,
+                audio_codec: 'aac',
+                audio_sample_rate_hz: 48000,
+                audio_channels: 2,
+                audio_track_count: 1,
+                subtitle_track_count: 0,
+                raw_probe_json: null,
+                probed_at: nowIso,
+                created_at: nowIso,
+                updated_at: nowIso,
+              }
+          queued.push(rec.id)
+        }
+        return sendJson(res, 200, {
+          ffprobe_available: true,
+          queued_count: queued.length,
+          skipped_count: skipped,
+          recording_ids: queued,
+        })
+      }
+
+      const fpStatusMatch = sub.match(/^\/recordings\/(\d+)\/fingerprint-status$/)
+      if (fpStatusMatch && method === 'GET') {
+        const rec = store.coreRecordings.find((r) => r.id === Number(fpStatusMatch[1]))
+        if (!rec) return sendJson(res, 404, { code: 'not_found', detail: 'Recording not found.' })
+        if (rec.fingerprint_status === 'pending') {
+          const nowIso = new Date().toISOString()
+          rec.fingerprint_status = 'ready'
+          rec.fingerprint_progress_pct = 100
+          rec.availability = 'available'
+          rec.last_verified_at = nowIso
+          rec.file_verified = true
+          if (!rec.duration_seconds) rec.duration_seconds = 120
+          if (!rec.media_metadata?.video_codec) {
+            rec.media_metadata = rec.media_metadata
+              ? {
+                  ...rec.media_metadata,
+                  video_codec: 'h264',
+                  width: rec.media_metadata.width || 1920,
+                  height: rec.media_metadata.height || 1080,
+                  probed_at: nowIso,
+                  updated_at: nowIso,
+                }
+              : {
+                  id: rec.id,
+                  recording_id: rec.id,
+                  container_format: 'mp4',
+                  video_codec: 'h264',
+                  video_profile: null,
+                  width: 1920,
+                  height: 1080,
+                  fps: 60,
+                  frame_count: null,
+                  bit_rate_bps: null,
+                  pixel_format: 'yuv420p',
+                  color_space: null,
+                  color_transfer: null,
+                  color_primaries: null,
+                  is_hdr: false,
+                  hdr_format: null,
+                  audio_codec: 'aac',
+                  audio_sample_rate_hz: 48000,
+                  audio_channels: 2,
+                  audio_track_count: 1,
+                  subtitle_track_count: 0,
+                  raw_probe_json: null,
+                  probed_at: nowIso,
+                  created_at: nowIso,
+                  updated_at: nowIso,
+                }
+          }
+        }
+        return sendJson(res, 200, {
+          recording_id: rec.id,
+          fingerprint_status: rec.fingerprint_status ?? (rec.sha256 ? 'ready' : 'pending'),
+          fingerprint_progress_pct: rec.fingerprint_progress_pct ?? (rec.sha256 ? 100 : 0),
+          fingerprint_error: rec.fingerprint_error ?? null,
+          sha256: rec.sha256,
+          availability: rec.availability,
+          last_verified_at: rec.last_verified_at ?? null,
+        })
+      }
+
+      const verifyMatch = sub.match(/^\/recordings\/(\d+)\/verify$/)
+      if (verifyMatch && method === 'POST') {
+        const rec = store.coreRecordings.find((r) => r.id === Number(verifyMatch[1]))
+        if (!rec) return sendJson(res, 404, { code: 'not_found', detail: 'Recording not found.' })
+        const vol =
+          rec.storage_volume_id !== null
+            ? store.coreStorageVolumes.find((v) => v.id === rec.storage_volume_id)
+            : null
+        const now = new Date().toISOString()
+        let reason: string | null = 'File verified at its registered source path.'
+        let permissionDenied = false
+        if (vol && vol.access_mode === 'permission_denied') {
+          permissionDenied = true
+          reason =
+            vol.permission_guidance ??
+            'Permission denied. Enable Removable Volumes in System Settings → Privacy & Security → Files & Folders.'
+        } else if (vol && !vol.is_online) {
+          rec.availability = 'disconnected'
+          reason = `Volume '${vol.name}' is disconnected. Reconnect it to access this file.`
+        } else if (rec.availability === 'missing' || rec.availability === 'changed') {
+          reason =
+            rec.availability === 'missing'
+              ? 'File not found at its registered source path. Use Relink file if moved or renamed.'
+              : 'File contents differ from the recorded SHA-256 fingerprint.'
+        } else {
+          rec.availability = 'available'
+          rec.file_verified = true
+          rec.last_verified_at = now
+        }
+        return sendJson(res, 200, {
+          recording_id: rec.id,
+          availability: rec.availability,
+          fingerprint_status: rec.fingerprint_status ?? (rec.sha256 ? 'ready' : 'pending'),
+          verified: rec.availability === 'available' && !permissionDenied,
+          rehashed: getQueryParam(queryString, 'force_hash') === 'true',
+          reason,
+          permission_guidance: permissionDenied ? vol?.permission_guidance ?? null : null,
+          source_path: serializeMockRecording(rec).source_path,
+          stored_sha256: rec.sha256,
+          computed_sha256: rec.availability === 'available' ? rec.sha256 : null,
+          checked_at: now,
+          recording: serializeMockRecording(rec),
+        })
+      }
+
+      const relinkMatch = sub.match(/^\/recordings\/(\d+)\/relink$/)
+      if (relinkMatch && method === 'POST') {
+        const rec = store.coreRecordings.find((r) => r.id === Number(relinkMatch[1]))
+        if (!rec) return sendJson(res, 404, { code: 'not_found', detail: 'Recording not found.' })
+        const body = await readJson(req)
+        const relPath = typeof body.relative_path === 'string' ? validateMockRelativePath(body.relative_path, false) : null
+        if (!relPath) {
+          return sendJson(res, 422, { code: 'validation_error', detail: 'Invalid relative_path.' })
+        }
+        const volId = typeof body.storage_volume_id === 'number' ? body.storage_volume_id : rec.storage_volume_id
+        const selectedVol =
+          volId !== null ? store.coreStorageVolumes.find((v) => v.id === volId) : null
+        const mountBase = (selectedVol?.mount_path ?? '/Volumes/StudioDeckMock').replace(/\/+$/, '')
+        const matchedFile = store.mockStorageFiles.find((f) => f.relative_path === relPath)
+        const candidateHash = matchedFile?.sha256 ?? computeMockSha256({ relPath, volId })
+        const now = new Date().toISOString()
+        if (rec.sha256 && candidateHash !== rec.sha256) {
+          if (body.register_as_new === true) {
+            const nextId = Math.max(0, ...store.coreRecordings.map((r) => r.id)) + 1
+            const newRec: MockCoreRecording = {
+              id: nextId,
+              game_id: rec.game_id,
+              storage_volume_id: volId ?? null,
+              filename: relPath.split('/').pop() ?? relPath,
+              original_filename: relPath.split('/').pop() ?? relPath,
+              relative_path: relPath,
+              source_path: `${mountBase}/${relPath}`,
+              volume_identity: selectedVol ? `vol:${selectedVol.volume_key}` : 'local:default',
+              file_extension: relPath.includes('.') ? relPath.slice(relPath.lastIndexOf('.')).toLowerCase() : '.mp4',
+              media_type: 'video/mp4',
+              sha256: candidateHash,
+              file_size_bytes: matchedFile?.file_size_bytes ?? 1024 * 1024,
+              fingerprint_status: 'ready',
+              fingerprint_progress_pct: 100,
+              last_verified_at: now,
+              duration_seconds: 120,
+              availability: 'available',
+              review_status: 'unreviewed',
+              workflow_status: 'active',
+              completed_at: null,
+              recorded_at: now,
+              ingested_at: now,
+              is_deleted: false,
+              file_verified: true,
+              notes: null,
+              media_metadata: null,
+              file_versions: [],
+              created_at: now,
+              updated_at: now,
+            }
+            store.coreRecordings.push(newRec)
+            return sendJson(res, 200, {
+              status: 'registered_new',
+              matched: false,
+              reason: `Registered as separate recording #${newRec.id}.`,
+              stored_sha256: rec.sha256,
+              candidate_sha256: candidateHash,
+              candidate_source_path: newRec.source_path,
+              recording: serializeMockRecording(newRec),
+            })
+          }
+          return sendJson(res, 200, {
+            status: 'hash_mismatch',
+            matched: false,
+            reason: 'SHA-256 mismatch. The selected file differs from the original recording and was not relinked.',
+            stored_sha256: rec.sha256,
+            candidate_sha256: candidateHash,
+            candidate_source_path: `${mountBase}/${relPath}`,
+            recording: serializeMockRecording(rec),
+          })
+        }
+        rec.relative_path = relPath
+        rec.storage_volume_id = volId ?? null
+        rec.source_path = `${mountBase}/${relPath}`
+        rec.filename = relPath.split('/').pop() ?? relPath
+        rec.availability = 'available'
+        rec.file_verified = true
+        rec.last_verified_at = now
+        rec.updated_at = now
+        return sendJson(res, 200, {
+          status: 'relinked',
+          matched: true,
+          reason: 'Recording relinked to verified source file.',
+          stored_sha256: rec.sha256,
+          candidate_sha256: candidateHash,
+          candidate_source_path: rec.source_path,
+          recording: serializeMockRecording(rec),
+        })
+      }
+
       if (sub === '/recordings' && method === 'GET') {
         const gameIdParam = getQueryParam(queryString, 'game_id')
+        const storageVolumeIdParam = getQueryParam(queryString, 'storage_volume_id')
         const availability = getQueryParam(queryString, 'availability')
         const reviewStatus = getQueryParam(queryString, 'review_status')
+        const workflowStatus = getQueryParam(queryString, 'workflow_status')
+        const attentionOnly = getQueryParam(queryString, 'attention_only') === 'true'
+        const processingOnly = getQueryParam(queryString, 'processing_only') === 'true'
         const includeDeleted = getQueryParam(queryString, 'include_deleted') === 'true'
         const search = (getQueryParam(queryString, 'search') ?? '').trim().toLowerCase()
-        const filtered = store.coreRecordings.filter((rec) => {
-          if (!includeDeleted && rec.is_deleted) return false
-          if (gameIdParam && rec.game_id !== Number(gameIdParam)) return false
-          if (availability && rec.availability !== availability) return false
-          if (reviewStatus && rec.review_status !== reviewStatus) return false
-          if (search && !rec.filename.toLowerCase().includes(search)) return false
-          return true
+        const sortBy = (getQueryParam(queryString, 'sort_by') ?? 'created_at').trim()
+        const sortDir = (getQueryParam(queryString, 'sort_dir') ?? 'desc').trim().toLowerCase()
+        const filtered = store.coreRecordings
+          .map(serializeMockRecording)
+          .filter((rec) => {
+            if (!includeDeleted && rec.is_deleted) return false
+            if (gameIdParam && rec.game_id !== Number(gameIdParam)) return false
+            if (storageVolumeIdParam && rec.storage_volume_id !== Number(storageVolumeIdParam)) return false
+            if (availability && rec.availability !== availability) return false
+            if (reviewStatus && rec.review_status !== reviewStatus) return false
+            if (workflowStatus && rec.workflow_status !== workflowStatus) return false
+            if (
+              attentionOnly &&
+              rec.availability !== 'missing' &&
+              rec.availability !== 'offline' &&
+              rec.availability !== 'disconnected' &&
+              rec.availability !== 'changed'
+            ) {
+              return false
+            }
+            if (
+              processingOnly &&
+              rec.availability !== 'pending_ingest' &&
+              rec.availability !== 'unverified'
+            ) {
+              return false
+            }
+            if (search) {
+              const hay = [
+                rec.filename,
+                rec.original_filename ?? '',
+                rec.relative_path,
+                rec.game_title ?? '',
+                ...rec.associated_project_names,
+              ]
+                .join(' ')
+                .toLowerCase()
+              if (!hay.includes(search)) return false
+            }
+            return true
+          })
+        const dir = sortDir === 'asc' ? 1 : -1
+        filtered.sort((a, b) => {
+          let cmp = 0
+          if (sortBy === 'completed_at') {
+            cmp = (a.completed_at ? Date.parse(a.completed_at) : 0) - (b.completed_at ? Date.parse(b.completed_at) : 0)
+          } else if (sortBy === 'filename') {
+            cmp = a.filename.localeCompare(b.filename)
+          } else {
+            cmp = Date.parse(a.created_at) - Date.parse(b.created_at)
+          }
+          return cmp !== 0 ? cmp * dir : b.id - a.id
         })
         return sendJson(res, 200, paginateCore(filtered))
+      }
+      const recordingActionMatch = sub.match(/^\/recordings\/(\d+)\/(complete|restore)$/)
+      if (recordingActionMatch && method === 'POST') {
+        const rec = store.coreRecordings.find((r) => r.id === Number(recordingActionMatch[1]))
+        if (!rec) return sendJson(res, 404, { code: 'not_found', detail: 'Recording not found.' })
+        const action = recordingActionMatch[2]
+        const now = new Date().toISOString()
+        if (action === 'complete') {
+          rec.workflow_status = 'completed'
+          rec.completed_at = rec.completed_at ?? now
+        } else {
+          rec.workflow_status = 'active'
+          rec.completed_at = null
+        }
+        rec.updated_at = now
+        return sendJson(res, 200, serializeMockRecording(rec))
       }
       const recordingIdMatch = sub.match(/^\/recordings\/(\d+)$/)
       if (recordingIdMatch && method === 'GET') {
         const rec = store.coreRecordings.find((r) => r.id === Number(recordingIdMatch[1]))
         if (!rec) return sendJson(res, 404, { code: 'not_found', detail: 'Recording not found.' })
-        return sendJson(res, 200, rec)
+        return sendJson(res, 200, serializeMockRecording(rec))
+      }
+      if (recordingIdMatch && method === 'PATCH') {
+        const rec = store.coreRecordings.find((r) => r.id === Number(recordingIdMatch[1]))
+        if (!rec) return sendJson(res, 404, { code: 'not_found', detail: 'Recording not found.' })
+        const body = await readJson(req)
+        const now = new Date().toISOString()
+        if (body.workflow_status === 'completed') {
+          rec.workflow_status = 'completed'
+          rec.completed_at = rec.completed_at ?? now
+        } else if (body.workflow_status === 'active') {
+          rec.workflow_status = 'active'
+          rec.completed_at = null
+        }
+        if (
+          body.review_status === 'unreviewed' ||
+          body.review_status === 'in_review' ||
+          body.review_status === 'reviewed' ||
+          body.review_status === 'flagged' ||
+          body.review_status === 'archived'
+        ) {
+          rec.review_status = body.review_status
+        }
+        if (typeof body.notes === 'string' || body.notes === null) rec.notes = body.notes
+        if (typeof body.game_id === 'number' || body.game_id === null) rec.game_id = body.game_id
+        rec.updated_at = now
+        return sendJson(res, 200, serializeMockRecording(rec))
+      }
+      if (recordingIdMatch && method === 'DELETE') {
+        const idx = store.coreRecordings.findIndex((r) => r.id === Number(recordingIdMatch[1]))
+        if (idx === -1) return sendJson(res, 404, { code: 'not_found', detail: 'Recording not found.' })
+        store.coreRecordings.splice(idx, 1)
+        res.statusCode = 204
+        res.end()
+        return
       }
 
       if (sub === '/projects') {
@@ -3523,13 +4971,17 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
             if (gameIdParam && p.game_id !== Number(gameIdParam)) return false
             if (statusFilter && p.status !== statusFilter) return false
             if (excludeStatus && p.status === excludeStatus) return false
-            if (
-              search &&
-              !p.name.toLowerCase().includes(search) &&
-              !(p.slug ?? '').toLowerCase().includes(search) &&
-              !(p.description ?? '').toLowerCase().includes(search)
-            ) {
-              return false
+            if (search) {
+              const gameTitle =
+                p.game_id !== null ? (store.coreGames.find((g) => g.id === p.game_id)?.title ?? '') : ''
+              if (
+                !p.name.toLowerCase().includes(search) &&
+                !(p.slug ?? '').toLowerCase().includes(search) &&
+                !(p.description ?? '').toLowerCase().includes(search) &&
+                !gameTitle.toLowerCase().includes(search)
+              ) {
+                return false
+              }
             }
             return true
           })
@@ -4204,6 +5656,7 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
           if (method === 'GET') {
             res.setHeader('Cache-Control', 'no-store')
             const lifecycleFilter = getQueryParam(queryString, 'lifecycle_status')
+            const completedOnly = getQueryParam(queryString, 'completed_only') === 'true'
             const aiStatusFilter = getQueryParam(queryString, 'ai_analysis_status')
             const projectIdParam = getQueryParam(queryString, 'project_id')
             const searchParam = getQueryParam(queryString, 'search')?.trim().toLowerCase() ?? ''
@@ -4212,14 +5665,27 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
 
             let items = store.visionReviews.slice()
             if (lifecycleFilter) items = items.filter((r) => r.lifecycle_status === lifecycleFilter)
+            else if (completedOnly) items = items.filter((r) => COMPLETED_REVIEW_LIFECYCLES.has(r.lifecycle_status))
             if (aiStatusFilter) items = items.filter((r) => r.ai_analysis_status === aiStatusFilter)
             if (projectIdParam) items = items.filter((r) => r.project_id === Number(projectIdParam))
             if (searchParam) {
-              items = items.filter(
-                (r) =>
+              items = items.filter((r) => {
+                const proj =
+                  r.project_id !== null
+                    ? store.coreProjects.find((p) => p.id === r.project_id)
+                    : null
+                const gameTitle =
+                  proj?.game_id != null
+                    ? (store.coreGames.find((g) => g.id === proj.game_id)?.title ?? '')
+                    : ''
+                return (
                   r.name.toLowerCase().includes(searchParam) ||
-                  (r.instructions ?? '').toLowerCase().includes(searchParam),
-              )
+                  (r.instructions ?? '').toLowerCase().includes(searchParam) ||
+                  (proj?.name ?? '').toLowerCase().includes(searchParam) ||
+                  gameTitle.toLowerCase().includes(searchParam) ||
+                  String(r.id) === searchParam
+                )
+              })
             }
             items.sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id)
             const total = items.length
@@ -4472,6 +5938,7 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
           edit.updated_at = now
           const reviewEdits = store.visionReviewProposedEdits.filter((e) => e.review_id === reviewId)
           const { previous: prevLc, next: nextLc } = reconcileMockReviewLifecycle(review, reviewEdits)
+          syncMockRecordingsForReviewLifecycle(review, prevLc)
           const approvalChanged = nextApproval !== prevApproval
           const eventType =
             approvalChanged && nextApproval === 'pending'
@@ -4611,6 +6078,7 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
           store.visionReviewProposedEdits.push(edit)
           const reviewEdits = store.visionReviewProposedEdits.filter((e) => e.review_id === reviewId)
           const { previous: prevLc, next: nextLc } = reconcileMockReviewLifecycle(review, reviewEdits)
+          syncMockRecordingsForReviewLifecycle(review, prevLc)
           let note = `Added proposed edit '${edit.title}' (pending approval)`
           if (prevLc === 'approved' && nextLc === 'in_review') {
             note += '; Review returned to in review'
@@ -4806,6 +6274,9 @@ export function createMockApiHandler(options: MockHandlerOptions = {}): MockMidd
             }
             if (typeof body.lifecycle_status === 'string') {
               review.lifecycle_status = body.lifecycle_status as MockReviewLifecycleStatus
+            }
+            if (review.lifecycle_status !== prevLifecycle) {
+              syncMockRecordingsForReviewLifecycle(review, prevLifecycle)
             }
             if (body.scheduled_upload_at !== undefined) {
               review.scheduled_upload_at =

@@ -18,6 +18,9 @@ import type {
   Project,
   Recording,
   RecordingImportResponse,
+  RecordingRegisterResponse,
+  RecordingRelinkResponse,
+  RecordingVerifyResponse,
 } from '../types/domain'
 
 export interface ProjectWriteInput {
@@ -399,19 +402,98 @@ export function adaptRecording(backend: BackendRecording): Recording {
     storage_volume_id: backend.storage_volume_id,
     original_filename: backend.original_filename,
     relative_path: backend.relative_path,
+    source_path: backend.source_path ?? null,
+    volume_identity: backend.volume_identity ?? null,
+    file_extension: backend.file_extension ?? null,
+    media_type: backend.media_type ?? null,
     sha256: backend.sha256,
+    source_mtime_ns: backend.source_mtime_ns ?? null,
+    source_modified_at: backend.source_modified_at ?? null,
+    source_device_id: backend.source_device_id ?? null,
+    source_inode: backend.source_inode ?? null,
+    fingerprint_status: backend.fingerprint_status ?? (backend.sha256 ? 'ready' : 'pending'),
+    fingerprint_progress_pct:
+      backend.fingerprint_progress_pct ?? (backend.sha256 ? 100 : 0),
+    fingerprint_error: backend.fingerprint_error ?? null,
+    last_verified_at: backend.last_verified_at ?? null,
     review_status: backend.review_status,
+    workflow_status: backend.workflow_status ?? 'active',
+    completed_at: backend.completed_at ?? null,
     recorded_at: backend.recorded_at,
     ingested_at: backend.ingested_at,
     is_deleted: backend.is_deleted,
     file_verified: backend.file_verified,
     notes: backend.notes,
+    game_title: backend.game_title ?? null,
+    storage_volume_name: backend.storage_volume_name ?? null,
+    associated_project_names: [...(backend.associated_project_names ?? [])],
     media_metadata: meta,
     file_versions: [...(backend.file_versions ?? [])].sort(
       (a, b) => b.version_number - a.version_number || b.id - a.id,
     ),
     created_at: backend.created_at,
     updated_at: backend.updated_at,
+  }
+}
+
+export function formatAvailabilityMeta(
+  availability: string | null | undefined,
+): { label: string; tone: 'ok' | 'info' | 'warn' | 'danger' | 'muted'; hint: string } {
+  switch ((availability ?? '').toLowerCase()) {
+    case 'available':
+      return {
+        label: 'Available',
+        tone: 'ok',
+        hint: 'Source file is accessible at its registered location.',
+      }
+    case 'unverified':
+      return {
+        label: 'Unverified',
+        tone: 'info',
+        hint: 'Referenced in place; fingerprint or verification has not completed yet.',
+      }
+    case 'pending_ingest':
+      return {
+        label: 'Processing',
+        tone: 'info',
+        hint: 'Metadata or fingerprint indexing is still in progress.',
+      }
+    case 'disconnected':
+      return {
+        label: 'Disconnected',
+        tone: 'warn',
+        hint: 'The external or removable drive is not currently connected. Reconnect it to access this recording.',
+      }
+    case 'offline':
+      return {
+        label: 'Offline',
+        tone: 'warn',
+        hint: 'The registered storage volume is currently offline.',
+      }
+    case 'changed':
+      return {
+        label: 'Changed',
+        tone: 'danger',
+        hint: 'The file at the source path no longer matches its recorded size, timestamp, or SHA-256 hash.',
+      }
+    case 'missing':
+      return {
+        label: 'Missing',
+        tone: 'danger',
+        hint: 'The file was not found at its registered source path on the connected volume. Use Relink file if it was moved or renamed.',
+      }
+    case 'archived':
+      return {
+        label: 'Archived',
+        tone: 'muted',
+        hint: 'Legacy archived availability state.',
+      }
+    default:
+      return {
+        label: availability ? availability : 'Unknown',
+        tone: 'muted',
+        hint: 'Availability state has not been verified.',
+      }
   }
 }
 
@@ -750,10 +832,19 @@ export const VIDEO_ACCEPT_ATTRIBUTE = ALLOWED_VIDEO_EXTENSIONS.join(',')
 export function formatFileSizeBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return '—'
   if (bytes === 0) return '0 B'
+  if (bytes >= 1_099_511_627_776) return `${(bytes / 1_099_511_627_776).toFixed(2)} TB`
   if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toFixed(2)} GB`
   if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(1)} MB`
   if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
   return `${bytes} B`
+}
+
+export function isSupportedVideoFilename(filename: string): boolean {
+  const name = filename.trim()
+  const dotIndex = name.lastIndexOf('.')
+  if (dotIndex < 0) return false
+  const ext = name.slice(dotIndex).toLowerCase()
+  return (ALLOWED_VIDEO_EXTENSIONS as readonly string[]).includes(ext)
 }
 
 export function validateVideoFile(
@@ -785,12 +876,194 @@ export function validateVideoFile(
   return null
 }
 
+export function validateUploadBatch<T extends Pick<File, 'name' | 'size' | 'type'>>(
+  files: T[],
+  maxBytes?: number,
+): { valid: T[]; rejected: Array<{ name: string; reason: string }> } {
+  const valid: T[] = []
+  const rejected: Array<{ name: string; reason: string }> = []
+  for (const file of files) {
+    const err = validateVideoFile(file, maxBytes)
+    if (err) {
+      rejected.push({ name: file.name || '(unnamed file)', reason: err })
+    } else {
+      valid.push(file)
+    }
+  }
+  return { valid, rejected }
+}
+
+export function isGameImagesRelativePath(relativePath: string | null | undefined): boolean {
+  if (!relativePath) return false
+  const cleaned = relativePath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase()
+  return cleaned === 'game_images' || cleaned.startsWith('game_images/')
+}
+
+export function getStorageVolumeAccessMode(
+  volume: Pick<BackendStorageVolume, 'is_online' | 'is_writable' | 'access_mode'>,
+): 'read_write' | 'read_only' | 'permission_denied' | 'unavailable' {
+  if (volume.access_mode === 'permission_denied') return 'permission_denied'
+  if (!volume.is_online) return 'unavailable'
+  if (
+    volume.access_mode === 'read_write' ||
+    volume.access_mode === 'read_only' ||
+    volume.access_mode === 'unavailable'
+  ) {
+    return volume.access_mode
+  }
+  if (volume.is_writable === false) return 'read_only'
+  return 'read_write'
+}
+
+export function canBrowseVolume(
+  volume: BackendStorageVolume | null | undefined,
+): { allowed: boolean; reason: string | null } {
+  if (!volume) {
+    return { allowed: false, reason: 'Select a storage volume to browse.' }
+  }
+  const mode = getStorageVolumeAccessMode(volume)
+  if (mode === 'permission_denied') {
+    return {
+      allowed: false,
+      reason:
+        volume.permission_guidance ||
+        volume.unavailable_reason ||
+        `macOS blocked access to "${volume.name}". Enable Removable Volumes in System Settings → Privacy & Security → Files & Folders.`,
+    }
+  }
+  if (mode === 'unavailable') {
+    return {
+      allowed: false,
+      reason: volume.unavailable_reason || `Storage volume "${volume.name}" is currently unavailable.`,
+    }
+  }
+  return { allowed: true, reason: null }
+}
+
+export function canUploadToVolume(
+  volume: BackendStorageVolume | null | undefined,
+): { allowed: boolean; reason: string | null } {
+  if (!volume) {
+    return { allowed: false, reason: 'Select an available writable storage volume before uploading.' }
+  }
+  const mode = getStorageVolumeAccessMode(volume)
+  if (mode === 'permission_denied') {
+    return {
+      allowed: false,
+      reason:
+        volume.permission_guidance ||
+        volume.unavailable_reason ||
+        `macOS blocked access to "${volume.name}". Enable Removable Volumes in System Settings → Privacy & Security → Files & Folders.`,
+    }
+  }
+  if (mode === 'unavailable') {
+    return {
+      allowed: false,
+      reason:
+        volume.unavailable_reason ||
+        `Storage volume "${volume.name}" is disconnected or unavailable.`,
+    }
+  }
+  if (mode === 'read_only') {
+    return {
+      allowed: false,
+      reason: `Storage volume "${volume.name}" is read-only and cannot accept uploads.`,
+    }
+  }
+  return { allowed: true, reason: null }
+}
+
+export function selectInitialStorageVolume(
+  volumes: BackendStorageVolume[],
+  source: 'device' | 'storage',
+): BackendStorageVolume | null {
+  const isPreferred = (vol: BackendStorageVolume) =>
+    source === 'device' ? canUploadToVolume(vol).allowed : canBrowseVolume(vol).allowed
+  const isBrowseable = (vol: BackendStorageVolume) => canBrowseVolume(vol).allowed
+  return (
+    volumes.find((vol) => vol.is_default && isPreferred(vol)) ??
+    volumes.find((vol) => isPreferred(vol)) ??
+    (source === 'device'
+      ? (volumes.find((vol) => vol.is_default && isBrowseable(vol)) ??
+        volumes.find((vol) => isBrowseable(vol)))
+      : undefined) ??
+    volumes.find((vol) => vol.is_default) ??
+    volumes[0] ??
+    null
+  )
+}
+
+export function formatStorageVolumeOptionLabel(volume: BackendStorageVolume): string {
+  const mode = getStorageVolumeAccessMode(volume)
+  const accessLabel =
+    mode === 'read_write'
+      ? 'Read/Write'
+      : mode === 'read_only'
+        ? 'Read-only'
+        : mode === 'permission_denied'
+          ? 'Permission required'
+          : 'Unavailable'
+  const capacityParts: string[] = []
+  if (volume.free_bytes !== null && volume.free_bytes !== undefined) {
+    if (volume.total_bytes !== null && volume.total_bytes !== undefined) {
+      capacityParts.push(
+        `${formatFileSizeBytes(volume.free_bytes)} free of ${formatFileSizeBytes(volume.total_bytes)}`,
+      )
+    } else {
+      capacityParts.push(`${formatFileSizeBytes(volume.free_bytes)} free`)
+    }
+  } else if (volume.total_bytes !== null && volume.total_bytes !== undefined) {
+    capacityParts.push(`${formatFileSizeBytes(volume.total_bytes)} total`)
+  }
+  const suffix = [accessLabel, ...capacityParts].join(' · ')
+  return `${volume.name} — ${suffix}`
+}
+
+export function buildSubpathBreadcrumbs(
+  subpath: string,
+): Array<{ label: string; subpath: string }> {
+  const crumbs: Array<{ label: string; subpath: string }> = [{ label: 'Root', subpath: '' }]
+  const cleaned = subpath.replace(/^\/+|\/+$/g, '')
+  if (!cleaned) return crumbs
+  const parts = cleaned.split('/').filter(Boolean)
+  let acc = ''
+  for (const part of parts) {
+    acc = acc ? `${acc}/${part}` : part
+    crumbs.push({ label: part, subpath: acc })
+  }
+  return crumbs
+}
+
+export function chunkItems<T>(items: T[], chunkSize = 200): T[][] {
+  const size = Math.max(1, Math.floor(chunkSize))
+  const chunks: T[][] = []
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size))
+  }
+  return chunks
+}
+
 export function adaptStorageVolume(volume: BackendStorageVolume): BackendStorageVolume {
+  const total = volume.total_bytes ?? null
+  const free = volume.free_bytes ?? null
+  const computedUsed =
+    volume.used_bytes !== undefined && volume.used_bytes !== null
+      ? volume.used_bytes
+      : total !== null && free !== null
+        ? Math.max(0, total - free)
+        : null
+  const accessMode = getStorageVolumeAccessMode(volume)
   return {
     ...volume,
     mount_verified: Boolean(volume.mount_verified),
     is_online: Boolean(volume.is_online),
     is_default: Boolean(volume.is_default),
+    is_approved: Boolean(volume.is_approved ?? volume.mount_verified),
+    is_writable: Boolean(volume.is_writable ?? accessMode === 'read_write'),
+    access_mode: accessMode,
+    unavailable_reason: volume.unavailable_reason ?? null,
+    permission_guidance: volume.permission_guidance ?? null,
+    used_bytes: computedUsed,
   }
 }
 
@@ -814,6 +1087,58 @@ export function adaptImportResponse(
       ...item,
       recording: item.recording ? adaptRecording(item.recording) : null,
     })),
+  }
+}
+
+export interface RawRecordingRegisterResponse {
+  registered_count: number
+  updated_count?: number
+  skipped_count: number
+  error_count: number
+  fingerprints_queued: number
+  results: Array<
+    Omit<RecordingRegisterResponse['results'][number], 'recording'> & {
+      recording: BackendRecording | null
+    }
+  >
+}
+
+export function adaptRegisterResponse(
+  response: RawRecordingRegisterResponse,
+): RecordingRegisterResponse {
+  return {
+    ...response,
+    updated_count: response.updated_count ?? 0,
+    results: response.results.map((item) => ({
+      ...item,
+      recording: item.recording ? adaptRecording(item.recording) : null,
+    })),
+  }
+}
+
+export interface RawRecordingVerifyResponse extends Omit<RecordingVerifyResponse, 'recording'> {
+  recording: BackendRecording
+}
+
+export function adaptVerifyResponse(
+  response: RawRecordingVerifyResponse,
+): RecordingVerifyResponse {
+  return {
+    ...response,
+    recording: adaptRecording(response.recording),
+  }
+}
+
+export interface RawRecordingRelinkResponse extends Omit<RecordingRelinkResponse, 'recording'> {
+  recording: BackendRecording | null
+}
+
+export function adaptRelinkResponse(
+  response: RawRecordingRelinkResponse,
+): RecordingRelinkResponse {
+  return {
+    ...response,
+    recording: response.recording ? adaptRecording(response.recording) : null,
   }
 }
 

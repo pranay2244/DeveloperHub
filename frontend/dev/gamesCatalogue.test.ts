@@ -12,7 +12,7 @@ import {
   validateGameSlug,
 } from '../src/services/gameCutAdapter.ts'
 import { gameCutApi } from '../src/services/gameCutApi.ts'
-import { formatHashRoute, parseHashRoute } from '../src/utils/routing.ts'
+import { formatRoute, parseRoute } from '../src/utils/routing.ts'
 
 const VALID_PNG_BYTES = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -117,8 +117,8 @@ async function invokeMock(
   }
 }
 
-test('games routing parses and formats #/gamecut/games', () => {
-  const route = parseHashRoute('#/gamecut/games')
+test('games routing parses and formats /gamecut/games', () => {
+  const route = parseRoute('/gamecut/games')
   assert.deepEqual(route, {
     section: 'service',
     service: 'gamecut',
@@ -128,7 +128,7 @@ test('games routing parses and formats #/gamecut/games', () => {
     projectId: undefined,
     deliverableId: undefined,
   })
-  assert.equal(formatHashRoute({ section: 'service', service: 'gamecut', view: 'games' }), '#/gamecut/games')
+  assert.equal(formatRoute({ section: 'service', service: 'gamecut', view: 'games' }), '/gamecut/games')
 })
 
 test('slugifyGameTitle, validateGameSlug, image URL/file validators, and tag helpers work strictly', () => {
