@@ -269,7 +269,7 @@ def test_filtering_by_service_event_type_status_and_search(client: TestClient) -
         client,
         title="Weekly DevHub Sync",
         description="Plan 100%_coverage milestone",
-        service="developerhub",
+        service="studiodeck",
         event_type="meeting",
         status="cancelled",
         start_at="2026-12-28T13:00:00Z",
@@ -293,7 +293,7 @@ def test_filtering_by_service_event_type_status_and_search(client: TestClient) -
 
     by_literal_wildcard = client.get("/api/calendar/events", params={"search": "100%_coverage"}).json()
     assert by_literal_wildcard["total"] == 1
-    assert by_literal_wildcard["items"][0]["service"] == "developerhub"
+    assert by_literal_wildcard["items"][0]["service"] == "studiodeck"
 
 
 def test_date_range_overlap_and_point_in_time_semantics(client: TestClient) -> None:
@@ -428,7 +428,7 @@ def test_utc_normalization_across_offsets(client: TestClient) -> None:
         start_at="2026-12-28T09:30:00-05:00",
         end_at="2026-12-28T21:00:00+05:30",  # 2026-12-28T15:30:00Z
         timezone="America/New_York",
-        source_type="developerhub_release",
+        source_type="studiodeck_release",
         source_id="v1.0",
     )
     assert datetime.fromisoformat(created["start_at"].replace("Z", "+00:00")) == datetime(
