@@ -20,7 +20,7 @@ from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from app.db.base import Base
 
-CALENDAR_SERVICES: tuple[str, ...] = ("gamecut", "codeacademy", "developerhub")
+CALENDAR_SERVICES: tuple[str, ...] = ("gamecut", "codeacademy", "studiodeck")
 CALENDAR_EVENT_TYPES: tuple[str, ...] = (
     "deadline",
     "milestone",
@@ -72,7 +72,7 @@ class CalendarEvent(Base):
     __tablename__ = "calendar_events"
     __table_args__ = (
         CheckConstraint(
-            "service IN ('gamecut', 'codeacademy', 'developerhub')",
+            "service IN ('gamecut', 'codeacademy', 'studiodeck')",
             name="service_valid",
         ),
         CheckConstraint(
