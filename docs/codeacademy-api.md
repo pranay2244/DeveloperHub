@@ -1,6 +1,6 @@
-# CodeAcademy Unified Backend API (Phase 5B)
+# CodeAcademy API (StudioDeck)
 
-Base prefix: **`/api/codeacademy`** (mounted inside the unified DeveloperHub FastAPI backend alongside GameCut—single SQLite database, single SQLAlchemy `Base`, single Alembic history).
+Base prefix: **`/api/codeacademy`** (mounted inside the unified StudioDeck FastAPI backend alongside GameCut—single SQLite database, single SQLAlchemy `Base`, single Alembic history).
 
 ## Endpoints
 
