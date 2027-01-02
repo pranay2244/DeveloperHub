@@ -14,7 +14,7 @@ DEFAULT_DB_PATH: Path = BACKEND_DIR / "data" / "studiodeck.db"
 
 
 class Settings(BaseSettings):
-    """Environment-driven settings for the unified DeveloperHub FastAPI backend."""
+    """Environment-driven settings for the unified StudioDeck FastAPI backend."""
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",
