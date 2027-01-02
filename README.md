@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: GPL-3.0 -->
 
 # DeveloperHub
 
@@ -208,12 +208,14 @@ Additional design and API reference docs live under [`docs/`](docs/):
 4. Before opening a PR, run the relevant checks locally:
    - Backend: `python -m compileall -q app migrations tests && pytest`
    - Frontend (from `frontend/`): `npm run lint && npm test && npm run build`
-5. Contributions to DeveloperHub are accepted under the repository's `GPL-3.0-or-later` licence.
+5. Contributions to StudioDeck are accepted under the repository's `GPL-3.0` licence.
 
 ## Licence
 
-Copyright (C) 2026 DeveloperHub contributors.
+Copyright (C) 2027 Pranay Kumar.
 
-DeveloperHub is licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`). See the complete, unmodified licence text in [`LICENSE`](LICENSE).
+Pranay Kumar is the original author of StudioDeck. See [`NOTICE`](NOTICE) for author attribution and profile information.
+
+StudioDeck is licensed under the **GNU General Public License version 3 only** (`GPL-3.0`). See [`LICENSE`](LICENSE) for the licence text.
 
 Third-party software dependencies, libraries, fonts, icons, and external assets included or referenced by this project remain governed by their own respective licences and are **not** automatically relicensed under the GPL.
