@@ -1,4 +1,6 @@
-# Unified SQLite Database Migration Plan
+# Historical Proposal: Unified SQLite Database Migration Plan
+
+> **Historical design document — not the current architecture or migration instructions.** This proposal predates the unified StudioDeck backend and is retained for context. Its separate-backend assumptions, inferred schema, and `developerhub.db` filename are obsolete. For current architecture and setup, use the [root README](../README.md), `backend/app/`, and the current Alembic migration chain.
 
 > **Audit status (Step 1 gap)**: This workspace contains **only the `DeveloperHub` frontend**. The actual **GameCut (`:8001`, which now also hosts Vision Review)** and **CodeAcademy (`:8000`)** FastAPI backend repositories, SQLAlchemy/ORM models, Alembic migrations, and SQLite database files are **not present in this container**. Every backend table and column below is inferred strictly from the frontend API contracts currently in `/frontend/src/services/apiClient.ts` and `/frontend/src/services/visionReviewApi.ts`, and **must be reconciled against the real backend repos before running any migration or writing central FastAPI models.**
 
