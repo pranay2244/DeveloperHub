@@ -1,4 +1,4 @@
-# DeveloperHub Shared Calendar Module (`/api/calendar`)
+# StudioDeck Shared Calendar Module (`/api/calendar`)
 
 > **Phase 6B Status:** Database ORM model (`CalendarEvent`), Alembic migration (`0005_calendar_events`), Pydantic v2 schemas, reusable service layer (including cross-module integration helpers), and FastAPI HTTP API under `/api/calendar` are **implemented**.
 >
@@ -160,7 +160,7 @@ Response (`201 Created`):
 Results are ordered deterministically by `start_at ASC, id ASC`.
 
 ### Error Responses
-Domain errors follow the DeveloperHub `{ "code": "...", "detail": "..." }` format; FastAPI/Pydantic request validation errors return standard HTTP `422`.
+Domain errors use the shared API `{ "code": "...", "detail": "..." }` format; FastAPI/Pydantic request validation errors return standard HTTP `422`.
 
 | Status | `code` | Cause |
 | --- | --- | --- |
