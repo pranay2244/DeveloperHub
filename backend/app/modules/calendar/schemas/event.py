@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, 
 
 from app.modules.calendar.models.event import normalize_utc, validate_iana_timezone
 
-CalendarService = Literal["gamecut", "codeacademy", "developerhub"]
+CalendarService = Literal["gamecut", "codeacademy", "studiodeck"]
 CalendarEventType = Literal[
     "deadline",
     "milestone",
