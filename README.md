@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0 -->
 
-# DeveloperHub
+# StudioDeck
 
-DeveloperHub is a unified, local-first workspace for managing **GameCut** (gameplay recording, media processing, Vision Review, and YouTube publishing) and **CodeAcademy** (topics, content pieces, and production workflows) in a single browser application backed by one FastAPI service and SQLite database.
+StudioDeck is a unified, local-first workspace for managing **GameCut** (gameplay recording, media processing, Vision Review, and YouTube publishing) and **CodeAcademy** (topics, content pieces, and production workflows) in a single browser application backed by one FastAPI service and SQLite database.
 
 > **Repository status:** Under active development. Development branch: `feature/unified-backend-phase-1`; stable branch: `main`.
 
@@ -184,7 +184,7 @@ npm run build    # tsc -b && vite build
 
 - **Never commit:** `.env` files, `VAULT_MASTER_KEY`, OAuth client secrets or refresh tokens, SQLite database files (`*.db`, `*.db-wal`, `*.db-shm`), media files, or private keys.
 - **Back up vault keys separately:** Losing `VAULT_MASTER_KEY` requires re-entering encrypted vault credentials. Do not store the master key in SQLite or Git.
-- **Do not expose unauthenticated:** DeveloperHub binds to loopback (`127.0.0.1`) by default. The backend refuses to start on a non-loopback `HOST` unless **both** `SETTINGS_ADMIN_PASSPHRASE` (meeting `SETTINGS_MIN_PASSPHRASE_LENGTH`) and `SETTINGS_TLS_PROXY_ENABLED=true` are configured. CORS and `localhost` binding are not substitutes for authentication.
+- **Do not expose unauthenticated:** StudioDeck binds to loopback (`127.0.0.1`) by default. The backend refuses to start on a non-loopback `HOST` unless **both** `SETTINGS_ADMIN_PASSPHRASE` (meeting `SETTINGS_MIN_PASSPHRASE_LENGTH`) and `SETTINGS_TLS_PROXY_ENABLED=true` are configured. CORS and `localhost` binding are not substitutes for authentication.
 - **Passphrase recovery:** Setting `SETTINGS_ADMIN_PASSPHRASE` in `backend/.env` overrides any passphrase hash saved in SQLite and temporarily disables first-run setup.
 - **Reporting security issues:** Do not open public issues with live credentials, tokens, or private logs. Rotate any accidentally exposed secret immediately and purge it from Git history.
 
