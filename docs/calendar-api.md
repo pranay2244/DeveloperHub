@@ -15,7 +15,7 @@ Registered on the shared SQLAlchemy 2.x `Base` (`app.modules.calendar.models.Cal
 | `id` | `INTEGER` | No | Auto-increment | Primary key (`pk_calendar_events`) |
 | `title` | `VARCHAR(200)` | No | — | Non-empty (`length(trim(title)) > 0`) |
 | `description` | `TEXT` | Yes | `NULL` | Optional event details |
-| `service` | `VARCHAR(32)` | No | — | `gamecut`, `codeacademy`, or `developerhub` |
+| `service` | `VARCHAR(32)` | No | — | `gamecut`, `codeacademy`, or `studiodeck` |
 | `event_type` | `VARCHAR(32)` | No | — | `deadline`, `milestone`, `production`, `publishing`, `meeting`, `reminder`, or `other` |
 | `status` | `VARCHAR(32)` | No | `'scheduled'` | `scheduled`, `completed`, or `cancelled` |
 | `start_at` | `DATETIME (TZ)` | No | — | Stored and serialized in UTC |
@@ -31,7 +31,7 @@ Registered on the shared SQLAlchemy 2.x `Base` (`app.modules.calendar.models.Cal
 | `updated_at` | `DATETIME (TZ)` | No | UTC now | Read-only audit update timestamp |
 
 ### Supported Enum Values
-- **`service`**: `gamecut`, `codeacademy`, `developerhub`
+- **`service`**: `gamecut`, `codeacademy`, `studiodeck`
 - **`event_type`**: `deadline`, `milestone`, `production`, `publishing`, `meeting`, `reminder`, `other`
 - **`status`**: `scheduled`, `completed`, `cancelled`
 
@@ -148,7 +148,7 @@ Response (`201 Created`):
 `GET /api/calendar/events` supports:
 - `start_at_from` (ISO-8601 datetime)
 - `start_at_to` (ISO-8601 datetime)
-- `service` (`gamecut` | `codeacademy` | `developerhub`)
+- `service` (`gamecut` | `codeacademy` | `studiodeck`)
 - `event_type` (`deadline` | `milestone` | `production` | `publishing` | `meeting` | `reminder` | `other`)
 - `status` (`scheduled` | `completed` | `cancelled`)
 - `source_type` (exact match)
