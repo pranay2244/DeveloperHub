@@ -6,7 +6,10 @@ export interface ProxyRule {
   rewrite: (path: string) => string
 }
 
-export const DEFAULT_DEVELOPERHUB_URL = 'http://127.0.0.1:8000'
+export const DEFAULT_STUDIODECK_API_URL = 'http://127.0.0.1:8000'
+
+/** @deprecated Use DEFAULT_STUDIODECK_API_URL. */
+export const DEFAULT_DEVELOPERHUB_URL = DEFAULT_STUDIODECK_API_URL
 
 /**
  * Resolves API_MODE strictly. Defaults to 'real' so local development never
@@ -47,13 +50,16 @@ export function parseAllowedHosts(raw?: string): string[] | true | undefined {
 }
 
 /**
- * Builds Vite proxy rules for the unified DeveloperHub FastAPI backend.
- * Proxies every /api/* request (health, gamecut, vision-review, codeacademy, calendar)
- * to DEVELOPERHUB_API_URL without stripping or rewriting path prefixes.
+ * Builds the single Vite proxy to the unified StudioDeck FastAPI backend.
+ * STUDIODECK_API_URL is canonical; DEVELOPERHUB_API_URL remains a legacy
+ * fallback so existing local environment files continue to work.
+ * If both are non-empty, STUDIODECK_API_URL takes precedence.
  */
 export function buildRealProxyConfig(env: Record<string, string | undefined>): Record<string, ProxyRule> {
-  const rawTarget = (env.DEVELOPERHUB_API_URL ?? '').trim()
-  const target = (rawTarget || DEFAULT_DEVELOPERHUB_URL).replace(/\/+$/, '')
+  const canonicalTarget = (env.STUDIODECK_API_URL ?? '').trim()
+  const legacyTarget = (env.DEVELOPERHUB_API_URL ?? '').trim()
+  const rawTarget = canonicalTarget || legacyTarget
+  const target = (rawTarget || DEFAULT_STUDIODECK_API_URL).replace(/\/+$/, '')
 
   return {
     '/api': {
