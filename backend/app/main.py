@@ -76,14 +76,14 @@ async def _lifespan(application: FastAPI) -> AsyncIterator[None]:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    """Create and configure the unified DeveloperHub FastAPI application."""
+    """Create and configure the unified StudioDeck FastAPI application."""
     cfg = settings or get_settings()
     validate_external_bind_safety(cfg)
 
     application = FastAPI(
         title=cfg.app_name,
         version="0.1.0",
-        description="Unified backend for GameCut, CodeAcademy, and shared DeveloperHub features.",
+        description="Unified backend for GameCut, CodeAcademy, and shared StudioDeck features.",
         lifespan=_lifespan,
     )
     application.state.settings = cfg
