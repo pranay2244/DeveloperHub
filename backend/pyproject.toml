@@ -3,7 +3,7 @@ requires = ["setuptools>=69.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "developerhub-backend"
+name = "studiodeck-backend"
 version = "0.1.0"
 description = "Unified FastAPI backend for StudioDeck (GameCut, CodeAcademy, and shared modules)."
 readme = "README.md"
