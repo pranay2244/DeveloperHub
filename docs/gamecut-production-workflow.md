@@ -1,4 +1,6 @@
-# GameCut Production, Review History & YouTube Publishing Contract
+# Historical Design: GameCut Production, Review History & YouTube Publishing
+
+> **Historical design document — not the current API contract.** This document predates the unified StudioDeck backend and contains earlier port, proxy, and API assumptions. It is retained as design history; verify current behaviour against the implementation, tests, and [GameCut API reference](gamecut-api.md).
 
 This document specifies the minimal SQLite schema additions and FastAPI endpoints required in the **real local GameCut backend** (`http://127.0.0.1:8001`, configured via `GAMECUT_API_URL`) to support the DeveloperHub Review Projects, multiple deliverables per project, revision-preserving Review History, Renders & Exports, and YouTube Publishing Wizard.
 
