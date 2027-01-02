@@ -1,39 +1,67 @@
-# DeveloperHub Frontend
+<!-- SPDX-License-Identifier: GPL-3.0 -->
 
-Unified React + TypeScript + Vite frontend for GameCut, Vision Review, CodeAcademy, Pipeline, Calendar, and Analytics.
+# StudioDeck Frontend
 
-- Proxies all `/api/*` requests in real mode to the unified FastAPI backend (`DEVELOPERHUB_API_URL`, default `http://127.0.0.1:8000`).
-- Supports isolated mock preview mode (`API_MODE=mock`) for UI development without a running backend.
-- Standalone npm project using `frontend/package.json` and `frontend/package-lock.json`.
+The unified React + TypeScript + Vite browser application for StudioDeck. It includes the GameCut, Vision Review, CodeAcademy, Pipeline, Calendar, Analytics, and Settings experiences.
 
-## Local Setup & Scripts
+- In real mode, Vite proxies all `/api/*` requests to the single unified FastAPI backend.
+- In mock mode, an isolated in-memory mock API is used without connecting to the backend.
+- This is a standalone npm project managed by `frontend/package.json` and `frontend/package-lock.json`.
 
-Copy the root environment template if needed, then run commands from `frontend/`:
+## Local setup
+
+From the repository root, create the root environment file if it does not exist:
 
 ```bash
-cp .env.example .env   # from repository root
+cp .env.example .env
+```
+
+Then run from `frontend/`:
+
+```bash
 cd frontend
 npm ci
-npm run dev:local      # API_MODE=real on port 5173 (requires unified backend on :8000)
+npm run dev:local
 ```
 
-Other common commands:
+The local script selects real API mode on port 5173 and expects the unified backend at `http://127.0.0.1:8000`.
+
+## Scripts
 
 ```bash
-npm run dev:mock    # API_MODE=mock on port 3000 (no backend required)
-npm run lint        # tsc -b --noEmit
-npm test            # Node built-in test runner (requires Node 22 LTS)
-npm run build       # tsc -b && vite build
+npm run dev:local   # Real API mode, port 5173
+npm run dev:mock    # Isolated mock mode, port 3000
+npm run lint        # TypeScript project checks
+npm test            # Node built-in test runner (Node 22 LTS recommended)
+npm run build       # Type-check and create the Vite production build
 ```
 
-## Local Hostnames (`ALLOWED_HOSTS`)
+## API proxy configuration
 
-By default, Vite enforces strict loopback host validation (`localhost`, `127.0.0.1`, and IP addresses only). Do **not** hardcode personal hostnames in `vite.config.ts` or set `ALLOWED_HOSTS=true` outside isolated cloud sandboxes.
+The proxy is implemented in `dev/apiConfig.ts` and used by `vite.config.ts`.
 
-To access the dev/preview server via a LAN or mDNS hostname (for example, from another device pointing at a local Mac mini or workstation), set `ALLOWED_HOSTS` in your untracked root `.env` (or `frontend/.env`):
+- `API_MODE=real` (default) registers one `/api` proxy to the unified FastAPI backend. Request paths are preserved. Backend errors are not silently replaced with mock responses.
+- `API_MODE=mock` registers the mock API plugin and does not configure the real backend proxy.
+- `DEVELOPERHUB_API_URL` is the existing environment-variable name for the Vite proxy target. Despite the historical name, it points to the StudioDeck unified backend; it is not a backend setting and is not exposed to browser JavaScript.
+- Its default target is `http://127.0.0.1:8000`.
+
+For example, in the root `.env` or `frontend/.env`:
+
+```env
+API_MODE=real
+DEVELOPERHUB_API_URL=http://127.0.0.1:8000
+```
+
+The variable name is retained for compatibility for now. Renaming it requires a deliberate migration with a documented fallback, rather than a cosmetic documentation-only change.
+
+## Local hostnames
+
+Vite keeps strict host validation by default. To access the dev/preview server through a LAN or mDNS hostname, add the exact hostname to `ALLOWED_HOSTS` in the root `.env` or `frontend/.env`:
 
 ```env
 ALLOWED_HOSTS=my-workstation.local,192.168.1.50
 ```
 
-See the root [`README.md`](../README.md) for full backend, database, testing, and security documentation.
+Do not hardcode personal hostnames in the committed Vite configuration or set `ALLOWED_HOSTS=true` as a general workaround.
+
+See the root [README](../README.md) for the complete project architecture, backend setup, database migrations, environment configuration, testing, and security guidance.
