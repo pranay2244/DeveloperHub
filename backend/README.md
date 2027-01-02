@@ -13,7 +13,7 @@ For the complete project overview, frontend setup, environment reference, data-s
 - Shared SQLAlchemy 2.x declarative `Base` and session/engine in `app/db/`.
 - Domain modules in `app/modules/`.
 - API routes mounted under `/api` by default.
-- Alembic migrations in `migrations/versions/`; the current migration head is the repository's latest revision (currently `0017_vision_review_ai_jobs`).
+- Alembic migrations in `migrations/versions/`; the current migration head is the repository's latest revision (currently `0018_studiodeck_calendar_service`).
 - SQLite database defaults to `backend/data/studiodeck.db`.
 
 The schema is managed through Alembic. Do not use `Base.metadata.create_all()` as a replacement for migrations.
