@@ -1,4 +1,6 @@
-# Vision Review Contract & GameCut FastAPI Integration
+# Historical Design: Vision Review Contract & GameCut FastAPI Integration
+
+> **Historical design document — not the current integration contract.** This document predates the unified StudioDeck backend and contains earlier backend-location and proxy assumptions. It is retained as design history; use the [Vision Review API reference](vision-review-api.md) and current implementation for authoritative behaviour.
 
 Vision Review is a first-class React workspace inside **GameCut** (`frontend/src/pages/vision-review/`) routed through the single **GameCut FastAPI backend** (`GAMECUT_API_URL`, default `http://127.0.0.1:8001`).
 
