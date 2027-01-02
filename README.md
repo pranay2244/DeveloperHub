@@ -51,9 +51,10 @@ The frontend's Vite configuration loads server-side environment variables from t
 
 The proxy target is configured by:
 
-- **`DEVELOPERHUB_API_URL`** — optional Vite-side backend base URL. It is read in `frontend/dev/apiConfig.ts` by `buildRealProxyConfig()` and used as the target for the Vite `/api` proxy.
-- **Default:** `http://127.0.0.1:8000`, defined by `DEFAULT_DEVELOPERHUB_URL` in that same file.
-- **Example:** `DEVELOPERHUB_API_URL=http://127.0.0.1:8000`.
+- **`STUDIODECK_API_URL`** — canonical optional Vite-side backend base URL. It is read in `frontend/dev/apiConfig.ts` by `buildRealProxyConfig()` and used as the target for the Vite `/api` proxy.
+- **Legacy fallback:** `DEVELOPERHUB_API_URL` remains supported for existing environment files. If both variables contain non-empty values, `STUDIODECK_API_URL` wins; if it is unset or blank, the legacy value is used.
+- **Default:** `http://127.0.0.1:8000`, defined by `DEFAULT_STUDIODECK_API_URL` in that same file.
+- **Example:** `STUDIODECK_API_URL=http://127.0.0.1:8000`.
 - It is **not** a FastAPI setting, does not configure the backend bind address, and is not a `VITE_` variable exposed to browser JavaScript. It is consumed by the Vite development/preview server.
 - The older `GAMECUT_API_URL` and `CODEACADEMY_API_URL` variables do not configure separate services in the current unified proxy implementation. The proxy creates one `/api` rule and ignores those legacy values.
 
@@ -86,7 +87,7 @@ The root `.env.example` is a variable-name template. Add or uncomment values in 
 ```env
 API_MODE=real
 DEV_PORT=5173
-DEVELOPERHUB_API_URL=http://127.0.0.1:8000
+STUDIODECK_API_URL=http://127.0.0.1:8000
 ```
 
 The frontend also loads a `frontend/.env` file if you prefer to keep frontend-only settings there. Do not put secrets in variables that are bundled into client code; the Vite configuration reads these settings server-side.
@@ -188,7 +189,7 @@ The first command performs one polling cycle; the second runs continuously until
 
 There are two separate environment files:
 
-- **Root `.env`:** frontend/Vite server settings such as `API_MODE`, `DEV_PORT`, `DEV_HOST`, `ALLOWED_HOSTS`, and `DEVELOPERHUB_API_URL`.
+- **Root `.env`:** frontend/Vite server settings such as `API_MODE`, `DEV_PORT`, `DEV_HOST`, `ALLOWED_HOSTS`, and `STUDIODECK_API_URL` (with `DEVELOPERHUB_API_URL` supported as a legacy fallback).
 - **`backend/.env`:** FastAPI, database, media, worker, AI, YouTube, vault, and Settings security configuration.
 
 The root and backend `.env.example` files are templates, not a guarantee that every variable has a non-empty value in the template. Defaults are defined in the Vite configuration and backend settings class.
@@ -200,7 +201,7 @@ The root and backend `.env.example` files are templates, not a guarantee that ev
 | `API_MODE` | `real` | `real` proxies to FastAPI; `mock` uses the in-memory mock API. |
 | `DEV_PORT` | `5173` in real mode; `3000` in mock mode | Vite dev and preview port. |
 | `DEV_HOST` | `0.0.0.0` | Network interface on which Vite listens. |
-| `DEVELOPERHUB_API_URL` | `http://127.0.0.1:8000` | Unified FastAPI proxy target in real mode. |
+| `STUDIODECK_API_URL` | `http://127.0.0.1:8000` | Canonical unified FastAPI proxy target in real mode; `DEVELOPERHUB_API_URL` is a legacy fallback. |
 | `ALLOWED_HOSTS` | Vite strict defaults | Optional comma-separated Vite host allowlist for LAN/mDNS hostnames. |
 
 For LAN or mDNS access, add the exact hostname to `ALLOWED_HOSTS` in the root or frontend `.env`, for example:
