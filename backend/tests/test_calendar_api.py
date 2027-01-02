@@ -445,7 +445,7 @@ def test_utc_normalization_across_offsets(client: TestClient) -> None:
         json=_event_payload(
             start_at="2026-12-28T14:30:00Z",
             end_at=None,
-            source_type="developerhub_release",
+            source_type="studiodeck_release",
             source_id="v1.0",
         ),
     )
