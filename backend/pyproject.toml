@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "developerhub-backend"
 version = "0.1.0"
-description = "Unified FastAPI backend for DeveloperHub (GameCut, CodeAcademy, and shared modules)."
+description = "Unified FastAPI backend for StudioDeck (GameCut, CodeAcademy, and shared modules)."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
