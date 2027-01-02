@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
 import {
-  DEFAULT_DEVELOPERHUB_URL,
+  DEFAULT_STUDIODECK_API_URL,
   buildRealProxyConfig,
   parseAllowedHosts,
   parseApiMode,
@@ -232,12 +232,12 @@ test('parseAllowedHosts keeps Vite strict default unless explicitly configured',
   assert.equal(parseAllowedHosts('true'), true)
 })
 
-test('buildRealProxyConfig routes all /api/* paths unchanged to the unified DeveloperHub backend', () => {
+test('buildRealProxyConfig routes /api/* to the unified StudioDeck backend with legacy URL fallback', () => {
   const proxy = buildRealProxyConfig({})
   assert.deepEqual(Object.keys(proxy), ['/api'])
 
   const apiRule = proxy['/api']
-  assert.equal(apiRule.target, DEFAULT_DEVELOPERHUB_URL)
+  assert.equal(apiRule.target, DEFAULT_STUDIODECK_API_URL)
   assert.equal(apiRule.changeOrigin, true)
 
   const paths = [
@@ -260,15 +260,33 @@ test('buildRealProxyConfig routes all /api/* paths unchanged to the unified Deve
   assert.deepEqual(Object.keys(withLegacyVars), ['/api'])
   assert.equal(withLegacyVars['/api'].target, DEFAULT_DEVELOPERHUB_URL)
 
-  const overridden = buildRealProxyConfig({
-    DEVELOPERHUB_API_URL: 'https://devhub.internal.example/',
+  const legacyOverride = buildRealProxyConfig({
+    DEVELOPERHUB_API_URL: 'https://legacy.internal.example/',
   })
-  assert.equal(overridden['/api'].target, 'https://devhub.internal.example')
+  assert.equal(legacyOverride['/api'].target, 'https://legacy.internal.example')
+
+  const canonicalOverride = buildRealProxyConfig({
+    STUDIODECK_API_URL: 'https://studiodeck.internal.example/',
+  })
+  assert.equal(canonicalOverride['/api'].target, 'https://studiodeck.internal.example')
+
+  const canonicalWins = buildRealProxyConfig({
+    STUDIODECK_API_URL: 'https://studiodeck.internal.example/',
+    DEVELOPERHUB_API_URL: 'https://legacy.internal.example/',
+  })
+  assert.equal(canonicalWins['/api'].target, 'https://studiodeck.internal.example')
+
+  const blankCanonicalFallsBack = buildRealProxyConfig({
+    STUDIODECK_API_URL: '   ',
+    DEVELOPERHUB_API_URL: 'https://legacy.internal.example/',
+  })
+  assert.equal(blankCanonicalFallsBack['/api'].target, 'https://legacy.internal.example')
 })
 
 test('vite config registers mock plugin strictly in mock mode and proxies /api in real mode', () => {
   const originalApiMode = process.env.API_MODE
   const originalBackendUrl = process.env.DEVELOPERHUB_API_URL
+  const originalStudioDeckUrl = process.env.STUDIODECK_API_URL
 
   const pluginNames = (plugins: unknown): string[] => {
     if (!Array.isArray(plugins)) return []
@@ -283,6 +301,7 @@ test('vite config registers mock plugin strictly in mock mode and proxies /api i
   try {
     delete process.env.API_MODE
     delete process.env.DEVELOPERHUB_API_URL
+    delete process.env.STUDIODECK_API_URL
     const resolver = viteConfig as (env: { mode: string; command: string }) => {
       plugins?: unknown
       server?: { proxy?: Record<string, { target: string; rewrite?: (path: string) => string }> }
@@ -307,6 +326,8 @@ test('vite config registers mock plugin strictly in mock mode and proxies /api i
     else process.env.API_MODE = originalApiMode
     if (originalBackendUrl === undefined) delete process.env.DEVELOPERHUB_API_URL
     else process.env.DEVELOPERHUB_API_URL = originalBackendUrl
+    if (originalStudioDeckUrl === undefined) delete process.env.STUDIODECK_API_URL
+    else process.env.STUDIODECK_API_URL = originalStudioDeckUrl
   }
 })
 
