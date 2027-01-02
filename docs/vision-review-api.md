@@ -1,10 +1,10 @@
-# Vision Review Unified Backend API (Phase 4)
+# Vision Review API Reference (StudioDeck)
 
-Base prefix: **`/api/gamecut/vision-review`** (mounted inside the unified DeveloperHub FastAPI backend—no standalone Vision Review server or port `8765`).
+Base prefix: **`/api/gamecut/vision-review`** (mounted inside the unified StudioDeck FastAPI backend—no standalone Vision Review server or port `8765`).
 
 ## Storage & Architecture
 
-- **Database**: Uses the single shared SQLite database (`backend/data/developerhub.db`), shared SQLAlchemy `Base`, and shared Alembic migration history (`0003_vision_review_models`).
+- **Database**: Uses the single shared SQLite database (`backend/data/studiodeck.db`), shared SQLAlchemy `Base`, and shared Alembic migration history (current database schema is managed through the repository's complete Alembic chain).
 - **New Tables**:
   - `gamecut_vision_review_candidates` — Links a unique `candidate_key` to an existing `Recording` and optional `Project`, `Deliverable`, and `GameplayEvent`. Tracks `review_status`, `decision`, `current_revision_number`, `current_sha256`, and relative file paths.
   - `gamecut_vision_review_revisions` — Immutable append-only revision history (`UNIQUE(candidate_id, revision_number)`) storing `sha256`, `parent_sha256`, `annotation_json`, `snapshot_rel_path`, and `backup_rel_path`.
