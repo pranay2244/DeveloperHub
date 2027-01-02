@@ -31,7 +31,7 @@ def _strip_if_str(value: Any) -> Any:
 
 
 class CalendarEventCreate(BaseModel):
-    """Request payload for creating a shared DeveloperHub calendar event."""
+    """Request payload for creating a shared StudioDeck calendar event."""
 
     model_config = ConfigDict(extra="forbid")
 
