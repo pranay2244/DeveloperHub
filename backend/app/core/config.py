@@ -144,7 +144,7 @@ class Settings(BaseSettings):
     settings_allowed_hosts: str = ""
     # Comma-separated or JSON array of exact allowed browser Origins for Settings mutations.
     settings_allowed_origins: str = ""
-    settings_session_cookie_name: str = "dhub_settings_session"
+    settings_session_cookie_name: str = "studiodeck_settings_session"
     # Set true when HTTPS is terminated by a trusted reverse proxy in front of the backend.
     settings_tls_proxy_enabled: bool = False
     settings_min_passphrase_length: int = Field(default=12, ge=8, le=128)
