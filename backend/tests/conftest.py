@@ -66,6 +66,7 @@ def test_settings(
         vision_review_data_dir=test_vision_review_dir.as_posix(),
         vision_review_media_roots=test_media_root.as_posix(),
         media_stream_chunk_size=65536,
+        gamecut_worker_enabled=False,
     )
 
 
