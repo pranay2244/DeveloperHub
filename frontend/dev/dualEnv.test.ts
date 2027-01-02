@@ -258,7 +258,7 @@ test('buildRealProxyConfig routes /api/* to the unified StudioDeck backend with 
     CODEACADEMY_API_URL: 'https://legacy-codeacademy.example',
   })
   assert.deepEqual(Object.keys(withLegacyVars), ['/api'])
-  assert.equal(withLegacyVars['/api'].target, DEFAULT_DEVELOPERHUB_URL)
+  assert.equal(withLegacyVars['/api'].target, DEFAULT_STUDIODECK_API_URL)
 
   const legacyOverride = buildRealProxyConfig({
     DEVELOPERHUB_API_URL: 'https://legacy.internal.example/',
@@ -310,7 +310,7 @@ test('vite config registers mock plugin strictly in mock mode and proxies /api i
     const realCfg = resolver({ mode: 'development', command: 'serve' })
     assert.equal(pluginNames(realCfg.plugins).includes('developerhub-mock-api'), false)
     assert.deepEqual(Object.keys(realCfg.server?.proxy ?? {}), ['/api'])
-    assert.equal(realCfg.server?.proxy?.['/api'].target, DEFAULT_DEVELOPERHUB_URL)
+    assert.equal(realCfg.server?.proxy?.['/api'].target, DEFAULT_STUDIODECK_API_URL)
     assert.equal(realCfg.server?.proxy?.['/api'].rewrite?.('/api/health'), '/api/health')
     assert.equal(realCfg.server?.proxy?.['/api'].rewrite?.('/api/calendar/events'), '/api/calendar/events')
 
