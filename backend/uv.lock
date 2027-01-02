@@ -70,7 +70,7 @@ wheels = [
 ]
 
 [[package]]
-name = "developerhub-backend"
+name = "studiodeck-backend"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
