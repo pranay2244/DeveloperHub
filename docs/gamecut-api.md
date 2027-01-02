@@ -1,6 +1,6 @@
-# GameCut Unified API Reference (Phase 3)
+# GameCut API Reference (StudioDeck)
 
-Base prefix: **`/api/gamecut`** (hosted inside the unified DeveloperHub FastAPI backend).
+Base prefix: **`/api/gamecut`** (hosted inside the unified StudioDeck FastAPI backend).
 
 All list endpoints return a consistent paginated envelope:
 
