@@ -123,7 +123,7 @@ alembic upgrade head
 alembic current
 ```
 
-Schema changes are managed through Alembic. The current migration chain in this repository runs through `0017_vision_review_ai_jobs`. Do not use `Base.metadata.create_all()` as a substitute for migrations.
+Schema changes are managed through Alembic. The current migration chain in this repository runs through `0018_studiodeck_calendar_service`. Do not use `Base.metadata.create_all()` as a substitute for migrations.
 
 By default, the database is created at `backend/data/studiodeck.db`. Override it with `DATABASE_URL` in `backend/.env` if required.
 
