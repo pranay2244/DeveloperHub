@@ -67,7 +67,7 @@ def validate_iana_timezone(value: str) -> str:
 
 
 class CalendarEvent(Base):
-    """Shared DeveloperHub calendar event optionally linked to a source entity without tight FKs."""
+    """Shared StudioDeck calendar event optionally linked to a source entity without tight FKs."""
 
     __tablename__ = "calendar_events"
     __table_args__ = (
