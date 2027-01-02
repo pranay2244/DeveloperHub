@@ -42,17 +42,20 @@ The proxy is implemented in `dev/apiConfig.ts` and used by `vite.config.ts`.
 
 - `API_MODE=real` (default) registers one `/api` proxy to the unified FastAPI backend. Request paths are preserved. Backend errors are not silently replaced with mock responses.
 - `API_MODE=mock` registers the mock API plugin and does not configure the real backend proxy.
-- `DEVELOPERHUB_API_URL` is the existing environment-variable name for the Vite proxy target. Despite the historical name, it points to the StudioDeck unified backend; it is not a backend setting and is not exposed to browser JavaScript.
-- Its default target is `http://127.0.0.1:8000`.
+- `STUDIODECK_API_URL` is the canonical environment-variable name for the Vite proxy target.
+- `DEVELOPERHUB_API_URL` remains supported as a legacy fallback for existing environment files.
+- If both are set to non-empty values, `STUDIODECK_API_URL` takes precedence. If the canonical value is unset or blank, the legacy value is used.
+- If neither is set, the default target is `http://127.0.0.1:8000`.
+- These are Vite server-side settings, not backend settings, and are not exposed to browser JavaScript.
 
 For example, in the root `.env` or `frontend/.env`:
 
 ```env
 API_MODE=real
-DEVELOPERHUB_API_URL=http://127.0.0.1:8000
+STUDIODECK_API_URL=http://127.0.0.1:8000
 ```
 
-The variable name is retained for compatibility for now. Renaming it requires a deliberate migration with a documented fallback, rather than a cosmetic documentation-only change.
+Existing `.env` files using only `DEVELOPERHUB_API_URL` continue to work. Migrate to `STUDIODECK_API_URL` when convenient; there is no need to change both at once.
 
 ## Local hostnames
 
