@@ -430,7 +430,7 @@ def list_source_events(
 
 
 # ---------------------------------------------------------------------------
-# Integration-ready methods for other DeveloperHub modules
+# Integration-ready methods for other StudioDeck modules
 # ---------------------------------------------------------------------------
 
 
